@@ -21,6 +21,12 @@ Opciones:
      defecto si la salida no es un terminal.
 -d   segundos entre refrescos (por defecto 2.0)
 -n   número de frames y salir
+--proc-root DIR
+     lee todos los datos de procesos de DIR en vez de /proc; la variable
+     MTOP_PROC_ROOT hace lo mismo
+--bench N
+     hace N refrescos sin dibujar y muestra ms por frame (media y máximo)
+     y el RSS máximo
 -h   ayuda
 -V   versión
 ```
@@ -31,7 +37,24 @@ Ejemplos:
 ./mtop                 # interactivo
 ./mtop -d 1            # refresco cada segundo
 ./mtop -b -n 3 -d 2    # tres capturas de texto, separadas 2s
+MTOP_PROC_ROOT=tests/fixtures/basic ./mtop -b -n 1
 ```
+
+## Pruebas y compilaciones especiales
+
+```bash
+make test                        # salida batch de las fixtures
+make debug                       # mtop-debug con ASan/UBSan
+make test BIN=./mtop-debug       # las mismas pruebas con el binario de depuración
+make static                      # binario estático con musl vía Docker
+UPDATE=1 tests/run.sh            # regenerar tests/expected/
+scripts/mkfakeproc.sh 5000 /tmp/fakeproc
+MTOP_PROC_ROOT=/tmp/fakeproc ./mtop --bench 20
+```
+
+Las fixtures de `tests/fixtures/` son árboles de `/proc` mínimos: `basic`,
+`oldkernel` (sin `MemAvailable`) y `vanishing` (procesos que desaparecen entre
+lecturas).
 
 ## Teclas
 
@@ -84,6 +107,11 @@ Cada frame se lee esto:
 
 La lista de PIDs sale de recorrer el directorio `/proc` y quedarse con los
 nombres numéricos.
+
+Todas esas rutas se construyen sobre una raíz configurable (`/proc` por
+defecto, o `MTOP_PROC_ROOT` / `--proc-root`). Además, el número de CPUs se
+cuenta siempre a partir de las líneas `cpuN` de `<raíz>/stat`; `sysconf()` solo
+se usa como respaldo si ese fichero no existe.
 
 ### Las dos fórmulas que importan
 
@@ -149,8 +177,9 @@ arrancar. A partir del segundo frame todo son deltas reales.
 - Sin hilos: se muestra el proceso, no cada `task`.
 - Sin cgroups ni detección de contenedores.
 - Sin I/O por proceso (`/proc/<pid>/io`).
-- En sistemas con muchos procesos el refresco es O(n²) al cruzar la foto previa
-  (lineal por proceso, pero sin índice); con miles de procesos se nota.
+- Con miles de procesos el coste dominante son las lecturas de
+  `/proc/<pid>/{stat,statm,status}`; la búsqueda de la foto anterior ya es
+  logarítmica.
 
 ## Ideas para la siguiente iteración
 
@@ -177,6 +206,9 @@ datos y dibujo:
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
 | `src/ui.c/.h` | dibujo: buffer de frame, formateadores, mensajes de estado, selección, `draw()`, `render()` y `handle_key()`. Solo lee el snapshot. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
+| `tests/` | fixtures de `/proc` y `run.sh`, que compara la salida batch con `tests/expected/`. |
+| `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
+| `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 
 La UI consume `const snapshot_t *`; lo único que puede pedir es un refresco o
 un re-orden. Para añadir una columna: se añade el campo a `proc_t`, se rellena

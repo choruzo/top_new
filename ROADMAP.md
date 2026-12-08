@@ -81,6 +81,53 @@ Un **htop más amigable y personalizable**:
 | `--bench N` (ms por frame y RSS) | cifras de referencia anotadas aquí |
 | Compilación cruzada para aarch64/armv7 (aunque sea a mano al principio) | el binario arranca en qemu-user o en una Pi |
 
+### Estado de la fase 0 (v0.2)
+
+Completado en esta rama:
+
+- raíz de `/proc` configurable con `MTOP_PROC_ROOT` y `--proc-root`; todas las
+  lecturas pasan por `proc_path()`;
+- el número de CPUs se cuenta siempre en `<raíz>/stat` (líneas `cpuN`), con
+  `sysconf()` solo como respaldo;
+- fixtures `basic`, `oldkernel` (sin `MemAvailable`) y `vanishing` (procesos que
+  mueren a mitad de lectura), con `tests/run.sh` y `make test`;
+- `find_prev()` pasa de un recorrido lineal por proceso a una búsqueda binaria
+  sobre las muestras anteriores ordenadas por `(pid, starttime)`; no se reserva
+  memoria nueva por frame;
+- `scripts/mkfakeproc.sh N DIR` genera un `/proc` sintético determinista;
+- `make debug` (ASan/UBSan) y `make static` (musl, Docker) con verificación en
+  Alpine y Debian;
+- `proc_signal_checked()` relee `starttime` antes de enviar una señal.
+
+### Mediciones de `--bench`
+
+Máquina de referencia: 16 CPUs, 496 procesos reales, 2026-12-08. La carga del
+sistema no estaba controlada, así que se repitió cada medida y se da la mediana
+de 3 ejecuciones de 30–40 refrescos.
+
+| Escenario | Antes (media / máx) | Después (media / máx) | RSS máx |
+|---|---|---|---|
+| `/proc` real (496 procesos) | 18.5 ms / 20.8 ms | 18.2 ms / 20.0 ms | ≈ 2.0 MB |
+| 5000 procesos sintéticos con `stat` cambiando entre frames | 86.3 ms / 91.1 ms | 82.9 ms / 89.0 ms | ≈ 2.9 MB |
+
+El cambio de `find_prev()` se nota poco con 500 procesos y apenas un 4 % con
+5000 en esta máquina: el coste dominante son las tres aperturas por proceso
+(`stat`, `statm`, `status`), no la comparación. Aun así elimina el crecimiento
+cuadrático y reduce los picos; las cifras sirven de línea base para optimizar
+la E/S en fases posteriores. Un `/proc` sintético estático (sin cambios en
+`stat`) no ejerce `find_prev()` después del primer frame, por eso la medida de
+5000 usa un pequeño actualizador de `stat`.
+
+### Compilación estática y cruzada
+
+- `make static` compila con `alpine:3.20` (`gcc` + musl, `-static -Os`, `strip`)
+  y produce `build/static/mtop-linux-x86_64` (≈ 102 KB).
+- Verificado ejecutando `-b -n 1` dentro de `alpine:3.20` y `debian:12-slim`.
+- `scripts/build-static.sh aarch64` y `armv7` están preparados y usan
+  `docker --platform` (`linux/arm64`, `linux/arm/v7`), pero **no verificados**:
+  esta máquina no tiene emulación qemu/binfmt y el contenedor extranjero falla
+  con `exec format error`.
+
 ## Fase 1 — Motor de paneles, columnas y estilo (v0.3)
 
 Es la base de la idea de "htop personalizable", así que va primero.
