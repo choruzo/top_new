@@ -146,16 +146,20 @@ arrancar. A partir del segundo frame todo son deltas reales.
 
 ## Estructura
 
-Todo está en `mtop.c`, en este orden:
+El código está partido en módulos con una frontera clara entre recolección de
+datos y dibujo:
 
-1. utilidades (`slurp`, caché de usuarios)
-2. lectura de `/proc/stat` y `/proc/meminfo`
-3. lectura de procesos (`read_one_proc`)
-4. cálculo de deltas y porcentajes
-5. ordenación
-6. terminal (modo crudo, tamaño, teclas)
-7. dibujo (buffer de frame + secuencias ANSI)
-8. refresh y bucle principal
+| Fichero | Responsabilidad |
+|---|---|
+| `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
+| `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. |
+| `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
+| `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior y ordena. El estado previo vive aquí, nunca en la UI. |
+| `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
+| `src/ui.c/.h` | dibujo: buffer de frame, formateadores, mensajes de estado, selección, `draw()`, `render()` y `handle_key()`. Solo lee el snapshot. |
+| `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
 
-Para añadir una columna: se añade el campo a `proc_t`, se rellena en
-`read_one_proc`, se formatea en `draw` y se ajusta la cabecera y el ancho.
+La UI consume `const snapshot_t *`; lo único que puede pedir es un refresco o
+un re-orden. Para añadir una columna: se añade el campo a `proc_t`, se rellena
+en `read_one_proc`, se formatea en `draw` y se ajusta la cabecera y el ancho.
+
