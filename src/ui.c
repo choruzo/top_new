@@ -91,47 +91,46 @@ static size_t esc_len(const unsigned char *s)
 int ui_put_clipped(term_buf_t *b, const char *text, int cols)
 {
     const unsigned char *s = (const unsigned char *)text;
-    int used = 0;
+    int used = 0, full = 0;
 
     while (*s) {
         const char *glyph = (const char *)s;
-        size_t glen = 1;
+        size_t glen, adv = 1;
         int w = 1;
 
+        /*
+         * Escapes are copied even past the cut, so a trailing "\e[0m"
+         * still resets the attributes.
+         */
         if (*s == 0x1b && (glen = esc_len(s)) > 0) {
-            term_buf_append(b, (const char *)s, glen);   /* zero width */
+            term_buf_append(b, (const char *)s, glen);
             s += glen;
             continue;
         }
+        glen = 1;
         if (*s < 0x20 || *s == 0x7F) {
             glyph = "?";
-            glen = 1;
         } else if (*s >= 0x80) {
             unsigned cp = 0;
             int n = utf8_decode(s, &cp);
 
-            if (n == 0 || cp < 0xA0) {      /* invalid or C1 control */
+            if (n == 0) {                   /* invalid byte */
                 glyph = "?";
-                glen = 1;
-                n = 1;
+            } else if (cp < 0xA0) {         /* C1 control, one '?' */
+                glyph = "?";
+                adv = (size_t)n;
             } else {
-                glen = (size_t)n;
+                glen = adv = (size_t)n;
                 w = cp_width(cp);
             }
-            if (used + w > cols)
-                break;
-            term_buf_append(b, glyph, glen);
-            used += w;
-            s += n;
-            continue;
-        } else {
-            glen = 1;
         }
-        if (used + w > cols)
-            break;
+        s += adv;
+        if (full || used + w > cols) {
+            full = 1;                       /* skip text, keep escapes */
+            continue;
+        }
         term_buf_append(b, glyph, glen);
         used += w;
-        s++;
     }
     return used;
 }
