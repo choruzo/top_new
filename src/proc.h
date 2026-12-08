@@ -55,6 +55,13 @@ int read_one_proc(int pid, proc_t *p);
 unsigned long long proc_starttime(int pid);
 
 /*
+ * Send sig only if the process still has the given starttime, so a recycled
+ * PID is never hit. Returns 0 on success, -1 and sets errno otherwise; a
+ * vanished or replaced process gives ESRCH.
+ */
+int proc_signal_checked(int pid, unsigned long long starttime, int sig);
+
+/*
  * Walk /proc, read every numeric PID and fill l. Also counts task states.
  * Returns 0 on success, -1 if /proc could not be opened.
  */

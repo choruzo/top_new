@@ -6,6 +6,8 @@
 #include "proc.h"
 
 #include <dirent.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +42,7 @@ void proc_state_free(proc_state_t *st)
 
 int read_one_proc(int pid, proc_t *p)
 {
-    char path[64], buf[8192];
+    char path[MTOP_PATH_MAX], buf[8192];
     char *lp, *rp;
     unsigned long long rss_pages = 0, res_pages = 0, shr_pages = 0;
     long prio = 0, nice = 0;
@@ -92,27 +94,32 @@ int read_one_proc(int pid, proc_t *p)
     p->nice = nice;
     p->rss = rss_pages * (unsigned long long)page_size;
 
+    /*
+     * statm can be gone even when stat was readable: the process died between
+     * the two reads. Treat the whole entry as vanished instead of showing a
+     * half-filled row.
+     */
     if (proc_path(path, sizeof path, "%d/statm", pid) != 0)
-        return 0;
-    if (slurp(path, buf, sizeof buf) > 0) {
+        return -1;
+    if (slurp(path, buf, sizeof buf) <= 0)
+        return -1;
+    {
         unsigned long long size_pages = 0;
-        if (sscanf(buf, "%llu %llu %llu", &size_pages, &res_pages, &shr_pages) == 3) {
-            if (!p->vsize)
-                p->vsize = size_pages * (unsigned long long)page_size;
-            p->rss = res_pages * (unsigned long long)page_size;
-            p->shr = shr_pages * (unsigned long long)page_size;
-        }
+        if (sscanf(buf, "%llu %llu %llu", &size_pages, &res_pages, &shr_pages) != 3)
+            return -1;
+        if (!p->vsize)
+            p->vsize = size_pages * (unsigned long long)page_size;
+        p->rss = res_pages * (unsigned long long)page_size;
+        p->shr = shr_pages * (unsigned long long)page_size;
     }
 
     if (proc_path(path, sizeof path, "%d/status", pid) != 0)
         return 0;
     if (slurp(path, buf, sizeof buf) > 0) {
-        char *u = strstr(buf, "\nUid:");
-        if (!u)
-            u = strstr(buf, "Uid:");
+        char *u = strstr(buf, "Uid:");
         if (u) {
             unsigned uid = 0;
-            if (sscanf(u + 4, "%u", &uid) == 1)
+            if (sscanf(u, "Uid: %u", &uid) == 1)
                 p->uid = (uid_t)uid;
         }
     }
@@ -120,24 +127,51 @@ int read_one_proc(int pid, proc_t *p)
     return 0;
 }
 
-unsigned long long proc_starttime(int pid)
+/* Read field 22 of /proc/<pid>/stat. Returns 0 on success, -1 if it is gone. */
+static int read_starttime(int pid, unsigned long long *out)
 {
-    char path[64], buf[4096];
+    char path[MTOP_PATH_MAX], buf[4096];
     char *rp;
     unsigned long long st = 0;
 
     if (proc_path(path, sizeof path, "%d/stat", pid) != 0)
-        return 0;
+        return -1;
     if (slurp(path, buf, sizeof buf) <= 0)
-        return 0;
+        return -1;
     rp = strrchr(buf, ')');
     if (!rp)
-        return 0;
+        return -1;
     if (sscanf(rp + 2,
                "%*c %*s %*s %*s %*s %*s %*s %*s %*s %*s "
                "%*s %*s %*s %*s %*s %*s %*s %*s %*s %llu", &st) != 1)
+        return -1;
+    *out = st;
+    return 0;
+}
+
+unsigned long long proc_starttime(int pid)
+{
+    unsigned long long st = 0;
+
+    if (read_starttime(pid, &st) != 0)
         return 0;
     return st;
+}
+
+int proc_signal_checked(int pid, unsigned long long starttime, int sig)
+{
+    unsigned long long now;
+
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (read_starttime(pid, &now) != 0 || now != starttime) {
+        /* gone, unreadable or the PID was recycled by another process */
+        errno = ESRCH;
+        return -1;
+    }
+    return kill(pid, sig);
 }
 
 int scan_procs(proc_list_t *l, int *nrun, int *nsleep, int *nstop, int *nzomb)
