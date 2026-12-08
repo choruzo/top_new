@@ -3,9 +3,11 @@
  */
 #define _GNU_SOURCE
 
+#include <getopt.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -27,11 +29,15 @@
 static void usage(FILE *out)
 {
     fprintf(out,
-        "usage: mtop [-b] [-d seconds] [-n iterations]\n"
+        "usage: mtop [-b] [-d seconds] [-n iterations] [--proc-root DIR]\n"
+        "            [--bench N]\n"
         "\n"
         "  -b   batch mode, plain text (default when stdout is not a tty)\n"
         "  -d   refresh delay in seconds (default 2.0)\n"
         "  -n   stop after N frames (default: run until quit)\n"
+        "  --proc-root DIR  read all process data from DIR (default /proc)\n"
+        "                   (MTOP_PROC_ROOT sets the same root)\n"
+        "  --bench N        run N refreshes without drawing and print timing\n"
         "  -h   this help\n"
         "  -V   version\n");
 }
@@ -45,23 +51,66 @@ static void sleep_secs(double secs)
     nanosleep(&ts, NULL);
 }
 
+/* Collect N frames with no drawing, then report per-frame time and peak RSS. */
+static int run_bench(long frames)
+{
+    snapshot_t snap;
+    struct rusage ru;
+    double total_ms = 0.0, worst_ms = 0.0;
+    long i;
+
+    snapshot_init(&snap);
+    for (i = 0; i < frames; i++) {
+        double t0 = mono(), ms;
+
+        snapshot_refresh(&snap, 'N');
+        ms = (mono() - t0) * 1000.0;
+        total_ms += ms;
+        if (ms > worst_ms)
+            worst_ms = ms;
+    }
+    snapshot_free(&snap);
+
+    printf("bench: %ld frames\n", frames);
+    printf("  media:      %.3f ms/frame\n", total_ms / (double)frames);
+    printf("  máximo:     %.3f ms/frame\n", worst_ms);
+    if (getrusage(RUSAGE_SELF, &ru) == 0)
+        printf("  RSS máximo: %ld kB\n", ru.ru_maxrss);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    enum { OPT_PROC_ROOT = 256, OPT_BENCH };
+    static const struct option long_opts[] = {
+        { "proc-root", required_argument, NULL, OPT_PROC_ROOT },
+        { "bench",     required_argument, NULL, OPT_BENCH     },
+        { "help",      no_argument,       NULL, 'h'           },
+        { "version",   no_argument,       NULL, 'V'           },
+        { NULL, 0, NULL, 0 }
+    };
+    const char *proc_root_arg = NULL;
+    long bench_frames = 0;
+    int bench_given = 0;
     double delay = 2.0;
     long max_iter = -1;
     int batch = 0, opt;
     snapshot_t snap;
 
-    while ((opt = getopt(argc, argv, "bd:n:hV")) != -1) {
+    while ((opt = getopt_long(argc, argv, "bd:n:hV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
         case 'd': delay = atof(optarg); break;
         case 'n': max_iter = atol(optarg); break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
+        case OPT_PROC_ROOT: proc_root_arg = optarg; break;
+        case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         default: usage(stderr); return 1;
         }
     }
+    if (proc_root_arg)
+        proc_root_set(proc_root_arg);
     if (delay < 0.1)
         delay = 0.1;
     if (!isatty(STDOUT_FILENO))
@@ -70,6 +119,15 @@ int main(int argc, char **argv)
         max_iter = 1;
 
     sysconst_init();
+
+    if (bench_given) {
+        if (bench_frames <= 0) {
+            fprintf(stderr, "mtop: --bench necesita un número de frames mayor que cero\n");
+            return 1;
+        }
+        return run_bench(bench_frames);
+    }
+
     snapshot_init(&snap);
 
     if (batch) {
@@ -85,6 +143,7 @@ int main(int argc, char **argv)
                 sleep_secs(delay);
         }
         snapshot_free(&snap);
+        user_cache_free();
         return 0;
     }
 
@@ -217,6 +276,7 @@ int main(int argc, char **argv)
 
     term_restore();
     snapshot_free(&snap);
+    user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
     return 0;
 }

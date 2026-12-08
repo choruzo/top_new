@@ -21,6 +21,29 @@
 
 static sysconst_t g_sysconst;
 
+/*
+ * Count the "cpuN" lines of <proc_root>/stat. This is the authoritative
+ * source so a fixture or a future --proc-root does not depend on the host's
+ * CPU count; sysconf() is only the fallback when the file is unavailable.
+ */
+static long count_cpus_from_stat(void)
+{
+    char path[MTOP_PATH_MAX], line[256];
+    FILE *f;
+    long n = 0;
+
+    if (proc_path(path, sizeof path, "stat") != 0)
+        return 0;
+    f = fopen(path, "r");
+    if (!f)
+        return 0;
+    while (fgets(line, sizeof line, f) != NULL)
+        if (strncmp(line, "cpu", 3) == 0 && isdigit((unsigned char)line[3]))
+            n++;
+    fclose(f);
+    return n;
+}
+
 void sysconst_init(void)
 {
     g_sysconst.hz = sysconf(_SC_CLK_TCK);
@@ -31,9 +54,12 @@ void sysconst_init(void)
     if (g_sysconst.page_size <= 0)
         g_sysconst.page_size = 4096;
 
-    g_sysconst.ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    if (g_sysconst.ncpu <= 0)
-        g_sysconst.ncpu = 1;
+    g_sysconst.ncpu = count_cpus_from_stat();
+    if (g_sysconst.ncpu <= 0) {
+        g_sysconst.ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (g_sysconst.ncpu <= 0)
+            g_sysconst.ncpu = 1;
+    }
 }
 
 const sysconst_t *sysconst(void)
@@ -82,9 +108,32 @@ int is_all_digits(const char *s)
 /* /proc path hook                                                     */
 /* ------------------------------------------------------------------ */
 
+static char g_proc_root[MTOP_PATH_MAX] = "/proc";
+static int g_proc_root_ready;
+
+void proc_root_set(const char *root)
+{
+    size_t len;
+
+    if (!root || !*root)
+        root = "/proc";
+    len = strlen(root);
+    if (len >= sizeof g_proc_root)
+        len = sizeof g_proc_root - 1;
+    memcpy(g_proc_root, root, len);
+    g_proc_root[len] = '\0';
+    while (len > 1 && g_proc_root[len - 1] == '/')
+        g_proc_root[--len] = '\0';
+    g_proc_root_ready = 1;
+}
+
 const char *proc_root(void)
 {
-    return "/proc";
+    if (!g_proc_root_ready) {
+        const char *env = getenv("MTOP_PROC_ROOT");
+        proc_root_set(env && *env ? env : "/proc");
+    }
+    return g_proc_root;
 }
 
 int proc_path(char *buf, size_t cap, const char *fmt, ...)
@@ -146,4 +195,12 @@ const char *user_of(uid_t uid)
     }
     g_unames[g_nunames].uid = uid;
     return g_unames[g_nunames++].name;
+}
+
+void user_cache_free(void)
+{
+    free(g_unames);
+    g_unames = NULL;
+    g_nunames = 0;
+    g_capunames = 0;
 }

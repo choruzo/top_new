@@ -8,6 +8,9 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+/* Longest path we build for /proc access, root included. */
+#define MTOP_PATH_MAX 4096
+
 /* Values obtained from sysconf() once at startup. */
 typedef struct {
     long hz;          /* clock ticks per second (USER_HZ) */
@@ -31,10 +34,15 @@ int is_all_digits(const char *s);
 /* Cached uid -> name lookup; never returns NULL. */
 const char *user_of(uid_t uid);
 
+/* Release the user-name cache (used before exiting). */
+void user_cache_free(void);
+
 /*
- * All /proc access goes through these two helpers so a future --proc-root
- * only has to change one place. proc_root() currently returns "/proc".
+ * Base directory for all /proc access. It defaults to /proc and is
+ * overridden by proc_root_set() (--proc-root) or, lazily, by the
+ * MTOP_PROC_ROOT environment variable.
  */
+void proc_root_set(const char *root);
 const char *proc_root(void);
 
 /* Build "<proc_root>/<fmt...>" into buf, e.g. proc_path(b, n, "%d/stat", pid).
