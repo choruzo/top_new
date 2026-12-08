@@ -17,57 +17,176 @@
 #include "util.h"
 
 /* ------------------------------------------------------------------ */
-/* frame buffer                                                        */
+/* frame buffer and clipped output                                     */
 /* ------------------------------------------------------------------ */
 
-static char g_frame[1 << 18];
-static size_t g_framelen;
+static term_buf_t g_out;       /* one frame, reused; grows as needed */
 static int g_batch;
 static int g_cols = 80, g_rows = 24;
+static int g_full = 1;         /* next frame clears the whole screen */
 
-static void fapp(const char *fmt, ...)
+/* Columns taken by a code point. Not full wcwidth(): just the common
+ * zero-width marks and the big East Asian wide / emoji blocks. */
+static int cp_width(unsigned cp)
 {
-    va_list ap;
-    int n;
+    static const unsigned zero[][2] = {
+        { 0x0300, 0x036F }, { 0x200B, 0x200F }, { 0xFE00, 0xFE0F },
+    };
+    static const unsigned wide[][2] = {
+        { 0x1100, 0x115F }, { 0x2E80, 0x303E }, { 0x3041, 0x33FF },
+        { 0x3400, 0x4DBF }, { 0x4E00, 0x9FFF }, { 0xA000, 0xA4CF },
+        { 0xAC00, 0xD7A3 }, { 0xF900, 0xFAFF }, { 0xFE30, 0xFE4F },
+        { 0xFF00, 0xFF60 }, { 0xFFE0, 0xFFE6 }, { 0x1F300, 0x1F64F },
+        { 0x1F900, 0x1F9FF }, { 0x20000, 0x3FFFD },
+    };
+    size_t i;
 
-    if (g_framelen + 1 >= sizeof g_frame)
-        return;
-    va_start(ap, fmt);
-    n = vsnprintf(g_frame + g_framelen, sizeof g_frame - g_framelen, fmt, ap);
-    va_end(ap);
-    if (n > 0) {
-        g_framelen += (size_t)n;
-        if (g_framelen > sizeof g_frame - 1)
-            g_framelen = sizeof g_frame - 1;
+    for (i = 0; i < sizeof zero / sizeof zero[0]; i++)
+        if (cp >= zero[i][0] && cp <= zero[i][1])
+            return 0;
+    for (i = 0; i < sizeof wide / sizeof wide[0]; i++)
+        if (cp >= wide[i][0] && cp <= wide[i][1])
+            return 2;
+    return 1;
+}
+
+/* Decode one UTF-8 character. Returns its length in bytes, 0 if invalid. */
+static int utf8_decode(const unsigned char *s, unsigned *cp)
+{
+    unsigned c = s[0], v;
+    int len, i;
+
+    if (c >= 0xC2 && c <= 0xDF)      { len = 2; v = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { len = 3; v = c & 0x0F; }
+    else if (c >= 0xF0 && c <= 0xF4) { len = 4; v = c & 0x07; }
+    else return 0;
+
+    for (i = 1; i < len; i++) {
+        if ((s[i] & 0xC0) != 0x80)
+            return 0;
+        v = (v << 6) | (s[i] & 0x3Fu);
+    }
+    if ((len == 3 && v < 0x800) || (len == 4 && v < 0x10000) ||
+        v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+        return 0;
+    *cp = v;
+    return len;
+}
+
+/* Length of an escape sequence at s (ESC [ params final, or ESC x), 0 if
+ * it is not a complete one. */
+static size_t esc_len(const unsigned char *s)
+{
+    size_t i = 1;
+
+    if (s[1] == '[') {
+        i = 2;
+        while (s[i] >= 0x20 && s[i] <= 0x3F)
+            i++;
+        return (s[i] >= 0x40 && s[i] <= 0x7E) ? i + 1 : 0;
+    }
+    return (s[1] >= 0x20 && s[1] <= 0x7E) ? 2 : 0;
+}
+
+int ui_put_clipped(term_buf_t *b, const char *text, int cols)
+{
+    const unsigned char *s = (const unsigned char *)text;
+    int used = 0;
+
+    while (*s) {
+        const char *glyph = (const char *)s;
+        size_t glen = 1;
+        int w = 1;
+
+        if (*s == 0x1b && (glen = esc_len(s)) > 0) {
+            term_buf_append(b, (const char *)s, glen);   /* zero width */
+            s += glen;
+            continue;
+        }
+        if (*s < 0x20 || *s == 0x7F) {
+            glyph = "?";
+            glen = 1;
+        } else if (*s >= 0x80) {
+            unsigned cp = 0;
+            int n = utf8_decode(s, &cp);
+
+            if (n == 0 || cp < 0xA0) {      /* invalid or C1 control */
+                glyph = "?";
+                glen = 1;
+                n = 1;
+            } else {
+                glen = (size_t)n;
+                w = cp_width(cp);
+            }
+            if (used + w > cols)
+                break;
+            term_buf_append(b, glyph, glen);
+            used += w;
+            s += n;
+            continue;
+        } else {
+            glen = 1;
+        }
+        if (used + w > cols)
+            break;
+        term_buf_append(b, glyph, glen);
+        used += w;
+        s++;
+    }
+    return used;
+}
+
+static void put_spaces(int n)
+{
+    static const char sp[] = "                                ";
+
+    while (n > 0) {
+        int k = n < (int)sizeof sp - 1 ? n : (int)sizeof sp - 1;
+        term_buf_append(&g_out, sp, (size_t)k);
+        n -= k;
     }
 }
 
-static void put_line(const char *s, int highlight)
+/*
+ * One row of plain text (no escapes of its own) inside rect r. Control
+ * bytes, ESC included, are shown as '?' so a process name cannot inject
+ * terminal sequences. In batch mode the text goes out untouched.
+ */
+static void put_row(ui_rect_t r, int row, const char *text, int highlight)
 {
-    size_t len = strlen(s), i;
+    char clean[1024];
+    size_t i;
+    int used;
 
     if (g_batch) {
-        fapp("%s\n", s);
+        term_buf_puts(&g_out, text);
+        term_buf_append(&g_out, "\n", 1);
         return;
     }
-    if ((int)len > g_cols)
-        len = (size_t)g_cols;
+    if (row < 0 || row >= r.h || r.w <= 0)
+        return;
 
+    for (i = 0; text[i] && i < sizeof clean - 1; i++) {
+        unsigned char c = (unsigned char)text[i];
+        clean[i] = (c < 0x20 || c == 0x7F) ? '?' : (char)c;
+    }
+    clean[i] = '\0';
+
+    term_buf_printf(&g_out, "\x1b[%d;%dH", r.y + row + 1, r.x + 1);
     if (highlight)
-        fapp("\x1b[7m");
-    for (i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)s[i];
-        fapp("%c", (c >= 32 && c < 127) ? (char)c : '?');
-    }
-    if (highlight) {
-        int k;
-        for (k = (int)len; k < g_cols; k++)
-            fapp(" ");
-        fapp("\x1b[0m");
-    } else {
-        fapp("\x1b[K");
-    }
-    fapp("\n");
+        term_buf_puts(&g_out, "\x1b[7m");
+    used = ui_put_clipped(&g_out, clean, r.w);
+    /*
+     * \e[K only when the rect reaches the right edge and the text did not
+     * fill it: with the cursor parked on the last column it would erase
+     * the last character.
+     */
+    if (highlight || r.x + r.w < g_cols)
+        put_spaces(r.w - used);
+    else if (used < r.w)
+        term_buf_puts(&g_out, "\x1b[K");
+    if (highlight)
+        term_buf_puts(&g_out, "\x1b[0m");
 }
 
 /* ------------------------------------------------------------------ */
@@ -126,6 +245,7 @@ static int g_confirm;
 static char g_msg[256];
 static double g_msg_time = -100.0;
 static int g_sort = 'P';   /* P cpu, M mem, T time, N pid */
+static int g_scroll;       /* index of the first visible process row */
 
 static void set_msg(const char *fmt, ...)
 {
@@ -164,12 +284,20 @@ void ui_init(int batch, int cols, int rows)
     g_batch = batch;
     g_cols = cols;
     g_rows = rows;
+    g_full = 1;
 }
 
 void ui_set_size(int cols, int rows)
 {
+    if (cols != g_cols || rows != g_rows)
+        g_full = 1;
     g_cols = cols;
     g_rows = rows;
+}
+
+void ui_invalidate(void)
+{
+    g_full = 1;
 }
 
 int ui_sort_key(void)
@@ -182,19 +310,38 @@ int ui_is_paused(void)
     return g_paused;
 }
 
-void ui_draw(const snapshot_t *s)
+/* Rows of the process list inside a rect of height h (header 7, status 1). */
+#define MAIN_FIXED_ROWS 8
+
+/* Keep the selection visible, moving the scroll offset as little as possible. */
+static void fix_scroll(const snapshot_t *s, int nrows)
+{
+    int idx = sel_index(s);
+    int max_scroll = (int)s->nprocs > nrows ? (int)s->nprocs - nrows : 0;
+
+    if (idx >= 0 && nrows > 0) {
+        if (idx < g_scroll)
+            g_scroll = idx;
+        if (idx >= g_scroll + nrows)
+            g_scroll = idx - nrows + 1;
+    }
+    if (g_scroll > max_scroll)
+        g_scroll = max_scroll;
+    if (g_scroll < 0)
+        g_scroll = 0;
+}
+
+/*
+ * The only "panel" for now: header, process list and status line, drawn
+ * inside r. In batch mode r.h is ignored and every process is printed.
+ */
+static void draw_main(const snapshot_t *s, ui_rect_t r)
 {
     char line[1024], tbuf[32], upbuf[64], a[16], b[16], c[16], t[40];
     struct tm tmv;
     time_t now = time(NULL);
     double buffcache;
-    int nrows, i;
-
-    ui_ensure_selection(s);
-
-    g_framelen = 0;
-    if (!g_batch)
-        fapp("\x1b[H");
+    int nrows, first, i, row = 0;
 
     localtime_r(&now, &tmv);
     strftime(tbuf, sizeof tbuf, "%H:%M:%S", &tmv);
@@ -203,19 +350,19 @@ void ui_draw(const snapshot_t *s)
     snprintf(line, sizeof line,
              "mtop - %s up %s,  load average: %.2f, %.2f, %.2f",
              tbuf, upbuf, s->load[0], s->load[1], s->load[2]);
-    put_line(line, 0);
+    put_row(r, row++, line, 0);
 
     snprintf(line, sizeof line,
              "Tasks: %zu total, %d running, %d sleeping, %d stopped, %d zombie",
              s->nprocs, s->nrun, s->nsleep, s->nstop, s->nzomb);
-    put_line(line, 0);
+    put_row(r, row++, line, 0);
 
     snprintf(line, sizeof line,
              "%%Cpu(s): %5.1f us, %5.1f sy, %5.1f ni, %5.1f id, "
              "%5.1f wa, %5.1f hi, %5.1f si, %5.1f st",
              s->cpu_pct[0], s->cpu_pct[2], s->cpu_pct[1], s->cpu_pct[3],
              s->cpu_pct[4], s->cpu_pct[5], s->cpu_pct[6], s->cpu_pct[7]);
-    put_line(line, 0);
+    put_row(r, row++, line, 0);
 
     buffcache = (double)(s->mem.buffers + s->mem.cached + s->mem.sreclaim) / 1024.0;
     snprintf(line, sizeof line,
@@ -224,7 +371,7 @@ void ui_draw(const snapshot_t *s)
              (double)s->mem.free_ / 1024.0,
              ((double)s->mem.total - (double)s->mem.avail) / 1024.0,
              buffcache);
-    put_line(line, 0);
+    put_row(r, row++, line, 0);
 
     snprintf(line, sizeof line,
              "MiB Swap: %10.1f total, %10.1f free, %10.1f used. %10.1f avail Mem",
@@ -232,23 +379,36 @@ void ui_draw(const snapshot_t *s)
              (double)s->mem.swap_free / 1024.0,
              (double)(s->mem.swap_total - s->mem.swap_free) / 1024.0,
              (double)s->mem.avail / 1024.0);
-    put_line(line, 0);
+    put_row(r, row++, line, 0);
 
-    put_line("", 0);
+    put_row(r, row++, "", 0);
 
     snprintf(line, sizeof line,
              "%7s %-9s %3s %3s %8s %8s %8s %1s %5s %5s %9s %s",
              "PID", "USER", "PR", "NI", "VIRT", "RES", "SHR", "S",
              "%CPU", "%MEM", "TIME+", "COMMAND");
-    put_line(line, 1);
+    put_row(r, row++, line, 1);
 
-    nrows = g_batch ? (int)s->nprocs : g_rows - 8;
-    if (nrows < 0)
-        nrows = 0;
+    if (g_batch) {
+        nrows = (int)s->nprocs;
+        first = 0;
+    } else {
+        nrows = r.h - MAIN_FIXED_ROWS;
+        if (nrows < 0)
+            nrows = 0;
+        fix_scroll(s, nrows);
+        first = g_scroll;
+    }
 
-    for (i = 0; i < (int)s->nprocs && i < nrows; i++) {
-        const proc_t *p = &s->procs[i];
+    for (i = 0; i < nrows; i++) {
+        const proc_t *p;
+        int k = first + i;
 
+        if (k >= (int)s->nprocs) {
+            put_row(r, row++, "", 0);   /* blank the rest of the list */
+            continue;
+        }
+        p = &s->procs[k];
         fmt_mem(a, sizeof a, p->vsize);
         fmt_mem(b, sizeof b, p->rss);
         fmt_mem(c, sizeof c, p->shr);
@@ -258,19 +418,13 @@ void ui_draw(const snapshot_t *s)
                  "%7d %-9.9s %3ld %3ld %8s %8s %8s %c %5.1f %5.1f %9s %s",
                  p->pid, user_of(p->uid), p->priority, p->nice,
                  a, b, c, p->state, p->pcpu, p->pmem, t, p->comm);
-        put_line(line, p->pid == g_sel_pid && !g_batch);
+        put_row(r, row++, line, p->pid == g_sel_pid && !g_batch);
     }
 
-    if (g_batch) {
-        fapp("\n");
+    if (g_batch)
         return;
-    }
 
-    /* pad so the status line always sits on the last row */
-    for (i = (int)s->nprocs; i < nrows; i++)
-        put_line("", 0);
-
-    /* bottom status line */
+    /* bottom status line, always on the last row of the rect */
     {
         const char *sortname = "cpu";
         if (g_sort == 'M') sortname = "mem";
@@ -292,18 +446,62 @@ void ui_draw(const snapshot_t *s)
                      "space:pause +/-:delay",
                      sortname);
         }
-        put_line(line, 1);
+        put_row(r, r.h - 1, line, 1);
     }
-
-    /* drop the trailing newline so the cursor does not scroll the screen */
-    if (g_framelen > 0)
-        g_framelen--;
 }
 
-void ui_render(void)
+/* Below the minimum: one centered message instead of a clipped mess. */
+static void draw_too_small(ui_rect_t r)
 {
-    fwrite(g_frame, 1, g_framelen, stdout);
-    fflush(stdout);
+    char msg[64];
+    int len, x;
+
+    snprintf(msg, sizeof msg, "terminal too small (%dx%d)", r.w, r.h);
+    len = (int)strlen(msg);
+    if (len > r.w) {
+        snprintf(msg, sizeof msg, "%dx%d", r.w, r.h);
+        len = (int)strlen(msg);
+    }
+    x = len < r.w ? (r.w - len) / 2 : 0;
+    term_buf_printf(&g_out, "\x1b[%d;%dH", r.y + r.h / 2 + 1, r.x + x + 1);
+    ui_put_clipped(&g_out, msg, r.w - x);
+}
+
+void ui_draw(const snapshot_t *s)
+{
+    ui_rect_t screen = { 0, 0, g_cols, g_rows };
+    int small = g_cols < UI_MIN_COLS || g_rows < UI_MIN_ROWS;
+
+    ui_ensure_selection(s);
+    term_buf_reset(&g_out);
+
+    if (g_batch) {
+        draw_main(s, screen);
+        term_buf_append(&g_out, "\n", 1);
+        return;
+    }
+
+    /*
+     * Normal frames overwrite every row in place (\e[K clears the tail), so
+     * the screen is only wiped after a resize or a resume (ui_set_size()
+     * and ui_invalidate() set g_full). That also covers entering and
+     * leaving the too-small state, which only a resize can do.
+     */
+    if (g_full)
+        term_buf_puts(&g_out, "\x1b[H\x1b[2J");
+    g_full = 0;
+
+    if (small)
+        draw_too_small(screen);
+    else
+        draw_main(s, screen);
+}
+
+int ui_render(void)
+{
+    if (g_out.len == 0)
+        return 0;
+    return term_write_all(STDOUT_FILENO, g_out.data, g_out.len);
 }
 
 /* ------------------------------------------------------------------ */
@@ -353,8 +551,11 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
     switch (key) {
     case 'q':
     case 'Q':
-    case 3:            /* Ctrl-C */
+    case 3:            /* Ctrl-C (ISIG is off in raw mode) */
         term_request_quit();
+        break;
+    case 26:           /* Ctrl-Z: suspend like a cooked-mode program */
+        term_request_suspend();
         break;
     case 'P': case 'M': case 'T': case 'N':
         g_sort = key;
