@@ -1,0 +1,382 @@
+# Ruta de desarrollo de mtop
+
+Punto de partida: **v0.1** (`mtop.c`, ~1160 líneas, C11 puro, sin ncurses).
+Ya funciona: cabecera tipo `top`, lista de procesos con deltas reales de CPU,
+ordenación, selección, `kill` seguro con `starttime`, modo batch, `SIGWINCH`.
+
+## Qué queremos construir
+
+Un **htop más amigable y personalizable**:
+
+- **Pantalla por paneles** que se pueden partir y colocar. Distribución por
+  defecto:
+
+  ```
+  ┌──────────────────────────┬──────────────────────────┐
+  │ CPU por núcleo           │ RAM por proceso (top N)  │
+  │ barras + métrica viva    │ u otro panel a elegir    │
+  ├──────────────────────────┴──────────────────────────┤
+  │ Lista de procesos                                    │
+  │                                                      │
+  └──────────────────────────────────────────────────────┘
+  ```
+
+- **Columnas configurables** (vamos a tener bastantes).
+- **Seguimiento de PIDs** y **vigilante con reglas**: "si este proceso pasa de
+  X durante Y segundos, avisar o matarlo". Pensado para pruebas, para que un
+  proceso desbocado no cuelgue la máquina.
+
+## Requisitos que mandan sobre todo lo demás
+
+1. **Corre en una tostadora.** Objetivos medibles:
+   - < 1 % de CPU en una Raspberry Pi Zero o equivalente con refresco de 2 s.
+   - RSS < 2 MB.
+   - < 5 ms por frame con 500 procesos en un PC normal y < 30 ms con 5000.
+   - Sin hilos, sin reservas de memoria en cada frame (búferes reutilizados).
+2. **Instalable en casi cualquier Linux.**
+   - C11 + libc, nada más. Compila con glibc **y con musl**.
+   - **Binario estático** con musl como forma principal de distribución: un
+     solo fichero que funciona en Debian, Fedora, Arch, Alpine o en un sistema
+     con BusyBox.
+   - Arquitecturas: x86_64, aarch64, armv7, i386 y riscv64.
+   - **Kernels antiguos**: cada fichero de `/proc` que no exista se trata como
+     "dato no disponible" y nunca como error. Por ejemplo, `smaps_rollup`
+     necesita 4.14, PSI 4.20 y `MemAvailable` 3.14.
+   - Terminales pobres: funciona con 8/16 colores, sin color (`NO_COLOR`), sin
+     UTF‑8 (**alternativa en ASCII**) y a 80×24.
+   - Terminales modernas: **aprovecha lo que haya**. Color real (24 bits),
+     ratón, **toda la superficie de la terminal** y adaptación inmediata
+     cuando se redimensiona la ventana (detalle en la fase 1).
+3. **Seguro**: el vigilante nunca toca el PID 1, el propio mtop, los hilos
+   del kernel ni procesos de otro usuario salvo que se diga explícitamente.
+
+## Principios de diseño
+
+1. **Recolección separada del dibujo.** Leer `/proc` produce una foto
+   (`snapshot_t`). Los paneles, el modo batch, el JSON y el vigilante solo
+   consumen fotos.
+2. **Solo se lee lo que algún panel o regla necesita.** Si nadie muestra I/O,
+   no se abre `/proc/<pid>/io`. Es la clave para que vaya fino en una
+   tostadora.
+3. **Todo lo que dibuja es un panel** con la misma interfaz:
+   `needs()`, `draw(rect)` y `key()`.
+4. **Cada fase termina en una versión usable** y etiquetada.
+5. **Nada sin forma de probarlo**: un `/proc` de prueba (fixtures) o una prueba
+   manual descrita.
+
+---
+
+## Fase 0 — Cimientos y portabilidad (v0.2)
+
+| Tarea | Hecho cuando |
+|---|---|
+| `git init`, `.gitignore`, commit inicial con v0.1 | repo creado |
+| Partir en módulos: `util`, `sysinfo`, `proc`, `term`, `ui`, `main` | compila igual y se comporta igual |
+| Raíz de `/proc` configurable (`MTOP_PROC_ROOT` / `--proc-root`) | `./mtop -b -n1` sobre un fixture da salida estable |
+| `tests/fixtures/` + `make test` (salida batch comparada con la esperada) | `make test` pasa |
+| Fixture de "kernel viejo" sin `MemAvailable`, PSI ni `smaps_rollup` | no se cae y muestra `-` |
+| Quitar el O(n²) de `find_prev` (ordenar + `bsearch`, o hash por pid) | medido con 5000 procesos sintéticos |
+| `make debug` con ASan/UBSan | fixtures sin avisos |
+| `make static` con `musl-gcc` | binario estático funcionando en un contenedor Alpine y en uno Debian |
+| `--bench N` (ms por frame y RSS) | cifras de referencia anotadas aquí |
+| Compilación cruzada para aarch64/armv7 (aunque sea a mano al principio) | el binario arranca en qemu-user o en una Pi |
+
+## Fase 1 — Motor de paneles, columnas y estilo (v0.3)
+
+Es la base de la idea de "htop personalizable", así que va primero.
+
+- **Distribución en árbol de divisiones**: cada nodo es una división
+  horizontal o vertical con proporciones (`50%`, `30%`, filas fijas) o una
+  hoja con un panel. Se recalcula con `SIGWINCH`.
+- **Paneles iniciales**:
+  - `cpu`: barra por núcleo con % en vivo. Se compacta en 2–4 columnas si hay
+    muchos núcleos.
+  - `mem`: barras de RAM y swap.
+  - `topmem`: los N procesos que más RAM usan, en barras.
+  - `procs`: la lista actual de procesos.
+  - `header`: carga, uptime y tareas (lo de ahora).
+- **Foco entre paneles** con `Tab`. El panel con foco recibe las teclas.
+- **Tabla de columnas**: cada columna es un descriptor
+  `{id, título, ancho, alineación, formateador, comparador, datos_necesarios}`.
+  Ordenar por cualquier columna sale gratis.
+- **Configuración mínima** en `~/.config/mtop/mtoprc` (formato `clave=valor`
+  hecho a mano): distribución, columnas, orden e intervalo. Ejemplo:
+
+  ```
+  layout = vsplit(40%, hsplit(50%, cpu, topmem), procs)
+  columns = pid user cpu mem res state time command
+  sort = cpu
+  ```
+
+- **Capa de dibujo con alternativa en ASCII**: un único juego de glifos
+  (`├─`, `│`, `▁▂▃█`) con su equivalente en ASCII (`|-`, `|`, `.:-#`). Se elige
+  según `LANG`/`LC_ALL` o con `--ascii`.
+- **Colores por niveles**, detectados al arrancar y forzables con
+  `--colors=none|8|16|256|true`:
+
+  | Nivel | Cuándo se usa | Secuencia |
+  |---|---|---|
+  | color real (24 bits) | `COLORTERM=truecolor` o `24bit` | `\e[38;2;R;G;Bm` |
+  | 256 colores | `TERM` termina en `-256color` | `\e[38;5;Nm` |
+  | 16 / 8 colores | consola de Linux, `xterm`, `vt100`… | `\e[3Xm` / `\e[9Xm` |
+  | sin color | `NO_COLOR`, `TERM=dumb` o salida que no es terminal | negrita e inverso como mucho |
+
+  Los paneles piden colores por **papel** (`cpu_alto`, `seleccion`,
+  `borde`…) y el tema traduce cada papel al mejor color del nivel disponible.
+  Así un tema en color real degrada solo a 256 o a 16, sin que cada panel
+  tenga que saberlo. En terminales modernas, los degradados de las barras
+  (verde → amarillo → rojo) se interpolan en 24 bits.
+- **Ocupar toda la terminal y adaptarse al redimensionar**. Cómo funciona:
+  1. Al arrancar se entra en la pantalla alternativa (`\e[?1049h`, ya lo
+     hace v0.1) y se lee el tamaño con `ioctl(TIOCGWINSZ)`.
+  2. La distribución se expresa en **proporciones y mínimos**, no en
+     filas/columnas fijas: `vsplit(40%, …)` significa "40 % del alto que
+     haya". Cada panel declara su tamaño mínimo y su tamaño cómodo.
+  3. Cuando la ventana cambia de tamaño, el kernel manda `SIGWINCH`. El
+     manejador solo pone un indicador a 1 (es lo único seguro dentro de una
+     señal). `poll()` se despierta con `EINTR`, el bucle principal vuelve a
+     leer el tamaño, **recalcula todos los rectángulos** del árbol de
+     divisiones, invalida la caché de líneas y redibuja la pantalla entera.
+  4. Si llegan muchos `SIGWINCH` seguidos (arrastrar el borde de la ventana),
+     se agrupan: se redibuja como mucho cada ~30 ms y siempre una última vez
+     con el tamaño final.
+  5. Al crecer, la lista de procesos gana filas, las barras de CPU se
+     alargan y, si hay ancho de sobra, aparecen las columnas de menor
+     prioridad. Al encoger se ocultan por prioridad y, si un panel no llega a
+     su mínimo, se pliega (queda su título en una línea). Por debajo de un
+     mínimo absoluto (por ejemplo 40×10) se muestra "terminal demasiado
+     pequeña" en lugar de basura.
+  6. La fila seleccionada y el desplazamiento se conservan al redimensionar.
+  7. Al salir (también con `Ctrl-C`, `SIGTERM` o un fallo) se restaura la
+     terminal: pantalla normal, cursor visible, modo de ratón desactivado y
+     atributos reiniciados.
+- **Redibujado sin parpadeo**: se compara cada línea con la del frame anterior
+  y solo se reescribe lo que cambia. Esto también ahorra CPU y ancho de banda
+  por SSH. Cada frame se envía con un único `write()`. Si la terminal lo
+  soporta, se usa la actualización sincronizada (`\e[?2026h` … `\e[?2026l`)
+  para que no se vean frames a medio pintar.
+
+## Fase 2 — Uso diario (v0.4)
+
+- **Esquema de teclas propio**, parecido a htop (ver la tabla del final).
+- Filtro `/` sobre `comm`/`cmdline` y filtro por usuario `u`.
+- Línea de comandos completa (`c`), leída solo para las filas visibles.
+- Barra de teclas inferior y ayuda completa con `?`.
+- Ordenar pulsando `<`/`>` o eligiendo la columna en un menú.
+- **Ratón** (protocolo SGR, `\e[?1000h\e[?1006h`), con dos niveles:
+
+  | Terminal moderna (xterm, kitty, foot, alacritty, gnome-terminal, tmux…) | Consola de Linux / terminal básica |
+  |---|---|
+  | clic en una fila para seleccionarla, doble clic para ver su detalle | **solo lo funcional**: todo se hace con el teclado |
+  | rueda para desplazarse en el panel que está debajo del puntero | no se activa el ratón (sin gpm ni hacks) |
+  | clic en una cabecera de columna para ordenar (otro clic invierte el orden) | |
+  | clic en un panel para darle el foco | |
+  | arrastrar el borde entre paneles para redimensionar (fase 7) | |
+
+  Se desactiva con `--no-mouse` o `mouse = off` en `mtoprc`. Con el ratón
+  activo, `Shift` + arrastrar sigue permitiendo seleccionar texto en la
+  mayoría de terminales; esto se explica en la ayuda.
+
+## Fase 3 — Árbol, control y seguimiento de PIDs (v0.5)
+
+- **Vista de árbol** (`t`) con el `ppid` que ya se lee. Se pliega y despliega
+  con `←`/`→`.
+- **Menú de señales** (`k`), manteniendo la comprobación de `starttime`.
+- **Renice** (`[`/`]`).
+- **Marcar varios** (`espacio`) y aplicar una acción a todos.
+- **Seguimiento de PIDs**:
+  - `f` fija el proceso seleccionado: la selección le sigue aunque cambie el
+    orden.
+  - `w` lo añade a una **lista de vigilados**. Panel `watch` con historial de
+    CPU, RSS, hilos y descriptores en sparklines (búfer circular, por ejemplo
+    120 muestras).
+  - Línea de comandos: `mtop -p 1234,5678` o `mtop --watch-name firefox`.
+  - Aviso cuando un vigilado muere, con su código de salida si es hijo, o al
+    menos la hora.
+
+## Fase 4 — Vigilante con reglas (v0.6)
+
+Lo de "si un PID acapara X, matarlo", hecho con cuidado.
+
+**Forma de una regla**:
+
+```
+rule = <selector> <métrica> > <umbral> for <duración> -> <acción>
+```
+
+Ejemplos:
+
+```
+rule = name:stress-ng  rss   > 2G   for 5s  -> term
+rule = pid:4321        cpu   > 350% for 30s -> stop
+rule = user:ai         rss   > 70%  for 3s  -> term, kill after 5s
+rule = system          memavail < 300M for 2s -> kill largest rss of user:ai
+```
+
+- **Selectores**: `pid:`, `name:` (comm o regex simple), `user:`, `cgroup:`,
+  `children-of:PID` y `system` (para métricas globales).
+- **Métricas**: `cpu`, `rss`, `%mem`, `threads`, `fds`, `io_rate`, y a nivel de
+  sistema `memavail`, `swap` y `psi_mem`.
+- **Acciones**: `notify` (barra de estado + registro), `stop` (SIGSTOP, se
+  puede reanudar), `term`, `kill`, `term, kill after Ns` y `exec "comando"`.
+- **Dónde se definen**: en `mtoprc`, con `--rule` en la línea de comandos o
+  desde la UI (`R` sobre el proceso seleccionado abre un pequeño formulario).
+- **Uso pensado: pruebas puntuales, no un servicio permanente.** Tres formas,
+  de la más habitual a la menos:
+  1. **Con la app abierta** (la principal): las reglas se ejecutan dentro de
+     mtop mientras lo tienes delante. Un panel `guard` muestra cada regla, su
+     estado (vigilando / condición activa desde hace Ns / disparada) y el
+     registro de acciones.
+  2. **Lanzar una prueba vigilada**: `mtop --rule '...' -- ./mi_prueba` arranca
+     la prueba como hijo, abre la UI ya con la regla puesta y, al terminar la
+     prueba, muestra el resumen (pico de RSS y CPU, si se disparó algo). Con
+     `--guard` hace lo mismo sin UI, solo con registro.
+  3. **Dejar en segundo plano, de forma temporal**: desde la UI, `D` sobre el
+     panel `guard` "desprende" las reglas a un proceso vigilante ligero
+     (`fork` + `setsid`, sin UI y sin terminal) y puedes cerrar mtop.
+     **No es permanente**. Termina solo cuando:
+     - todos los procesos vigilados han muerto, o
+     - se cumple su tiempo máximo (`ttl`, por defecto 1 h, obligatorio), o
+     - lo paras tú.
+     No se instala como servicio ni sobrevive a un reinicio. Deja un fichero
+     de estado en `$XDG_RUNTIME_DIR/mtop/` (o en `/tmp/mtop-$UID/` si no
+     existe) para que el siguiente mtop que abras lo muestre en el panel
+     `guard` y puedas **reengancharte** (ver su registro, pararlo o traer las
+     reglas de vuelta a la UI). `mtop --guard-list` y `mtop --guard-stop`
+     hacen lo mismo desde la línea de comandos.
+- **Velocidad**: el vigilante muestrea **solo los procesos afectados** y a su
+  propio ritmo (por defecto 250 ms), independiente del refresco de pantalla.
+  Una fuga de memoria puede llenar la RAM en menos de 2 s.
+- **Salvaguardas**:
+  - lista negra fija: PID 1, el propio mtop y sus padres, hilos del kernel;
+  - `--dry-run` que solo registra lo que habría hecho;
+  - volver a comprobar `starttime` justo antes de cada señal;
+  - histéresis: la condición tiene que mantenerse toda la duración y no
+    dispararse en cada pico.
+- **Opcional**: usar los disparadores de PSI (`poll()` sobre
+  `/proc/pressure/memory`) cuando el kernel los tenga, para reaccionar a la
+  presión de memoria sin muestrear.
+
+> Nota: para límites estrictos de memoria, la herramienta del kernel es el
+> cgroup (`systemd-run --scope -p MemoryMax=2G ./prueba`). El vigilante es la
+> opción portátil que funciona sin systemd ni root. En la documentación se
+> explicarán ambas.
+
+## Fase 5 — Detalle de un proceso (v0.7)
+
+`Enter` abre un panel de detalle (o lo pone en una división):
+
+| Dato | Fuente |
+|---|---|
+| cmdline, cwd, exe | `cmdline`, `readlink cwd/exe` |
+| I/O y tasas | `/proc/<pid>/io` |
+| PSS, swap, anon, file | `/proc/<pid>/smaps_rollup` (si no existe, `smaps`) |
+| Descriptores abiertos | contar `/proc/<pid>/fd/` |
+| Hilos con su %CPU | `/proc/<pid>/task/*/stat` |
+| cgroup o contenedor | `/proc/<pid>/cgroup` |
+| Entorno | `/proc/<pid>/environ` (solo si es tuyo) |
+
+Además: vista de hilos global (`H`) y nuevas columnas (`IO_R/s`, `IO_W/s`,
+`FDS`, `THR`, `PSS`, `SWAP`, `CGROUP`).
+
+## Fase 6 — Más paneles del sistema (v0.8)
+
+Cada uno es un panel que se puede poner en cualquier hueco de la distribución:
+
+- `disk`: tasas por dispositivo (`/proc/diskstats`).
+- `net`: tasas por interfaz (`/proc/net/dev`).
+- `psi`: presión de CPU, memoria e I/O.
+- `temp`: `/sys/class/hwmon` (si existe).
+- `cgroups`: CPU y memoria sumadas por contenedor o servicio.
+- `graph`: historial de cualquier métrica en sparklines.
+
+## Fase 7 — Personalización desde la UI y salida para scripts (v0.9)
+
+- Editor de distribución y columnas dentro de la propia UI (`F2` o `S`):
+  añadir, quitar y redimensionar paneles; `W` guarda en `mtoprc`.
+- Redimensionar paneles arrastrando sus bordes con el ratón (terminales
+  modernas) o con `Alt+flechas` sobre el panel con foco (cualquier terminal).
+- Temas de color en el fichero de configuración, definidos en color real y
+  degradados automáticamente a 256/16/8 colores. Incluir al menos un tema
+  oscuro, uno claro y uno de alto contraste.
+- `--json` y `--csv` a partir de la misma foto, y registro del vigilante en
+  JSON por líneas.
+
+## Fase 8 — Distribución y pulido (v1.0)
+
+- Binarios estáticos por arquitectura publicados en cada versión.
+- `make install PREFIX=...` que instale binario y página de manual (`mtop.1`).
+- Paquetes sencillos: `.deb`, `PKGBUILD` y `APKBUILD` (Alpine).
+- Pruebas en tmux, screen, consola de Linux sin UTF‑8, SSH lento y
+  terminales claras/oscuras.
+- Casos límite: `/proc` con `hidepid=2`, contenedores sin permisos, procesos
+  que mueren a mitad de lectura y terminales de menos de 80 columnas
+  (las columnas se ocultan por prioridad).
+- CHANGELOG y etiquetas de versión.
+
+---
+
+## Esquema de teclas propuesto (propio, parecido a htop)
+
+| Tecla | Acción |
+|---|---|
+| `q`, `F10` | salir |
+| `?`, `F1` | ayuda |
+| `Tab` / `Shift-Tab` | cambiar el panel con foco |
+| `↑ ↓ j k`, `PgUp PgDn`, `g G` | moverse |
+| `/` | filtrar |
+| `u` | filtrar por usuario |
+| `<` `>` | columna de orden anterior/siguiente |
+| `P` `M` `T` `N` | ordenar por CPU, memoria, tiempo o PID (atajos de top) |
+| `I` | invertir el orden |
+| `t` | vista de árbol |
+| `c` | línea de comandos completa |
+| `H` | mostrar hilos |
+| `Enter` | detalle del proceso |
+| `espacio` | marcar o desmarcar |
+| `k` | menú de señales |
+| `x` | SIGTERM rápido (con confirmación) |
+| `[` `]` | renice |
+| `f` | fijar la selección al proceso |
+| `w` | añadir o quitar de vigilados |
+| `R` | crear una regla para el proceso seleccionado |
+| `D` | (en el panel `guard`) dejar las reglas en segundo plano de forma temporal |
+| `Alt+←↑↓→` | redimensionar el panel con foco |
+| `z` | pausar el refresco |
+| `+` `-` | cambiar el intervalo |
+| `S`, `F2` | configurar paneles y columnas |
+| `W` | guardar la configuración |
+
+Cambios respecto a v0.1: `espacio` pasa de pausar a marcar (la pausa pasa a
+`z`) y `r` deja de refrescar (se puede usar `Ctrl-L`).
+
+## Orden y estimación orientativa
+
+| Fase | Esfuerzo aproximado |
+|---|---|
+| 0 Cimientos y portabilidad | 1–2 fines de semana |
+| 1 Paneles, columnas y estilo | 2–3 fines de semana |
+| 2 Uso diario | 1 fin de semana |
+| 3 Árbol, control y seguimiento | 2 fines de semana |
+| 4 Vigilante con reglas | 2 fines de semana |
+| 5 Detalle de proceso | 1–2 fines de semana |
+| 6 Paneles de sistema | 1–2 fines de semana |
+| 7 Personalización desde la UI y JSON | 2 fines de semana |
+| 8 Distribución | continuo |
+
+## Decisiones tomadas
+
+- Objetivo: htop más amigable, con **distribución en paneles personalizable**.
+- Teclas: **esquema propio parecido a htop**.
+- **Alternativa en ASCII** desde la fase 1.
+- **Tabla de columnas en la fase 1**.
+- Prioridades: **ligereza extrema** y **binario estático portable**.
+- Nuevas funciones: **seguimiento de PIDs** (fase 3) y **vigilante con reglas**
+  que puede matar procesos (fase 4).
+- Vigilante: **para pruebas puntuales y con la app abierta**. Se puede dejar
+  en segundo plano de forma **temporal** (con `ttl` obligatorio y fin
+  automático cuando mueren los vigilados), nunca como servicio permanente.
+- Ratón: **completo en terminales modernas**. En la consola de Linux, **solo
+  lo funcional** (todo con el teclado).
+- Terminales modernas: **color real**, **ocupar toda la terminal** y
+  **adaptarse al redimensionar** la ventana.
