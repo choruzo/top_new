@@ -33,9 +33,16 @@ void snapshot_free(snapshot_t *s);
 
 /*
  * Collect one frame and sort procs by sort_key ('P', 'M', 'T', 'N').
- * This is the old refresh_data() without any selection/UI logic.
+ * This is the old refresh_data() without any selection/UI logic. It asks for
+ * the data the default view shows (including SHR).
  */
 void snapshot_refresh(snapshot_t *s, int sort_key);
+
+/*
+ * Same with an explicit set of PROC_NEED_* flags, so a collector that does not
+ * draw the SHR column can skip /proc/<pid>/statm entirely.
+ */
+void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need);
 
 /* Re-sort the current procs array without touching /proc. */
 void snapshot_sort(snapshot_t *s, int sort_key);

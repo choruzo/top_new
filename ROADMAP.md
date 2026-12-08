@@ -118,6 +118,28 @@ la E/S en fases posteriores. Un `/proc` sintético estático (sin cambios en
 `stat`) no ejerce `find_prev()` después del primer frame, por eso la medida de
 5000 usa un pequeño actualizador de `stat`.
 
+#### Optimización de la lectura de `/proc` (cierre de la fase 0)
+
+Cambios: el uid sale de `fstatat()` sobre el directorio del proceso en lugar
+de leer `status` (solo en procfs real; en fixtures se sigue leyendo `Uid:`);
+`statm` solo se lee si se pide SHR (`PROC_NEED_SHR`); todos los ficheros se
+abren con `openat()` relativo a un descriptor de la raíz que se mantiene
+abierto, y los PIDs se recorren con `getdents64()` y un búfer grande.
+
+| Escenario (`/proc` real, ~530 procesos) | ms/frame media / máx | Syscalls/frame |
+|---|---|---|
+| Antes (3 ficheros por proceso) | 18.4 / 19.9 | ≈ 4800 |
+| Después, vista por defecto (con SHR) | 7.9 / 9.4 | ≈ 3200 |
+| Después, sin SHR | 4.9 / 5.6 | ≈ 1700 |
+
+RSS máximo: ≈ 2.1 MB. Con 5000 procesos sintéticos pasa de 71 ms a 60 ms (con
+SHR) y 41 ms (sin SHR), pero esa cifra es pesimista: las fixtures están en un
+sistema de ficheros normal y siguen leyendo `status` para el uid.
+
+Pendiente para la fase 1: con columnas configurables, la vista por defecto
+puede no pedir SHR (htop tampoco lo muestra por defecto) y quedar en ~5 ms.
+El objetivo de < 30 ms con 5000 procesos reales sigue sin verificar.
+
 ### Compilación estática y cruzada
 
 - `make static` compila con `alpine:3.20` (`gcc` + musl, `-static -Os`, `strip`)

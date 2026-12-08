@@ -24,12 +24,10 @@ unsigned long long cpu_total(const cpustat_t *c)
 
 void read_cpustat(cpustat_t *c)
 {
-    char path[MTOP_PATH_MAX], buf[4096];
+    char buf[4096];
 
     memset(c, 0, sizeof *c);
-    if (proc_path(path, sizeof path, "stat") != 0)
-        return;
-    if (slurp(path, buf, sizeof buf) <= 0)
+    if (slurp_at(proc_root_fd(), "stat", buf, sizeof buf) <= 0)
         return;
 
     /* first line: "cpu  user nice system idle iowait irq softirq steal ..." */
@@ -40,14 +38,12 @@ void read_cpustat(cpustat_t *c)
 
 void read_meminfo(meminfo_t *m)
 {
-    char path[MTOP_PATH_MAX], buf[8192];
+    char buf[8192];
     char *line;
     int have_avail = 0;
 
     memset(m, 0, sizeof *m);
-    if (proc_path(path, sizeof path, "meminfo") != 0)
-        return;
-    if (slurp(path, buf, sizeof buf) <= 0)
+    if (slurp_at(proc_root_fd(), "meminfo", buf, sizeof buf) <= 0)
         return;
 
     for (line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
@@ -83,16 +79,14 @@ void read_meminfo(meminfo_t *m)
 
 void read_load_uptime(double load[3], double *uptime)
 {
-    char path[MTOP_PATH_MAX], buf[256];
+    char buf[256];
     double up = 0;
 
     load[0] = load[1] = load[2] = 0.0;
-    if (proc_path(path, sizeof path, "loadavg") == 0 &&
-        slurp(path, buf, sizeof buf) > 0)
+    if (slurp_at(proc_root_fd(), "loadavg", buf, sizeof buf) > 0)
         sscanf(buf, "%lf %lf %lf", &load[0], &load[1], &load[2]);
 
-    if (proc_path(path, sizeof path, "uptime") == 0 &&
-        slurp(path, buf, sizeof buf) > 0)
+    if (slurp_at(proc_root_fd(), "uptime", buf, sizeof buf) > 0)
         sscanf(buf, "%lf", &up);
     *uptime = up;
 }

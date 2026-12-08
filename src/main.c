@@ -37,7 +37,7 @@ static void usage(FILE *out)
         "  -n   stop after N frames (default: run until quit)\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
-        "  --bench N        run N refreshes without drawing and print timing\n"
+        "  --bench N        time N refreshes with SHR and N without, no drawing\n"
         "  -h   this help\n"
         "  -V   version\n");
 }
@@ -52,30 +52,38 @@ static void sleep_secs(double secs)
 }
 
 /* Collect N frames with no drawing, then report per-frame time and peak RSS. */
-static int run_bench(long frames)
+static void bench_pass(snapshot_t *snap, long frames, const char *label,
+                       unsigned need)
 {
-    snapshot_t snap;
-    struct rusage ru;
     double total_ms = 0.0, worst_ms = 0.0;
     long i;
 
-    snapshot_init(&snap);
     for (i = 0; i < frames; i++) {
         double t0 = mono(), ms;
 
-        snapshot_refresh(&snap, 'N');
+        snapshot_refresh_ex(snap, 'N', need);
         ms = (mono() - t0) * 1000.0;
         total_ms += ms;
         if (ms > worst_ms)
             worst_ms = ms;
     }
-    snapshot_free(&snap);
+    printf("  %s:\n", label);
+    printf("    mean: %.3f ms/frame\n", total_ms / (double)frames);
+    printf("    max:  %.3f ms/frame\n", worst_ms);
+}
 
-    printf("bench: %ld frames\n", frames);
-    printf("  media:      %.3f ms/frame\n", total_ms / (double)frames);
-    printf("  máximo:     %.3f ms/frame\n", worst_ms);
+static int run_bench(long frames)
+{
+    snapshot_t snap;
+    struct rusage ru;
+
+    snapshot_init(&snap);
+    printf("bench: %ld frames with SHR, %ld without\n", frames, frames);
+    bench_pass(&snap, frames, "default view (with SHR)", PROC_NEED_DEFAULT);
+    bench_pass(&snap, frames, "without SHR (statm not read)", 0);
+    snapshot_free(&snap);
     if (getrusage(RUSAGE_SELF, &ru) == 0)
-        printf("  RSS máximo: %ld kB\n", ru.ru_maxrss);
+        printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     return 0;
 }
 
@@ -122,7 +130,7 @@ int main(int argc, char **argv)
 
     if (bench_given) {
         if (bench_frames <= 0) {
-            fprintf(stderr, "mtop: --bench necesita un número de frames mayor que cero\n");
+            fprintf(stderr, "mtop: --bench needs a frame count greater than zero\n");
             return 1;
         }
         return run_bench(bench_frames);

@@ -5,12 +5,15 @@
 
 #include "proc.h"
 
-#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "util.h"
 
@@ -40,28 +43,75 @@ void proc_state_free(proc_state_t *st)
     proc_state_init(st);
 }
 
-int read_one_proc(int pid, proc_t *p)
+/* ------------------------------------------------------------------ */
+/* /proc/<pid>/stat parsing                                            */
+/* ------------------------------------------------------------------ */
+
+static const char *skip_blanks(const char *s)
 {
-    char path[MTOP_PATH_MAX], buf[8192];
-    char *lp, *rp;
-    unsigned long long rss_pages = 0, res_pages = 0, shr_pages = 0;
+    while (*s == ' ')
+        s++;
+    return s;
+}
+
+static const char *parse_ull(const char *s, unsigned long long *out)
+{
+    unsigned long long v = 0;
+
+    s = skip_blanks(s);
+    if (*s < '0' || *s > '9')
+        return NULL;
+    do {
+        v = v * 10 + (unsigned)(*s - '0');
+        s++;
+    } while (*s >= '0' && *s <= '9');
+    *out = v;
+    return s;
+}
+
+static const char *parse_long(const char *s, long *out)
+{
+    int neg = 0;
+    const char *p;
+    unsigned long long v;
+
+    s = skip_blanks(s);
+    if (*s == '-' || *s == '+') {
+        neg = (*s == '-');
+        s++;
+    }
+    p = parse_ull(s, &v);
+    if (!p)
+        return NULL;
+    *out = neg ? -(long)v : (long)v;
+    return p;
+}
+
+/* Move past n whitespace-separated fields. */
+static const char *skip_fields(const char *s, int n)
+{
+    while (n-- > 0) {
+        s = skip_blanks(s);
+        while (*s != '\0' && *s != ' ' && *s != '\n')
+            s++;
+    }
+    return s;
+}
+
+/*
+ * Parse fields 3 (state) to 24 (rss) of /proc/<pid>/stat. The comm may contain
+ * spaces and parentheses, so everything starts after the *last* ')'.
+ */
+static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
+{
+    const char *lp = strchr(buf, '(');
+    const char *rp = strrchr(buf, ')');
+    const char *s;
     long prio = 0, nice = 0;
-    long page_size = sysconst()->page_size;
-    int n;
+    unsigned long long v;
 
-    memset(p, 0, sizeof *p);
-    p->pid = pid;
-
-    if (proc_path(path, sizeof path, "%d/stat", pid) != 0)
-        return -1;
-    if (slurp(path, buf, sizeof buf) <= 0)
-        return -1;
-
-    lp = strchr(buf, '(');
-    rp = strrchr(buf, ')');
     if (!lp || !rp || rp < lp)
         return -1;
-
     {
         size_t clen = (size_t)(rp - lp - 1);
         if (clen >= sizeof p->comm)
@@ -70,61 +120,158 @@ int read_one_proc(int pid, proc_t *p)
         p->comm[clen] = '\0';
     }
 
-    /*
-     * After ")" the fields are:
-     *  3 state, 4 ppid, 5 pgrp, 6 session, 7 tty_nr, 8 tpgid, 9 flags,
-     * 10 minflt, 11 cminflt, 12 majflt, 13 cmajflt, 14 utime, 15 stime,
-     * 16 cutime, 17 cstime, 18 priority, 19 nice, 20 num_threads,
-     * 21 itrealvalue, 22 starttime, 23 vsize, 24 rss
-     */
-    n = sscanf(rp + 2,
-               "%c "
-               "%*s %*s %*s %*s %*s %*s %*s %*s %*s %*s "  /*  4..13 */
-               "%llu %llu "                                /* 14..15 */
-               "%*s %*s "                                  /* 16..17 */
-               "%ld %ld "                                  /* 18..19 */
-               "%*s %*s "                                  /* 20..21 */
-               "%llu %llu %llu",                           /* 22..24 */
-               &p->state, &p->utime, &p->stime, &prio, &nice,
-               &p->starttime, &p->vsize, &rss_pages);
-    if (n < 8)
+    s = rp + 2;                         /* field 3: state */
+    if (*s == '\0' || *s == ' ')
+        return -1;
+    p->state = *s;
+    s++;
+
+    s = skip_fields(s, 10);             /* fields 4..13 */
+    if (!(s = parse_ull(s, &p->utime))) /* 14 */
+        return -1;
+    if (!(s = parse_ull(s, &p->stime))) /* 15 */
+        return -1;
+    s = skip_fields(s, 2);              /* 16..17 */
+    if (!(s = parse_long(s, &prio)))    /* 18 */
+        return -1;
+    if (!(s = parse_long(s, &nice)))    /* 19 */
+        return -1;
+    s = skip_fields(s, 2);              /* 20..21 */
+    if (!(s = parse_ull(s, &p->starttime)))  /* 22 */
+        return -1;
+    if (!(s = parse_ull(s, &p->vsize)))      /* 23 */
+        return -1;
+    if (!(s = parse_ull(s, &v)))             /* 24 */
         return -1;
 
     p->priority = prio;
     p->nice = nice;
-    p->rss = rss_pages * (unsigned long long)page_size;
+    *rss_pages = v;
+    return 0;
+}
 
-    /*
-     * statm can be gone even when stat was readable: the process died between
-     * the two reads. Treat the whole entry as vanished instead of showing a
-     * half-filled row.
-     */
-    if (proc_path(path, sizeof path, "%d/statm", pid) != 0)
+static int parse_statm(const char *buf, unsigned long long *size,
+                       unsigned long long *res, unsigned long long *shr)
+{
+    const char *s = buf;
+
+    if (!(s = parse_ull(s, size)))
         return -1;
-    if (slurp(path, buf, sizeof buf) <= 0)
+    if (!(s = parse_ull(s, res)))
         return -1;
-    {
-        unsigned long long size_pages = 0;
-        if (sscanf(buf, "%llu %llu %llu", &size_pages, &res_pages, &shr_pages) != 3)
+    if (!(s = parse_ull(s, shr)))
+        return -1;
+    return 0;
+}
+
+/* Format pid into buf without snprintf; returns the number of digits. */
+static size_t fmt_pid(char *buf, int pid)
+{
+    char tmp[12];
+    size_t n = 0, i;
+    unsigned v = (unsigned)pid;
+
+    do {
+        tmp[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    for (i = 0; i < n; i++)
+        buf[i] = tmp[n - 1 - i];
+    buf[n] = '\0';
+    return n;
+}
+
+/*
+ * Read one process. All files are opened relative to the cached proc root
+ * descriptor, and each one is a single openat()+read()+close(). statm is only
+ * touched when SHR is requested because VIRT and RES already come from stat.
+ */
+static int read_proc_at(int pid, const char *name, size_t namelen,
+                        proc_t *p, unsigned need)
+{
+    char rel[64], buf[8192];
+    unsigned long long rss_pages = 0;
+    unsigned long long page_size = (unsigned long long)sysconst()->page_size;
+    int rootfd;
+
+    if (namelen + sizeof "/status" > sizeof rel)
+        return -1;
+    rootfd = proc_root_fd();
+    if (rootfd < 0)
+        return -1;
+
+    memset(p, 0, sizeof *p);
+    p->pid = pid;
+
+    memcpy(rel, name, namelen);
+    memcpy(rel + namelen, "/stat", sizeof "/stat");
+    if (slurp_at(rootfd, rel, buf, sizeof buf) <= 0)
+        return -1;
+    if (parse_stat(buf, p, &rss_pages) != 0)
+        return -1;
+    p->rss = rss_pages * page_size;
+
+    if (need & PROC_NEED_SHR) {
+        unsigned long long size_pages = 0, res_pages = 0, shr_pages = 0;
+
+        memcpy(rel + namelen, "/statm", sizeof "/statm");
+        if (slurp_at(rootfd, rel, buf, sizeof buf) <= 0)
+            return -1;
+        if (parse_statm(buf, &size_pages, &res_pages, &shr_pages) != 0)
             return -1;
         if (!p->vsize)
-            p->vsize = size_pages * (unsigned long long)page_size;
-        p->rss = res_pages * (unsigned long long)page_size;
-        p->shr = shr_pages * (unsigned long long)page_size;
+            p->vsize = size_pages * page_size;
+        p->rss = res_pages * page_size;
+        p->shr = shr_pages * page_size;
     }
+    /* PROC_NEED_CMDLINE and PROC_NEED_IO are reserved for later phases. */
 
-    if (proc_path(path, sizeof path, "%d/status", pid) != 0)
-        return 0;
-    if (slurp(path, buf, sizeof buf) > 0) {
-        char *u = strstr(buf, "Uid:");
-        if (u) {
-            unsigned uid = 0;
-            if (sscanf(u, "Uid: %u", &uid) == 1)
-                p->uid = (uid_t)uid;
+    if (proc_root_is_procfs()) {
+        struct stat st;
+
+        /*
+         * On procfs the owner of /proc/<pid> is the process' real uid, so a
+         * single fstatat() replaces reading (and the kernel formatting) the
+         * whole status file.
+         */
+        if (fstatat(rootfd, name, &st, 0) != 0)
+            return -1;
+        p->uid = st.st_uid;
+    } else {
+        /*
+         * A --proc-root tree is an ordinary directory: st_uid belongs to the
+         * fixture owner, not to the simulated process. There the uid can only
+         * come from the Uid: line of status, which is fine because synthetic
+         * roots are for tests, not for the hot path.
+         */
+        memcpy(rel + namelen, "/status", sizeof "/status");
+        if (slurp_at(rootfd, rel, buf, sizeof buf) > 0) {
+            char *u = strstr(buf, "Uid:");
+            if (u) {
+                unsigned uid = 0;
+                if (sscanf(u, "Uid: %u", &uid) == 1)
+                    p->uid = (uid_t)uid;
+            }
         }
     }
 
     return 0;
+}
+
+int read_one_proc_ex(int pid, proc_t *p, unsigned need)
+{
+    char name[12];
+    size_t len;
+
+    if (pid <= 0)
+        return -1;
+    len = fmt_pid(name, pid);
+    return read_proc_at(pid, name, len, p, need);
+}
+
+int read_one_proc(int pid, proc_t *p)
+{
+    return read_one_proc_ex(pid, p, PROC_NEED_DEFAULT);
 }
 
 /* Read field 22 of /proc/<pid>/stat. Returns 0 on success, -1 if it is gone. */
@@ -174,45 +321,106 @@ int proc_signal_checked(int pid, unsigned long long starttime, int sig)
     return kill(pid, sig);
 }
 
-int scan_procs(proc_list_t *l, int *nrun, int *nsleep, int *nstop, int *nzomb)
+/* The layout of the records returned by getdents64(2). */
+struct mtop_dirent64 {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+static int append_proc(proc_list_t *l, const proc_t *p)
 {
-    DIR *d;
-    struct dirent *de;
+    if (l->n == l->cap) {
+        size_t cap = l->cap ? l->cap * 2 : 256;
+        proc_t *np = realloc(l->items, cap * sizeof *np);
+        if (!np)
+            return -1;
+        l->items = np;
+        l->cap = cap;
+    }
+    l->items[l->n++] = *p;
+    return 0;
+}
+
+int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
+                  int *nzomb, unsigned need)
+{
+    /*
+     * Big buffer so a /proc with thousands of PIDs takes few getdents64()
+     * calls. Static: one frame at a time, and no 64 KiB on the stack.
+     */
+    static _Alignas(8) char buf[65536];
+    int rootfd = proc_root_fd();
+    int fd;
 
     l->n = 0;
     *nrun = *nsleep = *nstop = *nzomb = 0;
-
-    d = opendir(proc_root());
-    if (!d)
+    if (rootfd < 0)
         return -1;
 
-    while ((de = readdir(d)) != NULL) {
-        proc_t p;
+    /* A fresh descriptor per scan: procfs directory offsets do not need to be
+     * trusted across frames, and it is one syscall. */
+    fd = openat(rootfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
 
-        if (!is_all_digits(de->d_name))
-            continue;
-        if (read_one_proc(atoi(de->d_name), &p) != 0)
-            continue;
+    for (;;) {
+        long nread = syscall(SYS_getdents64, fd, buf, sizeof buf);
+        long off;
 
-        if (l->n == l->cap) {
-            size_t cap = l->cap ? l->cap * 2 : 256;
-            proc_t *np = realloc(l->items, cap * sizeof *np);
-            if (!np)
-                break;
-            l->items = np;
-            l->cap = cap;
+        if (nread < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            return -1;
         }
-        l->items[l->n++] = p;
+        if (nread == 0)
+            break;
 
-        switch (p.state) {
-        case 'R': (*nrun)++; break;
-        case 'T': case 't': (*nstop)++; break;
-        case 'Z': case 'X': (*nzomb)++; break;
-        default: (*nsleep)++; break;
+        for (off = 0; off < nread; ) {
+            const struct mtop_dirent64 *de = (const void *)(buf + off);
+            size_t namelen;
+            proc_t p;
+            int pid;
+
+            if (de->d_reclen < offsetof(struct mtop_dirent64, d_name) + 1 ||
+                off + (long)de->d_reclen > nread) {
+                off = nread;
+                break;
+            }
+            off += de->d_reclen;
+
+            if (!is_all_digits(de->d_name))
+                continue;
+            namelen = strlen(de->d_name);
+            if (namelen > 10)       /* cannot be a valid PID */
+                continue;
+            pid = atoi(de->d_name);
+
+            if (read_proc_at(pid, de->d_name, namelen, &p, need) != 0)
+                continue;
+            if (append_proc(l, &p) != 0) {
+                close(fd);
+                return 0;
+            }
+
+            switch (p.state) {
+            case 'R': (*nrun)++; break;
+            case 'T': case 't': (*nstop)++; break;
+            case 'Z': case 'X': (*nzomb)++; break;
+            default: (*nsleep)++; break;
+            }
         }
     }
-    closedir(d);
+    close(fd);
     return 0;
+}
+
+int scan_procs(proc_list_t *l, int *nrun, int *nsleep, int *nstop, int *nzomb)
+{
+    return scan_procs_ex(l, nrun, nsleep, nstop, nzomb, PROC_NEED_DEFAULT);
 }
 
 /*
@@ -345,6 +553,18 @@ static int cmp_thunk(const void *a, const void *b)
 
 void proc_sort(proc_list_t *l, int key)
 {
+    size_t i;
+
     g_sort_key = key;
+    /*
+     * /proc usually lists PIDs in ascending order, so the previous frame's
+     * array is often already sorted for 'N' (and stays so). Checking once is
+     * O(n) and avoids a qsort of every proc_t when there is nothing to do.
+     */
+    for (i = 1; i < l->n; i++)
+        if (cmp_proc(&l->items[i - 1], &l->items[i], key) > 0)
+            break;
+    if (i == l->n)
+        return;
     qsort(l->items, l->n, sizeof *l->items, cmp_thunk);
 }

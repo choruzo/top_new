@@ -32,11 +32,16 @@ void snapshot_free(snapshot_t *s)
 
 void snapshot_refresh(snapshot_t *s, int sort_key)
 {
+    snapshot_refresh_ex(s, sort_key, PROC_NEED_DEFAULT);
+}
+
+void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
+{
     unsigned long long dt = 0;
 
     sysinfo_refresh(&g_sys, &s->mem, s->load, &s->uptime, s->cpu_pct, &dt);
 
-    scan_procs(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb);
+    scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);
     compute_proc_pct(&g_list, &g_proc, dt, s->mem.total, s->ncpu);
     proc_state_save(&g_proc, &g_list);
     g_proc.have_prev = 1;

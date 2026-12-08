@@ -43,6 +43,16 @@ typedef struct {
     int have_prev;
 } proc_state_t;
 
+/*
+ * Extra data a collector can ask for. SHR is the only one implemented today;
+ * CMDLINE and IO are reserved so a caller can already declare what it needs
+ * without changing this interface later.
+ */
+#define PROC_NEED_SHR     (1u << 0)
+#define PROC_NEED_CMDLINE (1u << 1)
+#define PROC_NEED_IO      (1u << 2)
+#define PROC_NEED_DEFAULT PROC_NEED_SHR
+
 void proc_list_init(proc_list_t *l);
 void proc_list_free(proc_list_t *l);
 void proc_state_init(proc_state_t *st);
@@ -50,6 +60,10 @@ void proc_state_free(proc_state_t *st);
 
 /* Read /proc/<pid>/{stat,statm,status}. Returns 0 on success. */
 int read_one_proc(int pid, proc_t *p);
+
+/* Same, but statm (and thus SHR) is only read when need & PROC_NEED_SHR.
+ * Without it, vsize and rss come from stat. */
+int read_one_proc_ex(int pid, proc_t *p, unsigned need);
 
 /* Read starttime (field 22) of a single process, 0 if it is gone. */
 unsigned long long proc_starttime(int pid);
@@ -66,6 +80,10 @@ int proc_signal_checked(int pid, unsigned long long starttime, int sig);
  * Returns 0 on success, -1 if /proc could not be opened.
  */
 int scan_procs(proc_list_t *l, int *nrun, int *nsleep, int *nstop, int *nzomb);
+
+/* Same as scan_procs(), with an explicit set of PROC_NEED_* extra data. */
+int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
+                  int *nzomb, unsigned need);
 
 /*
  * Compute pcpu and pmem for every entry in l.

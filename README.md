@@ -25,8 +25,9 @@ Opciones:
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
 --bench N
-     hace N refrescos sin dibujar y muestra ms por frame (media y máximo)
-     y el RSS máximo
+     hace N refrescos sin dibujar con los datos de la vista por defecto
+     (incluida SHR) y otros N sin leer statm; muestra ms por frame
+     (media y máximo) y el RSS máximo
 -h   ayuda
 -V   versión
 ```
@@ -102,16 +103,38 @@ Cada frame se lee esto:
 | `/proc/loadavg` | los tres load averages |
 | `/proc/uptime` | segundos desde el arranque |
 | `/proc/<pid>/stat` | estado, nice, prioridad, ticks de CPU, `starttime`, `vsize`, `rss` |
-| `/proc/<pid>/statm` | páginas `size` / `resident` / `shared` para VIRT / RES / SHR |
-| `/proc/<pid>/status` | la línea `Uid:` para la columna USER |
+| `/proc/<pid>/statm` | páginas `size` / `resident` / `shared`, **solo si el colector pide SHR** |
+| `/proc/<pid>/status` | la línea `Uid:`, **solo con una raíz falsa** (`--proc-root`) |
 
-La lista de PIDs sale de recorrer el directorio `/proc` y quedarse con los
-nombres numéricos.
+La lista de PIDs sale de recorrer el directorio de la raíz con `getdents64` y
+quedarse con los nombres numéricos.
 
-Todas esas rutas se construyen sobre una raíz configurable (`/proc` por
+Todas las rutas se construyen sobre una raíz configurable (`/proc` por
 defecto, o `MTOP_PROC_ROOT` / `--proc-root`). Además, el número de CPUs se
 cuenta siempre a partir de las líneas `cpuN` de `<raíz>/stat`; `sysconf()` solo
 se usa como respaldo si ese fichero no existe.
+
+### Leer /proc sin ahogarse en syscalls
+
+Cada frame abre la raíz una vez y guarda el descriptor; a partir de ahí todo
+son `openat()` relativos (`openat(rootfd, "1234/stat", …)`) con un `read()`
+por fichero y sin `stdio` para los datos de proceso. Las rutas no se formatean
+con `snprintf`: el nombre del PID que devuelve `getdents64` se reutiliza tal
+cual y solo se le añade `/stat`, `/statm` o `/status`.
+
+El uid de un proceso no hace falta leerlo de `status`: en procfs el dueño del
+directorio `/proc/<pid>` es su uid real, así que se obtiene gratis con un
+`fstatat()`. Eso vale para `/proc`, pero no para las fixtures: un árbol
+`--proc-root` es un directorio normal y su `st_uid` es el del usuario que creó
+la fixture, no el del proceso simulado. Por eso `proc_root_is_procfs()`
+comprueba el tipo de sistema de ficheros (`statfs`); si no es procfs se sigue
+parseando `Uid:` de `status`, que es lo que verifican los tests.
+
+Qué se lee de cada proceso lo decide un conjunto de flags del colector
+(`PROC_NEED_SHR`, con `PROC_NEED_CMDLINE` y `PROC_NEED_IO` reservados para
+fases futuras). `VIRT` y `RES` ya vienen en `stat`; `statm` solo aporta `SHR`.
+La vista por defecto muestra `SHR`, así que lo pide, pero `snapshot_refresh_ex()`
+permite saltárselo: `--bench` mide justo los dos casos.
 
 ### Las dos fórmulas que importan
 

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -94,6 +95,23 @@ ssize_t slurp(const char *path, char *buf, size_t cap)
     return n;
 }
 
+ssize_t slurp_at(int dirfd, const char *rel, char *buf, size_t cap)
+{
+    int fd = openat(dirfd, rel, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+
+    if (fd < 0)
+        return -1;
+    /* One read is enough: /proc files are small and seq_file returns the
+     * whole buffer we ask for. */
+    n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0)
+        return -1;
+    buf[n] = '\0';
+    return n;
+}
+
 int is_all_digits(const char *s)
 {
     if (!*s)
@@ -110,6 +128,8 @@ int is_all_digits(const char *s)
 
 static char g_proc_root[MTOP_PATH_MAX] = "/proc";
 static int g_proc_root_ready;
+/* Bumped whenever the root changes, so cached handles below are reopened. */
+static unsigned g_proc_root_gen;
 
 void proc_root_set(const char *root)
 {
@@ -120,10 +140,13 @@ void proc_root_set(const char *root)
     len = strlen(root);
     if (len >= sizeof g_proc_root)
         len = sizeof g_proc_root - 1;
-    memcpy(g_proc_root, root, len);
-    g_proc_root[len] = '\0';
-    while (len > 1 && g_proc_root[len - 1] == '/')
-        g_proc_root[--len] = '\0';
+    if (strncmp(g_proc_root, root, len) != 0 || g_proc_root[len] != '\0') {
+        memcpy(g_proc_root, root, len);
+        g_proc_root[len] = '\0';
+        while (len > 1 && g_proc_root[len - 1] == '/')
+            g_proc_root[--len] = '\0';
+        g_proc_root_gen++;
+    }
     g_proc_root_ready = 1;
 }
 
@@ -134,6 +157,39 @@ const char *proc_root(void)
         proc_root_set(env && *env ? env : "/proc");
     }
     return g_proc_root;
+}
+
+int proc_root_fd(void)
+{
+    static int fd = -1;
+    static unsigned fd_gen = ~0u;
+
+    if (fd >= 0 && fd_gen == g_proc_root_gen)
+        return fd;
+    if (fd >= 0)
+        close(fd);
+    fd = open(proc_root(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    fd_gen = g_proc_root_gen;
+    return fd;
+}
+
+int proc_root_is_procfs(void)
+{
+#ifndef PROC_SUPER_MAGIC
+#define PROC_SUPER_MAGIC 0x9fa0
+#endif
+    static int is_procfs = -1;
+    static unsigned fs_gen = ~0u;
+    struct statfs s;
+
+    if (is_procfs >= 0 && fs_gen == g_proc_root_gen)
+        return is_procfs;
+    is_procfs = 0;
+    if (proc_root_fd() >= 0 && fstatfs(proc_root_fd(), &s) == 0 &&
+        (unsigned long)s.f_type == (unsigned long)PROC_SUPER_MAGIC)
+        is_procfs = 1;
+    fs_gen = g_proc_root_gen;
+    return is_procfs;
 }
 
 int proc_path(char *buf, size_t cap, const char *fmt, ...)

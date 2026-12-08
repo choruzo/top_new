@@ -28,6 +28,10 @@ double mono(void);
  * read, or -1 on error. */
 ssize_t slurp(const char *path, char *buf, size_t cap);
 
+/* Same as slurp() but rel is relative to dirfd, so /proc files are opened
+ * with openat() and no path is formatted per call. */
+ssize_t slurp_at(int dirfd, const char *rel, char *buf, size_t cap);
+
 /* Non-zero if s is non-empty and made only of digits. */
 int is_all_digits(const char *s);
 
@@ -48,5 +52,20 @@ const char *proc_root(void);
 /* Build "<proc_root>/<fmt...>" into buf, e.g. proc_path(b, n, "%d/stat", pid).
  * Returns 0 on success, -1 if the result does not fit. */
 int proc_path(char *buf, size_t cap, const char *fmt, ...);
+
+/*
+ * Open file descriptor for the proc root, kept open between frames and
+ * reopened if proc_root_set() changes the root. Returns -1 on failure.
+ * All per-process reads use it as the base for openat().
+ */
+int proc_root_fd(void);
+
+/*
+ * Non-zero when the root is really procfs. There the st_uid of a process
+ * directory is the real uid of the process, which avoids reading the
+ * expensive status file. Fixture trees live on a normal filesystem, so
+ * there this is 0 and the uid comes from the Uid: line of status.
+ */
+int proc_root_is_procfs(void);
 
 #endif /* MTOP_UTIL_H */
