@@ -1,0 +1,43 @@
+/*
+ * snapshot.h - everything the UI needs to draw one frame. Collection and
+ * drawing meet here and nowhere else: the UI only reads a snapshot (plus
+ * asking for a re-sort), never /proc.
+ *
+ * One snapshot_t is expected at a time; its procs array points at a buffer
+ * owned internally and reused across frames.
+ */
+#ifndef MTOP_SNAPSHOT_H
+#define MTOP_SNAPSHOT_H
+
+#include <stddef.h>
+
+#include "proc.h"
+#include "sysinfo.h"
+
+typedef struct {
+    meminfo_t mem;              /* /proc/meminfo, kB          */
+    double load[3];             /* /proc/loadavg              */
+    double uptime;              /* /proc/uptime, seconds      */
+    double cpu_pct[8];          /* us ni sy id wa hi si st, % */
+    int nrun, nsleep, nstop, nzomb;
+    proc_t *procs;              /* sorted process list        */
+    size_t nprocs;
+    int ncpu;                   /* online CPUs                */
+} snapshot_t;
+
+/* Zero the snapshot and its internal collector state. Call once. */
+void snapshot_init(snapshot_t *s);
+
+/* Release the buffers held by the collector. */
+void snapshot_free(snapshot_t *s);
+
+/*
+ * Collect one frame and sort procs by sort_key ('P', 'M', 'T', 'N').
+ * This is the old refresh_data() without any selection/UI logic.
+ */
+void snapshot_refresh(snapshot_t *s, int sort_key);
+
+/* Re-sort the current procs array without touching /proc. */
+void snapshot_sort(snapshot_t *s, int sort_key);
+
+#endif /* MTOP_SNAPSHOT_H */
