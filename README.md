@@ -49,6 +49,7 @@ Ejemplos:
 | `espacio` | pausar / reanudar el refresco |
 | `+` / `-` | subir / bajar el intervalo |
 | `r` | refrescar ya |
+| `Ctrl-Z` | suspender (devuelve la terminal; `fg` para volver) |
 
 ## Columnas
 
@@ -119,8 +120,26 @@ arrancar. A partir del segundo frame todo son deltas reales.
   pero el teclado responde al instante.
 - La terminal se pone en modo crudo (sin eco ni línea) y se usa la pantalla
   alternativa (`\x1b[?1049h`), así al salir tu terminal queda como estaba.
-- `SIGWINCH` redimensiona: el tamaño se relee con `ioctl(TIOCGWINSZ)` y las
-  líneas se recortan al ancho actual.
+  También al salir por `SIGINT`, `SIGTERM`, `SIGHUP` o `SIGQUIT`, al cerrarse
+  la terminal y tras un fallo (`SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE`,
+  `SIGILL`): el manejador restaura con `write()` y `tcsetattr()` y vuelve a
+  lanzar la señal para que el estado de salida sea el correcto.
+- En modo crudo `Ctrl-Z` llega como el byte `0x1A` y se trata como
+  suspensión: se devuelve la terminal, el proceso se para con `SIGTSTP` y, con
+  `fg`, vuelve al modo crudo y redibuja. Un `SIGTSTP`/`SIGCONT` externo hace lo
+  mismo.
+- `SIGWINCH` solo marca un indicador. Las ráfagas (arrastrar el borde de la
+  ventana) se agrupan: se redibuja cuando pasan 30 ms sin otro `SIGWINCH`, pero
+  nunca más de 100 ms después del primero, y siempre una última vez con el
+  tamaño final. Tras un cambio de tamaño se borra la pantalla entera; la
+  selección y el desplazamiento de la lista se conservan.
+- Por debajo de 40×10 se muestra `terminal too small (AxB)` centrado en lugar
+  de un dibujo recortado (el texto es ASCII para terminales sin UTF‑8).
+- Cada frame se construye en un búfer que crece si hace falta y se manda con
+  un único `write()`. Las líneas se sobrescriben en su sitio (`\x1b[K` limpia
+  el resto), así que no hay parpadeo. El recorte al ancho cuenta columnas
+  visibles: no parte secuencias de escape ni caracteres UTF‑8, y los bytes de
+  control de un nombre de proceso se muestran como `?`.
 
 ## Limitaciones (a propósito, para la primera versión)
 
