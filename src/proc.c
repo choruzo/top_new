@@ -215,15 +215,34 @@ int scan_procs(proc_list_t *l, int *nrun, int *nsleep, int *nstop, int *nzomb)
     return 0;
 }
 
+/*
+ * Previous samples are kept sorted by (pid, starttime), so looking one up is
+ * O(log n) instead of a linear scan over every process (which made the whole
+ * frame O(n^2) with thousands of processes).
+ */
+static int cmp_prev(const void *a, const void *b)
+{
+    const prev_t *x = a;
+    const prev_t *y = b;
+
+    if (x->pid != y->pid)
+        return x->pid < y->pid ? -1 : 1;
+    if (x->starttime != y->starttime)
+        return x->starttime < y->starttime ? -1 : 1;
+    return 0;
+}
+
 static const prev_t *find_prev(const proc_state_t *st, int pid,
                                unsigned long long starttime)
 {
-    size_t i;
+    prev_t key;
 
-    for (i = 0; i < st->n; i++)
-        if (st->items[i].pid == pid && st->items[i].starttime == starttime)
-            return &st->items[i];
-    return NULL;
+    if (st->n == 0)
+        return NULL;
+    key.pid = pid;
+    key.starttime = starttime;
+    key.ticks = 0;
+    return bsearch(&key, st->items, st->n, sizeof *st->items, cmp_prev);
 }
 
 void compute_proc_pct(proc_list_t *l, proc_state_t *st,
@@ -273,6 +292,8 @@ void proc_state_save(proc_state_t *st, const proc_list_t *l)
         st->items[i].ticks = l->items[i].utime + l->items[i].stime;
     }
     st->n = l->n;
+    if (st->n > 1)
+        qsort(st->items, st->n, sizeof *st->items, cmp_prev);
 }
 
 int cmp_proc(const proc_t *x, const proc_t *y, int key)
