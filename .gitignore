@@ -1,3 +1,4 @@
 mtop
+mtop-debug
 build/
 *.o
