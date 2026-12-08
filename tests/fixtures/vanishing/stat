@@ -1,0 +1,10 @@
+cpu  500 0 250 4000 250 0 0 0 0 0
+cpu0 250 0 125 2000 125 0 0 0 0 0
+cpu1 250 0 125 2000 125 0 0 0 0 0
+intr 1234 0 0 0
+ctxt 9876
+btime 1700000000
+processes 99
+procs_running 1
+procs_blocked 0
+softirq 0 0 0 0 0 0 0 0 0 0 0
