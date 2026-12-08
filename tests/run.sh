@@ -60,7 +60,9 @@ for dir in "$FIXTURES"/*/; do
     fi
 
     # Drop the "mtop - HH:MM:SS up ..." line: the clock is not reproducible.
-    tail -n +2 "$out" >"$out.body"
+    # The trailing blank line separates frames in batch mode, not data, so it
+    # is dropped too; that keeps the expected files free of a blank line at EOF.
+    tail -n +2 "$out" | sed '${/^$/d;}' >"$out.body"
 
     if [ "$UPDATE" = 1 ]; then
         cp "$out.body" "$want"

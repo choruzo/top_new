@@ -5,4 +5,3 @@ MiB Swap:      512.0 total,      256.0 free,      256.0 used.      585.9 avail M
 
     PID USER       PR  NI     VIRT      RES      SHR S  %CPU  %MEM     TIME+ COMMAND
     100 root       20   0       4m       2m     400k S   6.0   0.2   0:01.50 survivor
-
