@@ -16,6 +16,14 @@
 
 #define VERSION "0.1"
 
+/*
+ * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
+ * seconds, but never later than RESIZE_MAX after the first one of a burst.
+ * The last redraw always uses the final size.
+ */
+#define RESIZE_QUIET 0.030
+#define RESIZE_MAX   0.100
+
 static void usage(FILE *out)
 {
     fprintf(out,
@@ -93,48 +101,102 @@ int main(int argc, char **argv)
 
     {
         double next_refresh = mono() + delay;
+        double resize_first = 0.0, resize_last = 0.0;
+        int resize_pending = 0;
         int dirty = 1;
 
         while (!term_should_quit()) {
-            struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
-            double now, wait;
-            int timeout, pr;
+            struct pollfd pfd[2];
+            int nfds = 1, timeout, pr;
+            double now = mono(), wait;
 
-            wait = next_refresh - mono();
-            timeout = (int)(wait * 1000.0);
-            if (timeout < 0)
-                timeout = 0;
-            if (ui_is_paused() && timeout > 200)
-                timeout = 200;
+            pfd[0].fd = STDIN_FILENO;
+            pfd[0].events = POLLIN;
+            pfd[0].revents = 0;
+            if (term_wakeup_fd() >= 0) {
+                pfd[1].fd = term_wakeup_fd();
+                pfd[1].events = POLLIN;
+                pfd[1].revents = 0;
+                nfds = 2;
+            }
 
-            pr = poll(&pfd, 1, timeout);
-            if (pr > 0) {
+            wait = next_refresh - now;
+            if (ui_is_paused() && wait > 0.2)
+                wait = 0.2;
+            if (resize_pending) {
+                double due = resize_last + RESIZE_QUIET;
+                if (resize_first + RESIZE_MAX < due)
+                    due = resize_first + RESIZE_MAX;
+                if (due - now < wait)
+                    wait = due - now;
+            }
+            if (dirty)
+                wait = 0.0;             /* first frame: draw right away */
+            /* round up so a sub-millisecond wait does not spin */
+            timeout = wait <= 0.0 ? 0 : (int)(wait * 1000.0) + 1;
+
+            pr = poll(pfd, (nfds_t)nfds, timeout);
+            if (pr > 0 && nfds == 2 && pfd[1].revents)
+                term_drain_wakeup();
+            if (pr > 0 && pfd[0].revents) {
                 int key = term_read_key();
-                int req;
 
-                if (key < 0) {
+                if (key == KEY_EOF) {           /* terminal closed */
                     term_request_quit();
                     break;
                 }
-                req = ui_handle_key(&snap, key, &delay);
-                if (req & UI_REQ_REFRESH) {
-                    snapshot_refresh(&snap, ui_sort_key());
-                    ui_ensure_selection(&snap);
+                if (key != KEY_NONE) {
+                    int req = ui_handle_key(&snap, key, &delay);
+
+                    if (req & UI_REQ_REFRESH) {
+                        snapshot_refresh(&snap, ui_sort_key());
+                        ui_ensure_selection(&snap);
+                    }
+                    if (req & UI_REQ_RESORT) {
+                        snapshot_sort(&snap, ui_sort_key());
+                        ui_ensure_selection(&snap);
+                    }
+                    dirty = 1;
                 }
-                if (req & UI_REQ_RESORT) {
-                    snapshot_sort(&snap, ui_sort_key());
-                    ui_ensure_selection(&snap);
-                }
-                dirty = 1;
             }
+            if (term_should_quit())
+                break;
+
+            /* Ctrl-Z or SIGTSTP: give the terminal back and stop */
+            if (term_take_suspend()) {
+                term_suspend();             /* returns after SIGCONT */
+                resize_pending = 1;
+                resize_first = resize_last = 0.0;   /* due right now */
+                ui_invalidate();
+            }
+            /* SIGCONT after an external SIGSTOP: take the terminal back */
+            if (term_take_cont()) {
+                term_resume();
+                resize_pending = 1;
+                resize_first = resize_last = 0.0;
+                ui_invalidate();
+            }
+
+            /* coalesce SIGWINCH bursts (see RESIZE_QUIET / RESIZE_MAX) */
             if (term_take_winch()) {
+                now = mono();
+                if (!resize_pending)
+                    resize_first = now;
+                resize_last = now;
+                resize_pending = 1;
+            }
+            now = mono();
+            if (resize_pending &&
+                (now - resize_last >= RESIZE_QUIET ||
+                 now - resize_first >= RESIZE_MAX)) {
                 term_size_t sz;
+
                 term_get_size(&sz);
                 ui_set_size(sz.cols, sz.rows);
+                resize_pending = 0;
                 dirty = 1;
             }
 
-            now = mono();
             if (!ui_is_paused() && now >= next_refresh) {
                 snapshot_refresh(&snap, ui_sort_key());
                 ui_ensure_selection(&snap);
@@ -144,7 +206,10 @@ int main(int argc, char **argv)
 
             if (dirty) {
                 ui_draw(&snap);
-                ui_render();
+                if (ui_render() < 0) {          /* terminal gone */
+                    term_request_quit();
+                    break;
+                }
                 dirty = 0;
             }
         }
@@ -152,5 +217,6 @@ int main(int argc, char **argv)
 
     term_restore();
     snapshot_free(&snap);
+    term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
     return 0;
 }

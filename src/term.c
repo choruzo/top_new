@@ -210,6 +210,7 @@ void term_suspend(void)
     set_handler(SIGTSTP, on_tstp);
     g_tstp = 0;
     term_resume();
+    g_cont = 0;                 /* this SIGCONT is handled already */
 }
 
 void term_get_size(term_size_t *sz)
