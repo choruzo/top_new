@@ -147,29 +147,47 @@ static void put_spaces(int n)
 }
 
 /*
- * One row of plain text (no escapes of its own) inside rect r. Control
- * bytes, ESC included, are shown as '?' so a process name cannot inject
- * terminal sequences. In batch mode the text goes out untouched.
+ * Copy text into dst replacing every control character with '?': C0 bytes,
+ * DEL and the UTF-8 encoded C1 range (U+0080..U+009F, i.e. 0xC2 0x80..0x9F).
+ * A process name is attacker-controlled (prctl/exec), so this is what keeps
+ * it from injecting terminal sequences, on screen and in batch output alike.
+ */
+static void sanitize_text(char *dst, size_t cap, const char *text)
+{
+    size_t i = 0, o = 0;
+
+    while (text[i] && o < cap - 1) {
+        unsigned char c = (unsigned char)text[i];
+
+        if (c == 0xC2 && (unsigned char)text[i + 1] >= 0x80 &&
+            (unsigned char)text[i + 1] <= 0x9F) {
+            dst[o++] = '?';
+            i += 2;
+            continue;
+        }
+        dst[o++] = (c < 0x20 || c == 0x7F) ? '?' : (char)c;
+        i++;
+    }
+    dst[o] = '\0';
+}
+
+/*
+ * One row of plain text (no escapes of its own) inside rect r, sanitized
+ * with sanitize_text(). In batch mode the row is printed whole, unclipped.
  */
 static void put_row(ui_rect_t r, int row, const char *text, int highlight)
 {
     char clean[1024];
-    size_t i;
     int used;
 
+    sanitize_text(clean, sizeof clean, text);
     if (g_batch) {
-        term_buf_puts(&g_out, text);
+        term_buf_puts(&g_out, clean);
         term_buf_append(&g_out, "\n", 1);
         return;
     }
     if (row < 0 || row >= r.h || r.w <= 0)
         return;
-
-    for (i = 0; text[i] && i < sizeof clean - 1; i++) {
-        unsigned char c = (unsigned char)text[i];
-        clean[i] = (c < 0x20 || c == 0x7F) ? '?' : (char)c;
-    }
-    clean[i] = '\0';
 
     term_buf_printf(&g_out, "\x1b[%d;%dH", r.y + row + 1, r.x + 1);
     if (highlight)
