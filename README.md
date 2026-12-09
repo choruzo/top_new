@@ -7,6 +7,31 @@ ANSI en la terminal.
 Lo justo para entender cómo funciona un monitor de procesos y para tener tu
 propio binario, no una copia del de procps.
 
+## Capturas
+
+Vista por defecto: núcleos, memoria por proceso y lista de procesos.
+
+![Vista por defecto](docs/screenshots/normal.png)
+
+Árbol de procesos (`t`) con la selección fijada a un proceso (`f`).
+
+![Árbol y seguimiento](docs/screenshots/tree-follow.png)
+
+Prueba lanzada con una regla (`mtop --rule "children-of:PID rss > 300M for
+2s -> term" -- ./prueba`): el panel de vigilados muestra el consumo y la
+franja del vigilante, la regla. Cuando se dispara, el vigilante termina la
+prueba y muestra el resumen.
+
+![Vigilante armado](docs/screenshots/guard-armed.png)
+![Vigilante disparado](docs/screenshots/guard-fired.png)
+
+Modo ASCII para la consola de Linux (`--ascii`).
+
+![Modo ASCII](docs/screenshots/ascii.png)
+
+Las capturas salen de `tmux capture-pane -e` convertidas con
+`scripts/ansi2png.py` (Python 3 y Pillow).
+
 ## Compilar y ejecutar
 
 ```bash
