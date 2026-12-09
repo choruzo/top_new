@@ -145,6 +145,7 @@ cabe en su campo, es un error.
 | `ascii` | `auto`, `on`, `off`, `yes`, `no`, `true` o `false` | `auto` |
 | `mouse` | igual que `ascii` | `auto` |
 | `theme` | nombre del tema de color | integrado |
+| `color.<papel>` | redefinición de un papel: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` | la del tema |
 | `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
@@ -178,6 +179,77 @@ hide_kthreads = off
 muestra la línea de comandos completa y `hide_kthreads = on` quita los hilos
 del kernel de la lista.
 
+### Guardar la configuración
+
+La UI puede guardar sus cambios de distribución y columnas en el mismo
+`mtoprc`. El guardado conserva **byte a byte** todo lo que no cambia:
+comentarios, líneas vacías, claves desconocidas, reglas y líneas `color.*`
+que no se tocan, incluidos los finales de línea CRLF. De cada clave guardada
+se sustituye su primera aparición y se eliminan las copias posteriores; las
+claves que no estaban se añaden al final. Una clave retirada (valor `NULL`)
+se borra; un valor vacío se guarda tal cual. La escritura es atómica: fichero
+temporal en el mismo directorio,
+`fsync`, `rename` y se mantiene el modo del fichero (0600 si es nuevo). Si
+algo falla, el original queda intacto. Si `mtoprc` es un enlace simbólico, se
+reescribe su destino y el enlace se conserva.
+
+Los valores que empiezan o acaban en espacio, o que contienen `#`, comillas o
+una barra invertida, se guardan entre comillas dobles; dentro de ellas `\"` y
+`\\` son los únicos escapes. Al volver a leer, el valor es exactamente el
+original.
+
+### Colores por papel en la configuración
+
+Además de `theme = ...`, se puede redefinir un color con una línea
+`color.<papel> = <especificación>`:
+
+```
+color.cpu_high = #e05555 bold
+color.selection = #303040 on #d0d0d0
+color.border = default dim
+```
+
+La especificación es `#rrggbb` (color real), opcionalmente `on #rrggbb` para
+el fondo y los atributos `bold`, `dim` o `reverse`; `default` deja el color
+de la terminal. El tema lo cuantiza al nivel disponible (256, 16, 8 o
+monocromo). Los nombres de papel válidos son los que aparecen en la ayuda
+(`?`, sección del tema) y en la sección *Colores y glifos* de este README
+(`cpu_high`, `selection`, `border`, `label`...).
+
+## Salida para scripts (`--json` y `--csv`)
+
+`--json` escribe un objeto JSON por fotograma, en una sola línea; con `-n N`
+sale una línea por refresco (JSON Lines). Usa la misma vista que el modo
+batch, así que los filtros `-u`, `-p`, `--hide-kthreads`, la búsqueda de texto
+y `--cmdline` se aplican igual. Lleva la hora, la carga, la CPU agregada, la
+memoria, las tareas y un elemento por proceso con los datos que la vista
+recoge. Los bytes son enteros, los porcentajes llevan un decimal y lo
+desconocido es `null`, nunca un cero inventado. La línea de comandos solo
+aparece si el modo `cmdline` está activo. Los campos opcionales (`shr`,
+`io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup`) se incluyen cuando las
+columnas activas piden esos datos; si no, se omiten.
+
+```sh
+mtop -d 1 --json | jq -r '.procs[] | select(.cpu > 25) | "\(.pid) \(.cpu)% \(.comm)"'
+mtop -n 1 --json | jq '[.procs[] | {pid, res}] | sort_by(.res) | reverse | .[0:5]'
+mtop -n 1 --json --columns pid,user,cpu,res,shr,io_r,fds,command
+```
+
+`--csv` (implica `-b`) escribe las columnas activas en CSV RFC 4180: cabecera
+con los ids de columna solo en el primer fotograma, valores crudos sin
+unidades (bytes enteros, `%CPU` con un decimal, tiempo en segundos), campo
+vacío cuando el dato no se conoce, y comillas dobles (duplicadas) cuando el
+campo contiene `,`, `"` o un salto de línea. Las filas terminan en CRLF.
+
+```sh
+mtop -n 1 --csv > procesos.csv
+mtop -n 1 --csv --columns pid,user,cpu,command | head -3
+```
+
+La variable `MTOP_FAKE_TIME` (segundos desde la época) sustituye el campo
+`time` del JSON. La usan `tests/run.sh` y las pruebas para que la salida sea
+reproducible; no hace falta en el uso normal.
+
 ## Pruebas y compilaciones especiales
 
 ```bash
@@ -193,8 +265,14 @@ MTOP_PROC_ROOT=/tmp/fakeproc ./mtop --bench 20
 Las fixtures de `tests/fixtures/` son árboles de `/proc` mínimos: `basic`,
 `tree` (la misma con una jerarquía de `ppid` para la vista de árbol),
 `oldkernel` (sin `MemAvailable`) y `vanishing` (procesos que desaparecen entre
-lecturas). `cores` guarda dos versiones de `stat` para los tests unitarios de
-CPU por núcleo.
+lecturas). `escapes` reúne nombres con caracteres de control, comillas y barras
+invertidas, y una línea de comandos con comas y comillas. `cores` guarda dos
+versiones de `stat` para los tests unitarios de CPU por núcleo. La salida
+`--json` y `--csv` tiene casos propios (`basic-json`, `basic-csv`,
+`escapes-json`, `escapes-csv` y sus variantes con `--cmdline`); `test_output`
+comprueba su validez con un analizador RFC 8259, los escapes y el filtrado.
+`MTOP_FAKE_TIME` fija el campo `time` para que los ficheros esperados no
+cambien.
 
 ## Teclas
 
@@ -834,6 +912,23 @@ antes de enviar cada señal. `--dry-run` registra `would term ...` y no envía
 señales ni ejecuta comandos; tampoco puede producir un escalado real más
 tarde. Desactivar una regla cancela su escalado pendiente.
 
+`--guard-log FICHERO` escribe además el registro del vigilante como JSON por
+líneas (`-` es la salida estándar). Cada línea tiene la forma
+
+```
+{"time":1720000000.123,"rule":"...","event":"pending|fired|would_fire|rearmed|error|child_exit|info","action":"term"|null,"pid":123|null,"comm":"..."|null,"value":1234|null,"unit":"B","message":"HH:MM:SS ..."}
+```
+
+y se vacía (`fflush`) después de cada línea. `pending` avisa de que la
+condición acaba de empezar a cumplirse; `fired` y `would_fire` acompañan a
+una acción (o a la que se habría tomado con `--dry-run`); `rearmed` indica
+que una regla global ha vuelto a armarse; `error` recoge fallos de señal o de
+`exec`; `child_exit` es el resumen del comando lanzado; `info` agrupa el resto.
+Si el vigilante se desprende a segundo plano con un registro JSON activo, el
+proceso hijo escribe el mismo formato en `<fichero de estado>.jsonl` dentro de
+su directorio privado. Ese `.jsonl` **se conserva** al terminar el vigilante,
+para poder leerlo después; el fichero de estado sí se borra.
+
 Con `-- CMD argumentos`, el comando tiene grupo propio, entrada desde
 `/dev/null` y salida en `$XDG_RUNTIME_DIR/mtop/PID.log` (o
 `/tmp/mtop-$UID/PID.log`). Al terminar se informa de su estado y sus picos
@@ -872,6 +967,7 @@ datos y dibujo:
 | Fichero | Responsabilidad |
 |---|---|
 | `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`, `user_lookup()` para resolver `config_t.user`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
+| `src/config.c/.h` | `config_t`, valores por defecto, parser de `mtoprc` (`clave = valor`, comillas y escapes, errores `fichero:línea`), validación de claves, `config_path()` y guardado atómico con `config_write_keys()`. |
 | `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
 | `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `ppid`, `flags`/`PROC_F_KTHREAD`, `nthreads` y `starttime` del mismo `stat`, `prev_t`, cálculo de `%CPU` y `%MEM`, comprobación de `starttime` para señales y renice (`proc_signal_checked()`, `proc_renice_checked()`), recuento de descriptores (`proc_count_fds()`) y ordenación (`cmp_proc` con el criterio explícito). |
 | `src/cmdline.c/.h` | línea de comandos completa (`/proc/<pid>/cmdline`) con caché acotada por `(pid, starttime)`, tabla hash abierta, arena compactable y `cmdline_gc()` una vez por frame. |
@@ -895,12 +991,13 @@ datos y dibujo:
 | `src/cgroup.c` | caché de cgroups por `(pid, starttime)`, hash y arenas fijas, sin asignaciones por refresco. |
 | `src/sysstats.c/.h` | fuentes de sistema de la fase 6: `/proc/diskstats`, `/proc/net/dev`, `/proc/pressure/*`, `/sys/class/hwmon` y sumas por cgroup. Solo lee lo que piden los paneles (`SYS_NEED_*`), cachea discos enteros y `operstate`, y calcula tasas con reinicio de contadores. También `sys_root_set()` para `--sys-root`/`MTOP_SYS_ROOT`. |
 | `src/hist.c` | los doce anillos del panel `graph` (`HIST_LEN`), activados por referencia desde `sysstats.h`; no reserva mientras no haya una gráfica visible. |
-| `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
+| `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad, orden y valores crudos para CSV (`column_raw_value()`). |
+| `src/output.c` | salida `--json` (JSON Lines, escapes RFC 8259, UTF-8 inválido a U+FFFD, nulos para datos desconocidos) y `--csv` (RFC 4180) sobre la vista filtrada. |
 | `src/canvas.c/.h` | rejilla de celdas, texto recortado, líneas, barras y redibujado por diferencias. |
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `test_sysstats.c` usa `tests/fixtures/sysdata/` (disco, red, PSI, hwmon y cgroups) y reescribe los ficheros entre refrescos para probar tasas, reinicios e historial. `bench_data.c` mide los flags opcionales con `make bench-data`; `bench_sysstats.c` mide cada fuente de la fase 6 con `make bench-sysstats`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser y guardado de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales, motor del vigilante y salida JSON/CSV). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `test_sysstats.c` usa `tests/fixtures/sysdata/` (disco, red, PSI, hwmon y cgroups) y reescribe los ficheros entre refrescos para probar tasas, reinicios e historial. `test_output.c` valida el JSON con un analizador RFC 8259 y el CSV con comillas. `bench_data.c` mide los flags opcionales con `make bench-data`; `bench_sysstats.c` mide cada fuente de la fase 6 con `make bench-sysstats`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 
