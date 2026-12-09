@@ -225,6 +225,39 @@ Es la base de la idea de "htop personalizable", así que va primero.
   soporta, se usa la actualización sincronizada (`\e[?2026h` … `\e[?2026l`)
   para que no se vean frames a medio pintar.
 
+### Estado de la fase 1 (parte de datos)
+
+Hecho en esta rama; la interfaz (paneles, columnas, colores y dibujo) va en
+paralelo y no se toca aquí:
+
+- [x] **CPU por núcleo**: `<raíz>/stat` se lee una sola vez por frame; de esa
+  lectura salen la línea agregada y todas las `cpuN`. El estado previo se
+  guarda por id, de modo que los huecos de CPUs desconectadas no confunden
+  posiciones. En el primer frame se promedia desde el arranque, como el
+  agregado, y se publica `snapshot_t.cores` / `ncores`.
+- [x] **`snapshot_sort_by`**: `qsort` con el comparador y el sentido en una
+  variable estática de módulo (el programa no usa hilos); desempate por pid
+  siempre, para que el orden sea estable entre frames.
+- [x] **`mtoprc` real**: ruta por defecto
+  `$XDG_CONFIG_HOME/mtop/mtoprc` o `$HOME/.config/mtop/mtoprc`; formato
+  `clave = valor`, comentarios `#`, líneas vacías, comillas opcionales y
+  errores `fichero:línea: mensaje`. Claves `layout`, `columns`, `sort`,
+  `delay`, `colors`, `ascii`, `mouse` y `theme`, con longitudes máximas y
+  rangos comprobados. Los números se parsean con `strtod`/`strtol` y
+  `endptr`, sin `sscanf`.
+- [x] **Línea de comandos**: `--config`, `--colors`, `--ascii`, `--no-mouse`,
+  `--layout`, `--columns` y `--sort`, además de `-d`. Precedencia
+  defaults < fichero < línea de comandos.
+- [x] **Pruebas**: `tests/unit/test_config.c` y `tests/unit/test_cores.c`
+  integrados en `make test`, con las fixtures `tests/fixtures/cores/{a,b}`
+  para el primer frame y el caso de hotplug (desaparecen `cpu1` y `cpu3`).
+- [x] **Rendimiento**: los deltas por núcleo no empeoran `--bench` (se midió
+  contra `main`; ver la tabla de la entrega).
+
+Pendiente en la parte de interfaz: árbol de divisiones, paneles `cpu`, `mem`,
+`topmem`, `procs` y `header`, tabla de columnas, foco con `Tab`, capa de
+glifos ASCII/UTF-8, colores por papel, ratón y redibujado diferencial.
+
 ## Fase 2 — Uso diario (v0.4)
 
 - **Esquema de teclas propio**, parecido a htop (ver la tabla del final).

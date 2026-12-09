@@ -19,8 +19,22 @@ Opciones:
 ```
 -b   modo batch (texto plano, sin pantalla alternativa). Es el modo por
      defecto si la salida no es un terminal.
--d   segundos entre refrescos (por defecto 2.0)
+-d   segundos entre refrescos (0.1 a 3600; por defecto 2.0)
 -n   número de frames y salir
+--config FILE
+     lee la configuración de FILE en vez de la ruta por defecto
+--colors=MODE
+     profundidad de color: auto, none, 8, 16, 256 o true
+--ascii
+     usa el juego de glifos ASCII
+--no-mouse
+     desactiva el ratón
+--layout EXPR
+     expresión de distribución de paneles
+--columns LIST
+     ids de columna separados por espacios
+--sort COL
+     columna de orden; el prefijo - ordena descendente y + ascendente
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
@@ -39,7 +53,54 @@ Ejemplos:
 ./mtop -d 1            # refresco cada segundo
 ./mtop -b -n 3 -d 2    # tres capturas de texto, separadas 2s
 MTOP_PROC_ROOT=tests/fixtures/basic ./mtop -b -n 1
+./mtop --config ./mtoprc --sort=-cpu --colors=256
 ```
+
+## Configuración
+
+La configuración se lee de `$XDG_CONFIG_HOME/mtop/mtoprc` o, si esa
+variable no está definida, de `$HOME/.config/mtop/mtoprc`. `--config FILE`
+usa otra ruta. Que el fichero por defecto no exista no es un error; una ruta
+explícita que no exista sí lo es.
+
+El formato es una línea por opción, `clave = valor`. Los espacios alrededor
+de la clave y del valor se ignoran, las líneas vacías y las que empiezan por
+`#` se saltan y el valor puede ir entre comillas simples o dobles. Un error
+se anuncia como `fichero:línea: mensaje` y no se trunca ningún valor: si no
+cabe en su campo, es un error.
+
+| Clave | Valor | Por defecto |
+|---|---|---|
+| `layout` | expresión de distribución de paneles (la interpreta la UI) | integrada |
+| `columns` | ids de columna separados por espacios | integrada |
+| `sort` | columna de orden; `-col` descendente, `+col` ascendente | la de la columna |
+| `delay` | segundos entre refrescos, de 0.1 a 3600 | `2.0` |
+| `colors` | `auto`, `none`, `8`, `16`, `256` o `true` | `auto` |
+| `ascii` | `auto`, `on`, `off`, `yes`, `no`, `true` o `false` | `auto` |
+| `mouse` | igual que `ascii` | `auto` |
+| `theme` | nombre del tema de color | integrado |
+
+La precedencia es: valores integrados < fichero < línea de comandos. Las
+opciones de la línea de comandos (`-d`, `--colors`, `--ascii`,
+`--no-mouse`, `--layout`, `--columns`, `--sort`) se aplican después del
+fichero, sin importar el orden en que aparezcan.
+
+Ejemplo de `mtoprc`:
+
+```
+# Distribución de la fase 1: CPU arriba, procesos abajo.
+layout = vsplit(40%, cpu, procs)
+columns = pid user cpu mem res state time command
+sort = -cpu
+delay = 1.0
+colors = 256
+ascii = auto
+mouse = on
+theme = dark
+```
+
+`sort = -cpu` fija el orden descendente; `sort = +cpu` lo fija ascendente y
+`sort = cpu` deja que la columna decida su orden natural.
 
 ## Pruebas y compilaciones especiales
 
@@ -108,6 +169,12 @@ Cada frame se lee esto:
 
 La lista de PIDs sale de recorrer el directorio de la raíz con `getdents64` y
 quedarse con los nombres numéricos.
+
+`/proc/stat` se lee **una sola vez por frame**. De esa misma lectura salen la
+línea agregada `cpu` y todas las líneas `cpuN`; el delta por núcleo se calcula
+con la misma fórmula que el agregado y se publica en `snapshot_t.cores`
+(`ncores`). Los números `cpuN` pueden tener huecos si hay CPUs desconectadas,
+así que el estado previo se guarda por id, no por posición.
 
 Todas las rutas se construyen sobre una raíz configurable (`/proc` por
 defecto, o `MTOP_PROC_ROOT` / `--proc-root`). Además, el número de CPUs se
@@ -223,9 +290,9 @@ datos y dibujo:
 | Fichero | Responsabilidad |
 |---|---|
 | `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
-| `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. |
+| `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
 | `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
-| `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior y ordena. El estado previo vive aquí, nunca en la UI. |
+| `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
 | `src/ui.c/.h` | dibujo: buffer de frame, formateadores, mensajes de estado, selección, `draw()`, `render()` y `handle_key()`. Solo lee el snapshot. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
