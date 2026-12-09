@@ -168,6 +168,7 @@ int guard_child_reaped(char *buf, size_t n)
         }
         snprintf(buf, n, "%.80s %s after %.1fs; peak rss %.1fM, peak cpu %.0f%%; rules fired: %d",
                  child_name, how, mono() - child_at, (double)peak_rss / (1024*1024), peak_cpu, fired);
+        guard_json_plain("child_exit", buf);
     }
     return 1;
 }
@@ -268,6 +269,24 @@ int guard_detach(double ttl, char *err, size_t cap)
         guard_bg_reset(); guard_after_fork(); guard_protect(getpid());
         detached_started = (double)time(NULL); detached_ttl = ttl;
         snprintf(detached_file, sizeof detached_file, "%d.guard", getpid());
+        /* A JSON log that was active at detach time is redirected next to
+         * the state file as "<state file>.jsonl"; it is kept after exit. */
+        if (guard_json_active()) {
+            char jname[80]; int jfd;
+
+            snprintf(jname, sizeof jname, "%s.jsonl", detached_file);
+            jfd = openat(dir, jname,
+                         O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC,
+                         0600);
+            if (jfd >= 0) {
+                FILE *jf = fdopen(jfd, "a");
+
+                if (jf)
+                    guard_set_json_log(jf);
+                else
+                    close(jfd);
+            }
+        }
         if (write_state()) goto detach_failed;
         ready = 1; pipe_int(pipes[1], ready); close(pipes[1]);
         result = guard_run_headless(ttl);
