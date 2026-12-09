@@ -1,0 +1,7 @@
+Tasks: 8 total, 1 running, 6 sleeping, 0 stopped, 1 zombie
+%Cpu(s):  10.0 us,   5.0 sy,   0.0 ni,  85.0 id,   5.0 wa,   0.0 hi,   0.0 si,   0.0 st
+MiB Mem :      976.6 total,      195.3 free,      390.6 used,      390.6 buff/cache
+MiB Swap:      512.0 total,      256.0 free,      256.0 used.      585.9 avail Mem
+
+    PID USER       PR  NI     VIRT      RES S  %CPU  %MEM     TIME+ COMMAND
+      3 root       20   0       6m       3m R  12.0   0.3   0:03.00 my (weird) proc

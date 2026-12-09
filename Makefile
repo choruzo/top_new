@@ -30,7 +30,8 @@ UNIT_CFLAGS := $(CFLAGS) -Isrc
 UNIT_DIR := build/unit
 endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
-             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util
+             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
+             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -74,6 +75,18 @@ $(UNIT_DIR)/test_cmdline: tests/unit/test_cmdline.c src/cmdline.c src/util.c $(U
 $(UNIT_DIR)/test_util: tests/unit/test_util.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_util.c src/util.c
+
+$(UNIT_DIR)/test_tree: tests/unit/test_tree.c src/tree.c src/view.c src/watch.c $(UNIT_SRC) $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_tree.c src/tree.c src/view.c src/watch.c $(UNIT_SRC)
+
+$(UNIT_DIR)/test_watch: tests/unit/test_watch.c src/watch.c $(UNIT_SRC) $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_watch.c src/watch.c $(UNIT_SRC)
+
+$(UNIT_DIR)/test_sigtab: tests/unit/test_sigtab.c src/sigtab.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sigtab.c src/sigtab.c
 
 test: $(TESTBIN) $(UNIT_BINS)
 	@BIN="$(TESTBIN)" sh tests/run.sh

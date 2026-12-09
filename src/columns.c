@@ -102,6 +102,12 @@ static int f_time(const proc_t *p, char *b, size_t n)
     return ROLE_DEFAULT;
 }
 
+static int f_thr(const proc_t *p, char *b, size_t n)
+{
+    snprintf(b, n, "%d", p->nthreads);
+    return p->nthreads <= 1 ? ROLE_DIM : ROLE_DEFAULT;
+}
+
 static int f_command(const proc_t *p, char *b, size_t n)
 {
     const char *t = view_command(p, b, n);
@@ -152,6 +158,11 @@ static int c_time(const proc_t *a, const proc_t *b)
     return CMP(a->utime + a->stime, b->utime + b->stime);
 }
 
+static int c_thr(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->nthreads, b->nthreads);
+}
+
 static int c_command(const proc_t *a, const proc_t *b)
 {
     return strcmp(a->comm, b->comm);
@@ -175,6 +186,7 @@ static const column_t TABLE[] = {
     { "mem",    "%MEM",    5, ALIGN_RIGHT,  3,   0,             1, f_mem,  c_res  },
     { "time",   "TIME+",   9, ALIGN_RIGHT,  7,   0,             1, f_time, c_time },
     { "command", "COMMAND", 0, ALIGN_LEFT,  0,   0,             0, f_command, c_command },
+    { "threads", "THR",     4, ALIGN_RIGHT, 12,   0,             1, f_thr,  c_thr  },
 };
 #define NTABLE ((int)(sizeof TABLE / sizeof TABLE[0]))
 
@@ -198,7 +210,7 @@ static int find(const char *id, size_t len)
 
 const char *columns_known(void)
 {
-    return "pid user pri ni virt res shr state cpu mem time command";
+    return "pid user pri ni virt res shr state cpu mem time threads command";
 }
 
 int columns_configure(const char *spec, char *err, size_t errcap)

@@ -40,6 +40,9 @@ int main(void)
     check(read_one_proc_ex(3, &p, 0) == 0, "read ordinary process");
     check(p.ppid == 3, "ordinary ppid parsed");
     check((p.flags & PROC_F_KTHREAD) == 0, "ordinary process is not kthread");
+    check(p.nthreads == 1, "nthreads parsed (field 20)");
+    check(proc_count_fds(3) == 3, "fd count from <proc-root>/<pid>/fd");
+    check(proc_count_fds(9999) == -1, "missing fd directory");
 
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

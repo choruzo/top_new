@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "cmdline.h"
+#include "watch.h"
 
 static unsigned *g_idx;         /* indices into snapshot procs */
 static size_t g_n, g_cap;
@@ -21,6 +22,7 @@ static int g_user_on;
 static uid_t g_user;
 static int g_hide_k;
 static int g_cmdline;
+static int g_only_watched;
 
 static unsigned char lower(unsigned char c)
 {
@@ -71,9 +73,12 @@ int view_hide_kthreads(void)        { return g_hide_k; }
 void view_set_cmdline(int on)       { g_cmdline = on != 0; }
 int view_cmdline(void)              { return g_cmdline; }
 
+void view_set_only_watched(int on)  { g_only_watched = on != 0; }
+int view_only_watched(void)         { return g_only_watched; }
+
 int view_filtered(void)
 {
-    return g_nlen > 0 || g_user_on || g_hide_k;
+    return g_nlen > 0 || g_user_on || g_hide_k || g_only_watched;
 }
 
 /* One pass over hay: does it contain the needle (ASCII case folded)? */
@@ -95,6 +100,8 @@ static int contains(const char *hay)
 
 static int matches(const proc_t *p)
 {
+    if (g_only_watched && !watch_contains(p->pid))
+        return 0;
     if (g_user_on && p->uid != g_user)
         return 0;
     if (g_hide_k && (p->flags & PROC_F_KTHREAD))
@@ -180,8 +187,3 @@ void view_free(void)
     g_idx = NULL;
     g_n = g_cap = 0;
 }
-
-/* Phase 3 contract stub: the data side adds the filter to view_build(). */
-static int only_watched;
-void view_set_only_watched(int on) { only_watched = on; }
-int view_only_watched(void) { return only_watched; }
