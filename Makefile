@@ -31,7 +31,8 @@ UNIT_DIR := build/unit
 endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_procinfo $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
-             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard
+             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
+             $(UNIT_DIR)/test_sysstats
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -92,6 +93,10 @@ $(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/sysinfo.c
 
+$(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c
+
 $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ $<
@@ -131,4 +136,11 @@ build/bench_data: tests/bench_data.c $(UNIT_SRC) $(UNIT_HDRS)
 bench-data: build/bench_data
 	./build/bench_data
 
-.PHONY: bench-data
+build/bench_sysstats: tests/bench_sysstats.c $(UNIT_SRC) src/sysstats.c src/hist.c $(UNIT_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_sysstats.c $(UNIT_SRC) src/sysstats.c src/hist.c
+
+bench-sysstats: build/bench_sysstats
+	./build/bench_sysstats
+
+.PHONY: bench-data bench-sysstats
