@@ -17,8 +17,14 @@ enum {
     KCTX_HELP,      /* the help window                   */
     KCTX_FORM,      /* the rule form and the ttl prompt;
                        editing keys come from KCTX_FILTER  */
-    KCTX_DETAIL     /* the process detail has the focus;
+    KCTX_DETAIL,    /* the process detail has the focus;
                        other keys come from KCTX_LIST      */
+    KCTX_SETUP,     /* the setup screen, any tab          */
+    KCTX_SETUP_LAYOUT,  /* ... per tab; looked up before   */
+    KCTX_SETUP_COLUMNS, /*     KCTX_SETUP                  */
+    KCTX_SETUP_COLORS,
+    KCTX_SETUP_GENERAL,
+    KCTX_SETUP_LIST /* a chooser or the size field inside it */
 };
 
 enum {
@@ -35,6 +41,7 @@ enum {
     A_PAUSE, A_DELAY_UP, A_DELAY_DOWN, A_REDRAW, A_SUSPEND,
     A_GUARD_ADD, A_GUARD_DRY, A_GUARD_DETACH,
     A_DETAIL, A_DETAIL_ENV, A_DETAIL_CLOSE, A_THREADS,
+    A_SETUP, A_SAVE, A_GROW,    /* phase 7 */
     A_RESERVED,                 /* planned key: only a message */
     /* filter line */
     A_F_ACCEPT, A_F_CANCEL, A_F_BACKSPACE, A_F_DELETE, A_F_ERASE,
@@ -45,7 +52,14 @@ enum {
     /* rule form / ttl prompt */
     A_E_ACCEPT, A_E_CANCEL, A_E_NEXT, A_E_PREV,
     /* help */
-    A_H_UP, A_H_DOWN, A_H_PGUP, A_H_PGDN, A_H_FIRST, A_H_LAST
+    A_H_UP, A_H_DOWN, A_H_PGUP, A_H_PGDN, A_H_FIRST, A_H_LAST,
+    /* setup screen */
+    A_S_CLOSE, A_S_TAB_NEXT, A_S_TAB_PREV, A_S_TAB,
+    A_S_UP, A_S_DOWN, A_S_PGUP, A_S_PGDN, A_S_FIRST, A_S_LAST,
+    A_S_SPLIT_H, A_S_SPLIT_V, A_S_KIND, A_S_REMOVE, A_S_SWAP,
+    A_S_BIGGER, A_S_SMALLER, A_S_SIZE, A_S_PRESET, A_S_ENTER,
+    A_S_TOGGLE, A_S_MOVE_UP, A_S_MOVE_DOWN, A_S_SORT,
+    A_S_LESS, A_S_MORE, A_S_ACCEPT, A_S_CANCEL
 };
 
 #define KEYS_PER_BIND 4

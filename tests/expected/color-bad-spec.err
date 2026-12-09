@@ -1,0 +1,1 @@
+mtop: color.cpu_high: bad colour '#ff00 bold' (expected "#rrggbb [on #rrggbb] [bold] [dim] [reverse]" or "default")

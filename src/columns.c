@@ -473,3 +473,47 @@ int column_cell(const column_t *c, const proc_t *p, char *buf, size_t n)
 {
     return c->format(p, buf, n);
 }
+
+/* ------------------------------------------------------------------ */
+/* phase 7: the setup screen                                           */
+/* ------------------------------------------------------------------ */
+
+int columns_table_count(void)
+{
+    return NTABLE;
+}
+
+const column_t *columns_table_get(int i)
+{
+    return i >= 0 && i < NTABLE ? &TABLE[i] : NULL;
+}
+
+int columns_active_pos(const column_t *c)
+{
+    int i;
+
+    for (i = 0; i < g_nactive; i++)
+        if (&TABLE[g_active[i]] == c)
+            return i;
+    return -1;
+}
+
+const char *columns_spec(char *buf, size_t n)
+{
+    size_t len = 0;
+    int i;
+
+    if (n)
+        buf[0] = '\0';
+    for (i = 0; i < g_nactive && len < n; i++)
+        len += (size_t)snprintf(buf + len, n - len, "%s%s", i ? " " : "",
+                                TABLE[g_active[i]].id);
+    return buf;
+}
+
+int columns_is_default(void)
+{
+    char t[256];
+
+    return strcmp(columns_spec(t, sizeof t), DEFAULT_COLUMNS) == 0;
+}

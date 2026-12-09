@@ -17,6 +17,7 @@
 #include "config.h"
 #include "snapshot.h"
 #include "term.h"
+#include "setup.h"
 #include "ui.h"
 #include "guard.h"
 #include "output.h"
@@ -370,6 +371,10 @@ static int run_bench_draw(long frames)
     ui_set_detail(&snap, (int)getpid());
     bench_draw_mode(&snap, frames, "detail open", "", 0, 0);
     ui_set_detail(&snap, 0);
+    /* the setup screen (Layout tab) with the live layout next to it */
+    setup_open();
+    bench_draw_mode(&snap, frames, "setup screen open", "", 0, 0);
+    setup_close();
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     ui_free();
@@ -565,6 +570,7 @@ int main(int argc, char **argv)
     }
 
     /* configuration errors are reported before the screen is touched */
+    ui_set_config_file(opt_config);
     if (ui_configure(&cfg, batch && bench_draw <= 0, err, sizeof err) < 0) {
         fprintf(stderr, "mtop: %s\n", err);
         return 2;

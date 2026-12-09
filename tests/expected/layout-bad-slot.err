@@ -1,0 +1,3 @@
+mtop: layout: topmem only takes ':watch' (shown as watch while processes are watched) at column 25
+  vsplit(50%,procs,topmem:auto)
+                          ^

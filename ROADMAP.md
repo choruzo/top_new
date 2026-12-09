@@ -1153,6 +1153,145 @@ Pendiente o a revisar con la parte de datos:
 - `--json` y `--csv` a partir de la misma foto, y registro del vigilante en
   JSON por líneas.
 
+### Estado de la fase 7: interfaz
+
+Hecho en la rama de interfaz contra los contratos de `src/config.h`
+(`colors_over`, `config_path()`, `config_write_keys()`), probado con los
+*stubs* de guardar (que responden «not implemented yet»): `W` calcula qué
+guardar, llama a `config_path()` y a `config_write_keys()` y enseña el
+error en la línea de estado. Con la parte de datos real guardará sin tocar
+la interfaz.
+
+- **Pantalla de configuración** (`S`, `F2`; `src/setup.c`): un panel a la
+  izquierda (un tercio del ancho, entre 34 y 48 columnas) con las pestañas
+  *Layout*, *Columns*, *Colors* y *General*, y a la derecha la
+  distribución **real** calculada en el espacio que queda, de modo que cada
+  cambio se ve al momento con los datos vivos. Se eligió frente a una
+  miniatura de rectángulos porque es el mismo código de dibujo (lo que se ve
+  es lo que habrá) y no cuesta nada aparte; el nodo elegido se resalta
+  sobre ella (el título de un panel, la línea de una división). Si la
+  distribución no cabe al lado (menos de 34 + 1 + 40 columnas), el panel
+  ocupa toda la pantalla. Todo con teclado; con ratón, pestañas, filas y
+  paneles de la derecha se pueden pulsar.
+  - *Layout*: esquema sangrado del árbol; `h`/`v` parten un panel
+    (lista de tipos generada con `panel_names()`, más `topmem:watch` y
+    `guard:auto`; `graph` pregunta la métrica con `hist_name()`), `c`
+    cambia el tipo, `Supr`/`x` quitan un panel o una división (el hermano
+    ocupa su sitio), `s` intercambia los lados, `+`/`-` y `e` cambian el
+    tamaño, `p` carga una predefinida.
+  - *Columns*: todas las columnas (las visibles primero, en su orden) con
+    `[✓]`; `espacio` muestra/oculta, `[`/`]` mueven, `s` ordena. Siempre
+    queda al menos una.
+  - *Colors*: los temas (se aplican al moverse) y una muestra de cada papel
+    con su nombre estable.
+  - *General*: intervalo, árbol, línea de comandos, hilos del kernel, una
+    fila por hilo, ratón y ASCII, como interruptores.
+- **Edición del árbol**: `layout_to_string()` escribe el árbol en la
+  gramática (`ser()` en `layout.c`) y cada edición es esa escritura con un
+  cambio aplicado al vuelo (partir, sustituir, quitar, intercambiar) seguida
+  de un nuevo análisis. Así no hay dos caminos para crear paneles y el
+  equilibrio `hist_enable()`/`hist_disable()` de las gráficas lo sigue
+  llevando `layout_parse()`. La escritura registra qué panel viejo es cada
+  panel nuevo, y `reload()` copia su estado (selección, desplazamiento,
+  plegado; la métrica es la del panel nuevo) y deja `layout_remap()` para
+  que `ui.c` mueva el foco y el anfitrión de la superposición del detalle.
+  Si el texto editado no se puede analizar (más de 32 paneles, anidado
+  excesivo), se vuelve a analizar el anterior y no cambia nada. Los
+  tamaños (`+`/`-`, `Alt+flechas`, arrastre) se cambian en el nodo sin
+  reanalizar. Prueba unitaria `test_layout`: ida y vuelta de todas las
+  predefinidas y de los ejemplos del README, nombre de predefinida y
+  ediciones.
+- **Gramática**: `topmem:watch` y `guard:auto`. El hueco `topmem`/`watch`
+  y la franja `guard` de la distribución por defecto eran propiedades de
+  «la integrada» (comparando punteros); al poder editarla y guardarla se
+  habrían perdido en cuanto se tocara algo. Ahora son argumentos de panel
+  como `graph:cpu`, la distribución por defecto es
+  `vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem:watch),
+  vsplit(70%, procs, guard:auto)))` y cualquier distribución propia puede
+  usarlos. El mensaje de argumento no válido cambió
+  (`layout-panel-arg.err` regenerado) y hay un caso nuevo,
+  `layout-bad-slot`.
+- **Redimensionar**: `Alt+←↑↓→` (`ESC [ 1 ; 3 A`, también `;9`, y
+  `ESC ESC [ A` / `ESC ESC O A`, en `term.c`) sobre el panel con foco, o
+  sobre el elegido en la pestaña Layout: `↓`/`→` lo agrandan y `↑`/`←` lo
+  encogen moviendo una celda la división antecesora más cercana en esa
+  dirección. Se eligió «flecha hacia abajo/derecha = más grande» en vez de
+  «mover el borde en la dirección de la flecha» (como tmux) porque cada
+  panel puede crecer y encoger con las cuatro teclas sin pensar en qué
+  borde tiene. Los tamaños fijos siguen fijos; `auto` y los porcentajes
+  pasan a porcentaje (sigue escalando con la ventana). Se respetan los
+  mínimos. **Ratón**: pulsar en la columna separadora de un `hsplit` o en
+  la fila de título del hijo de abajo de un `vsplit` empieza el arrastre;
+  solo entonces se pide el modo 1002 (movimiento con botón pulsado), que se
+  apaga al soltar y en todas las secuencias de salida, así que sin arrastre
+  no llega ningún evento de movimiento. Con 1002 cada evento llega solo al
+  cambiar de celda; sin él, el borde salta al soltar. Las franjas
+  `guard:auto` no se redimensionan.
+- **Temas** (`theme.c`): `dark` (el de siempre), `light` y
+  `high-contrast`, en 24 bits y cuantizados como antes; el degradado de las
+  barras sale de `cpu_low`/`cpu_mid`/`cpu_high` del tema. Con `light`, a 16
+  y 8 colores el texto gris oscuro va a negro en vez de a blanco (la regla
+  de evitar el negro era para fondo oscuro). `color.<papel>` aplica encima
+  de cualquier tema con `FG [on BG] [bold] [dim] [reverse]` (FG y BG
+  `#rrggbb` o `default`) o `default`; un papel desconocido, un valor mal
+  escrito o un tema desconocido salen con código 2 al arrancar, listando
+  lo válido (casos `color-bad-role`, `color-bad-spec`, `theme-unknown`,
+  y `basic-theme` para uno válido; el ejecutor de pruebas hace ahora
+  `cd` a la raíz para que los casos puedan nombrar ficheros relativos).
+  Nombres de papel estables en minúsculas, documentados en el README.
+- **Guardar** (`W`, en la pantalla principal y en la de configuración):
+  `ui.c` guarda al configurar el valor de cada clave guardable tal como
+  queda aplicado (`layout` por nombre si es una predefinida, `columns`,
+  `sort` con `-`/`+` solo si difiere del orden natural, `theme`, `delay`,
+  `tree`, `cmdline`, `hide_kthreads`, `threads`, `mouse`, `ascii`) y `W`
+  escribe solo las que difieren de eso o del último guardado correcto.
+  Decidido así para que las opciones de la línea de comandos que no se
+  tocaron no acaben en el fichero, y para no reescribir lo que el usuario
+  no cambió. `main.c` pasa la ruta de `--config` con
+  `ui_set_config_file()`, para guardar donde se leyó.
+- **Ayuda, barra y README** desde la tabla de teclas: contextos nuevos
+  `KCTX_SETUP` (común) y uno por pestaña más el de las listas; la barra
+  enseña los de la pestaña a la izquierda y los comunes (`Esc close`,
+  `W save`, `Tab tab`) a la derecha. Desaparecen las entradas reservadas
+  de `S`/`F2` y `W`; `Alt+flechas` está en *General*. La ayuda dice cómo
+  arrastrar bordes, las palabras `topmem:watch`/`guard:auto` y los temas.
+
+Probado en tmux a 80×24 y 160×45 (partir, cambiar, quitar, intercambiar,
+tamaños, predefinidas, columnas, temas, opciones, `Alt+flechas`, arrastre
+con secuencias SGR inyectadas con `send-keys -l`, cambio de tamaño de la
+ventana con la pantalla abierta), con `TERM=linux --ascii` (solo teclado)
+y con `mtop-debug` (ASan/UBSan) recorriendo todas las pestañas: sin
+avisos, y la terminal queda restaurada al salir. Sin bucle activo: con la
+pantalla abierta y `-d 2`, 5 *ticks* de CPU en 10 s, como la pantalla
+principal (4–5; es la recolección).
+
+Mediciones de `--bench-draw 300` a 200×60 (~495 procesos, 3 ejecuciones
+intercaladas con el binario anterior, 2026-12-09):
+
+| Medida | Antes | Después |
+|---|---|---|
+| frame completo | 0.133–0.148 ms | 0.133–0.134 ms |
+| frame por diferencias | 0.136–0.139 ms | 0.135–0.138 ms |
+| pantalla de configuración abierta (pestaña Layout), por diferencias | — | 0.151–0.152 ms |
+
+`--bench-draw` añade esa última pasada. La pantalla abierta no reserva
+memoria: esquema, listas y elecciones son arrays fijos.
+
+Pendiente o a revisar con la parte de datos:
+
+- `config_path()` y `config_write_keys()` son *stubs*: hasta que lleguen,
+  `W` dice `cannot save: not implemented yet`. El contrato no dice qué
+  pasa con `layout = ...` de más de 511 bytes (el campo de `config_t`): una
+  distribución editada muy grande no se guardaría bien. La interfaz no
+  guarda si `layout_to_string()` no cabe en 512 bytes.
+- `config_t` no recuerda la ruta de `--config`; se pasa aparte con
+  `ui_set_config_file()` desde `main.c`. Sería más limpio un campo en
+  `config_t`.
+- Las líneas `color.*` no se guardan desde la interfaz (no hay editor de
+  colores por papel, solo de tema); se escriben a mano en `mtoprc`.
+- En la consola de Linux `Alt+←`/`Alt+→` cambian de consola virtual: ahí
+  quedan `+`/`-` en la pestaña Layout.
+
 ## Fase 8 — Distribución y pulido (v1.0)
 
 - Binarios estáticos por arquitectura publicados en cada versión.
@@ -1194,7 +1333,7 @@ Pendiente o a revisar con la parte de datos:
 | `D` | dejar las reglas en segundo plano de forma temporal (pregunta el `ttl`) |
 | `a` / `d` | escribir una regla / modo de prueba (*dry run*) |
 | `g`, `espacio`, `Supr` | (en el panel `guard`) vigilantes en segundo plano, encender/apagar y quitar regla |
-| `Alt+←↑↓→` | redimensionar el panel con foco |
+| `Alt+←↑↓→` | redimensionar el panel con foco (`↓`/`→` lo agrandan) |
 | `z` | pausar el refresco |
 | `+` `-` | cambiar el intervalo |
 | `S`, `F2` | configurar paneles y columnas |

@@ -30,6 +30,7 @@
 #include "marks.h"
 #include "panel.h"
 #include "procinfo.h"
+#include "setup.h"
 #include "sysstats.h"
 #include "sigtab.h"
 #include "theme.h"
@@ -151,6 +152,18 @@ static struct {
 
 /* help window */
 static int g_help_scroll, g_help_rows, g_help_total;
+
+/* phase 7: the config file, the settings as loaded (what W compares
+ * against) and a border being dragged with the mouse */
+static char g_cfg_file[512];    /* --config FILE, "" = default location */
+enum { SK_LAYOUT, SK_COLUMNS, SK_SORT, SK_THEME, SK_DELAY, SK_TREE,
+       SK_CMDLINE, SK_KTHREADS, SK_THREADS, SK_MOUSE, SK_ASCII, SK_COUNT };
+static const char *const SAVE_KEYS[SK_COUNT] = {
+    "layout", "columns", "sort", "theme", "delay", "tree", "cmdline",
+    "hide_kthreads", "threads", "mouse", "ascii",
+};
+static char g_base[SK_COUNT][512];
+static int g_drag_node = -1;
 
 /* bottom bar items of the last frame, for clicks */
 typedef struct {
@@ -381,6 +394,8 @@ int ui_select_pid(const snapshot_t *s, int pid)
 /* setup                                                               */
 /* ------------------------------------------------------------------ */
 
+static void save_value(int k, char *buf, size_t n);
+
 static int focusable(int i)
 {
     panel_t *p = layout_panel(i);
@@ -394,6 +409,16 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
 
     glyphs_init(cfg->ascii);
     theme_init(batch ? LEVEL_NONE : theme_detect(cfg->colors));
+    theme_clear_overrides();
+    if (theme_set(cfg->theme) < 0) {
+        snprintf(err, errcap, "theme: unknown theme '%s' (known: %s)",
+                 cfg->theme, theme_names());
+        return -1;
+    }
+    for (i = 0; i < cfg->ncolors_over; i++)
+        if (theme_override(cfg->colors_over[i].role, cfg->colors_over[i].spec,
+                           err, errcap) < 0)
+            return -1;
 
     if (columns_configure(cfg->columns, e, sizeof e) < 0) {
         snprintf(err, errcap, "columns: %s", e);
@@ -435,7 +460,14 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
             g_focus = i;
     g_delay_shown = cfg->delay;
     g_guard_ttl = cfg->guard_ttl > 0 ? cfg->guard_ttl : GUARD_TTL_DEFAULT;
+    for (i = 0; i < SK_COUNT; i++)
+        save_value(i, g_base[i], sizeof g_base[i]);
     return 0;
+}
+
+void ui_set_config_file(const char *path)
+{
+    snprintf(g_cfg_file, sizeof g_cfg_file, "%s", path ? path : "");
 }
 
 void ui_init(int batch, int cols, int rows)
@@ -491,6 +523,20 @@ size_t ui_frame_bytes(void)
     return g_out.len;
 }
 
+/* Where the layout goes: the screen above the status line, or right of
+ * the setup pane while it is open (w = 0 when the pane takes it all). */
+static rect_t layout_area(void)
+{
+    if (setup_is_open()) {
+        int pw = setup_pane_w(g_cols);
+
+        if (pw >= g_cols)
+            return (rect_t){ g_cols, 0, 0, g_rows - 1 };
+        return (rect_t){ pw + 1, 0, g_cols - pw - 1, g_rows - 1 };
+    }
+    return (rect_t){ 0, 0, g_cols, g_rows - 1 };
+}
+
 unsigned ui_needs(void)
 {
     unsigned need = 0;
@@ -503,8 +549,9 @@ unsigned ui_needs(void)
     layout_auto_watch(watch_count() > 0);
     layout_auto_guard(guard_count() > 0 || g_child_pid > 0);
     /* what is visible depends on the rectangles of the current size */
-    if (g_last && g_cols >= UI_MIN_COLS && g_rows >= UI_MIN_ROWS)
-        layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, g_last);
+    if (g_last && g_cols >= UI_MIN_COLS && g_rows >= UI_MIN_ROWS &&
+        layout_area().w > 0)
+        layout_compute(layout_area(), g_last);
     for (i = 0; i < layout_npanels(); i++) {
         panel_t *p = layout_panel(i);
         if (p->ops->needs)
@@ -996,7 +1043,14 @@ static void draw_status(void)
         put_hints(KCTX_FORM, x, y, right - 1);
     else if (g_mode == MODE_LIST && g_msg[0] && mono() - g_msg_time < MSG_SECONDS)
         cv_text(x, y, right - x - 1, g_msg, st);
-    else
+    else if (setup_is_open() && g_mode == MODE_LIST) {
+        int used;
+
+        /* the tab's keys, then the ones of every tab */
+        hints_level(KCTX_SETUP, (right - 1 - x) / 2, &used);
+        put_hints(setup_ctx(), x, y, right - 1 - used);
+        put_hints(KCTX_SETUP, right - 1 - used, y, right - 1);
+    } else
         put_hints(g_mode == MODE_MENU ? KCTX_MENU
                   : g_mode == MODE_HELP ? KCTX_HELP
                   : detail_focused() ? KCTX_DETAIL : KCTX_LIST,
@@ -1354,7 +1408,7 @@ typedef struct {
     const char *key, *text;
 } hline_t;
 
-#define HELP_MAX 160
+#define HELP_MAX 256
 static hline_t g_hl[HELP_MAX];
 static int g_hcol[HELP_MAX], g_hrow[HELP_MAX];
 
@@ -1420,6 +1474,8 @@ static int help_build(void)
         n = help_add(HL_ENTRY, "watch block", "Select that process in the list", n);
         n = help_add(HL_ENTRY, "guard panel", "Click selects a rule; wheel scrolls the log", n);
         n = help_add(HL_ENTRY, "bar / menus", "Click an item to run or choose it", n);
+        n = help_add(HL_ENTRY, "drag a border", "Resize (separator, or title row below)", n);
+        n = help_add(HL_ENTRY, "setup screen", "Click tabs, rows and panels; the wheel moves", n);
         n = help_add(HL_ENTRY, "Shift+drag", "Select text (most terminals)", n);
     } else {
         n = help_add(HL_DIM, "off", "--no-mouse, mouse = off or a basic TERM", n);
@@ -1429,9 +1485,12 @@ static int help_build(void)
     n = help_add(HL_ENTRY, "panels", "header cpu mem topmem procs watch guard", n);
     n = help_add(HL_ENTRY, "", "detail disk net psi temp cgroups graph", n);
     n = help_add(HL_ENTRY, "graph:M", "History of metric M (graph alone: cpu)", n);
+    n = help_add(HL_ENTRY, "topmem:watch", "topmem, watch while watching processes", n);
+    n = help_add(HL_ENTRY, "guard:auto", "Guard strip only while there are rules", n);
     for (i = 0; i < 3 && help_metrics((int)i)[0]; i++)
         n = help_add(HL_ENTRY, i ? "" : "metrics", help_metrics((int)i), n);
     n = help_add(HL_ENTRY, "presets", "--layout default, server or laptop", n);
+    n = help_add(HL_ENTRY, "themes", "theme = dark, light or high-contrast", n);
     return n;
 }
 
@@ -2126,11 +2185,24 @@ void ui_draw(const snapshot_t *s)
     if (g_cols < UI_MIN_COLS || g_rows < UI_MIN_ROWS) {
         draw_too_small();
     } else {
+        rect_t area = layout_area();
+
         layout_auto_watch(watch_count() > 0);
         layout_auto_guard(guard_count() > 0 || g_child_pid > 0);
-        layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, s);
-        fix_focus();
-        layout_draw(s, g_focus);
+        if (area.w > 0) {
+            layout_compute(area, s);
+            fix_focus();
+            layout_draw(s, g_focus);
+        }
+        if (setup_is_open()) {
+            rect_t pane = { 0, 0, area.w > 0 ? area.x - 1 : g_cols,
+                            g_rows - 1 };
+
+            if (area.w > 0)
+                cv_vline(area.x - 1, 0, g_rows - 1,
+                         theme_style(ROLE_BORDER_FOCUS));
+            setup_draw(s, pane, area);
+        }
         cv_junctions();
         draw_status();
         if (g_mode == MODE_MENU)
@@ -2559,6 +2631,25 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
                    : "dry run off: rules act for real");
         break;
     case A_GUARD_DETACH: ui_guard_detach_prompt(); break;
+    case A_SETUP:
+        setup_open();
+        setup_pick_panel(g_focus);
+        ui_message("setup: changes apply at once; W saves, Esc closes");
+        break;
+    case A_SAVE:
+        ui_save_config();
+        break;
+    case A_GROW:
+        {
+            char msg[128];
+
+            layout_grow(g_focus, key == KEY_ALT_RIGHT ? 1
+                        : key == KEY_ALT_LEFT ? -1 : 0,
+                        key == KEY_ALT_DOWN ? 1 : key == KEY_ALT_UP ? -1 : 0,
+                        msg, sizeof msg);
+            ui_message("%s", msg);
+        }
+        break;
     case A_RESERVED:
         ui_message("%s (%s): planned for a later version", b->help, b->keyname);
         break;
@@ -2740,10 +2831,63 @@ static int bar_click(const snapshot_t *s, int x, double *delay)
             if (b->action == A_NONE)
                 g_mode = MODE_LIST;
             return UI_REQ_NONE;
+        case KCTX_SETUP: case KCTX_SETUP_LAYOUT: case KCTX_SETUP_COLUMNS:
+        case KCTX_SETUP_COLORS: case KCTX_SETUP_GENERAL: case KCTX_SETUP_LIST:
+            if (b->action == A_NONE)
+                return UI_REQ_NONE;
+            return setup_key(s, b->keys[0], delay);
         default:          return UI_REQ_NONE;
         }
     }
     return UI_REQ_NONE;
+}
+
+/*
+ * Dragging a border: a press on an hsplit separator or on the first row of
+ * the lower side of a vsplit starts it (the click still focuses that
+ * panel); motion reports (asked for only now, DEC 1002) and the release
+ * move the border. Terminals without 1002 still send the release, so the
+ * border jumps there at the end.
+ */
+static int drag_mouse(const term_mouse_t *m)
+{
+    if (g_drag_node >= 0) {
+        if (m->motion || !m->press || m->button == MOUSE_RELEASE) {
+            if (layout_drag(g_drag_node, m->x, m->y) || !m->motion) {
+                char sz[16];
+
+                layout_split_size(g_drag_node, sz, sizeof sz);
+                ui_message("%s %s", layout_node_vertical(g_drag_node)
+                           ? "vsplit" : "hsplit", sz);
+            }
+            if (!m->motion) {
+                g_drag_node = -1;
+                term_mouse_drag(0);
+            }
+            return 1;
+        }
+        g_drag_node = -1;           /* another button: give up */
+        term_mouse_drag(0);
+    }
+    if (m->press && !m->motion && m->button == MOUSE_LEFT &&
+        g_mode == MODE_LIST && !g_confirm.active && !g_ask.active &&
+        m->y < g_rows - 1 && m->x >= layout_area().x) {
+        int node = layout_border_at(m->x, m->y);
+
+        if (node >= 0) {
+            int i = layout_panel_at(m->x, m->y);
+
+            g_drag_node = node;
+            term_mouse_drag(1);
+            if (i >= 0 && focusable(i) && !layout_panel(i)->folded)
+                g_focus = i;
+            if (setup_is_open())
+                setup_pick_panel(i >= 0 ? i : g_focus);
+            ui_message("drag to resize");
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
@@ -2752,10 +2896,27 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
     int wheel = m->button == MOUSE_WHEEL_UP || m->button == MOUSE_WHEEL_DOWN;
     int dir = m->button == MOUSE_WHEEL_UP ? -1 : 1;
 
-    if (m->motion || !m->press || (!wheel && m->button != MOUSE_LEFT))
-        return UI_REQ_NONE;
     if (g_cols < UI_MIN_COLS || g_rows < UI_MIN_ROWS)
         return UI_REQ_NONE;
+    if (drag_mouse(m))
+        return UI_REQ_NONE;
+    if (m->motion || !m->press || (!wheel && m->button != MOUSE_LEFT))
+        return UI_REQ_NONE;
+    if (setup_is_open() && g_mode == MODE_LIST && m->y < g_rows - 1) {
+        rect_t area = layout_area();
+
+        if (area.w <= 0 || m->x < area.x - 1)
+            return setup_mouse(s, m, delay);
+        if (!wheel) {
+            int i = layout_panel_at(m->x, m->y);
+
+            if (i >= 0 && focusable(i) && !layout_panel(i)->folded)
+                g_focus = i;
+            if (i >= 0)
+                setup_pick_panel(i);
+            return UI_REQ_NONE;
+        }
+    }
 
     if (g_confirm.active) {
         if (!wheel) {
@@ -2893,9 +3054,193 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
     case MODE_FORM:
         return form_key(key);
     default:
+        if (setup_is_open())
+            return setup_key(s, key, delay);
         b = detail_focused() ? keys_lookup(KCTX_DETAIL, key) : NULL;
         if (!b)
             b = keys_lookup(KCTX_LIST, key);
         return b ? list_action(s, b, key, delay) : UI_REQ_NONE;
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* phase 7: setup services, saving                                     */
+/* ------------------------------------------------------------------ */
+
+void ui_layout_edited(void)
+{
+    int f = layout_remap(g_focus);
+
+    g_drag_node = -1;
+    term_mouse_drag(0);
+    g_detail_prev = layout_remap(g_detail_prev);
+    g_focus = f >= 0 ? f : -1;
+    /* a detail shown in a panel that went away, with no overlay open */
+    if (detail_pid() > 0 && layout_detail_is_overlay() &&
+        layout_detail_hosted() < 0) {
+        detail_hide();
+        if (g_focus < 0 || layout_panel(g_focus)->ops == &PANEL_DETAIL)
+            g_focus = -1;
+    }
+    if (g_focus < 0 || !focusable(g_focus)) {
+        int i;
+
+        g_focus = -1;
+        for (i = 0; i < layout_npanels() && g_focus < 0; i++)
+            if (layout_panel(i)->ops == &PANEL_PROCS)
+                g_focus = i;
+        for (i = 0; i < layout_npanels() && g_focus < 0; i++)
+            if (focusable(i) && layout_panel(i)->ops != &PANEL_DETAIL)
+                g_focus = i;
+    }
+    if (g_last)
+        refilter(g_last);
+}
+
+static const char *on_off(int on)
+{
+    return on ? "on" : "off";
+}
+
+/* The value of SAVE_KEYS[k] now, as mtoprc would hold it. */
+static void save_value(int k, char *buf, size_t n)
+{
+    const column_t *c;
+
+    buf[0] = '\0';
+    switch (k) {
+    case SK_LAYOUT:
+        if (layout_preset_name())
+            snprintf(buf, n, "%s", layout_preset_name());
+        else if (layout_to_string(buf, n) < 0)
+            buf[0] = '\0';
+        break;
+    case SK_COLUMNS:
+        columns_spec(buf, n);
+        break;
+    case SK_SORT:
+        c = columns_sort_col();
+        snprintf(buf, n, "%s%s", columns_sort_desc() == c->desc ? ""
+                 : columns_sort_desc() ? "-" : "+", c->id);
+        break;
+    case SK_THEME:    snprintf(buf, n, "%s", theme_name()); break;
+    case SK_DELAY:    snprintf(buf, n, "%g", g_delay_shown); break;
+    case SK_TREE:     snprintf(buf, n, "%s", on_off(g_tree)); break;
+    case SK_CMDLINE:  snprintf(buf, n, "%s", on_off(view_cmdline())); break;
+    case SK_KTHREADS: snprintf(buf, n, "%s", on_off(view_hide_kthreads())); break;
+    case SK_THREADS:  snprintf(buf, n, "%s", on_off(g_threads)); break;
+    case SK_MOUSE:    snprintf(buf, n, "%s", on_off(term_mouse_on())); break;
+    case SK_ASCII:    snprintf(buf, n, "%s", on_off(glyphs_ascii())); break;
+    default:          break;
+    }
+}
+
+/*
+ * W. What is written: every setting whose value differs from the one mtop
+ * started with (mtoprc plus the command line) or from the last successful
+ * save - that is, what was changed here, and only that. A command-line
+ * option that was not touched is not written into the file, and a value
+ * changed and changed back is not written either. Other lines of mtoprc
+ * (comments, rules, color.* lines) are left alone by config_write_keys().
+ */
+void ui_save_config(void)
+{
+    static char vals[SK_COUNT][512];
+    const char *keys[SK_COUNT], *values[SK_COUNT];
+    char path[512], err[256], names[160];
+    const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
+    size_t len = 0;
+    int i, n = 0;
+
+    names[0] = '\0';
+    for (i = 0; i < SK_COUNT; i++) {
+        save_value(i, vals[i], sizeof vals[i]);
+        if (strcmp(vals[i], g_base[i]) == 0 || !vals[i][0])
+            continue;
+        keys[n] = SAVE_KEYS[i];
+        values[n] = vals[i];
+        n++;
+        if (len < sizeof names)
+            len += (size_t)snprintf(names + len, sizeof names - len, "%s%s",
+                                    len ? " " : "", SAVE_KEYS[i]);
+    }
+    if (!config_path(file, path, sizeof path, err, sizeof err)) {
+        ui_message("cannot save: %s", err);
+        return;
+    }
+    if (n == 0) {
+        ui_message("nothing changed to save (%s)", path);
+        return;
+    }
+    if (config_write_keys(file, keys, values, n, err, sizeof err) < 0) {
+        ui_message("cannot save to %s: %s", path, err);
+        return;
+    }
+    for (i = 0; i < SK_COUNT; i++)
+        memcpy(g_base[i], vals[i], sizeof g_base[i]);
+    ui_message("saved %s to %s", names, path);
+}
+
+const char *ui_option_label(int opt)
+{
+    static const char *const L[OPT_COUNT] = {
+        "Refresh delay", "Tree view", "Full command line",
+        "Hide kernel threads", "One row per thread", "Mouse", "ASCII only",
+    };
+
+    return opt >= 0 && opt < OPT_COUNT ? L[opt] : "";
+}
+
+const char *ui_option_value(int opt, char *buf, size_t n)
+{
+    switch (opt) {
+    case OPT_DELAY:    snprintf(buf, n, "%.1fs", g_delay_shown); break;
+    case OPT_TREE:     snprintf(buf, n, "%s", on_off(g_tree)); break;
+    case OPT_CMDLINE:  snprintf(buf, n, "%s", on_off(view_cmdline())); break;
+    case OPT_KTHREADS: snprintf(buf, n, "%s", on_off(view_hide_kthreads())); break;
+    case OPT_THREADS:  snprintf(buf, n, "%s", on_off(g_threads)); break;
+    case OPT_MOUSE:    snprintf(buf, n, "%s", on_off(term_mouse_on())); break;
+    case OPT_ASCII:    snprintf(buf, n, "%s", on_off(glyphs_ascii())); break;
+    default:           buf[0] = '\0'; break;
+    }
+    return buf;
+}
+
+int ui_option_change(const snapshot_t *s, int opt, int dir, double *delay)
+{
+    switch (opt) {
+    case OPT_DELAY:
+        set_delay(delay, *delay + (dir < 0 ? -0.5 : 0.5));
+        break;
+    case OPT_TREE:
+        if (g_threads) {
+            ui_message("no tree view while threads are shown");
+            break;
+        }
+        g_tree = !g_tree;
+        refilter(s);
+        break;
+    case OPT_CMDLINE:
+        view_set_cmdline(!view_cmdline());
+        if (view_text()[0])
+            refilter(s);
+        break;
+    case OPT_KTHREADS:
+        view_set_hide_kthreads(!view_hide_kthreads());
+        refilter(s);
+        break;
+    case OPT_THREADS:
+        return toggle_threads(s);
+    case OPT_MOUSE:
+        term_set_mouse(!term_mouse_on());
+        ui_message(term_mouse_on() ? "mouse on" : "mouse off (keyboard only)");
+        break;
+    case OPT_ASCII:
+        glyphs_init(glyphs_ascii() ? CONFIG_OFF : CONFIG_ON);
+        ui_invalidate();
+        break;
+    default:
+        break;
+    }
+    return UI_REQ_NONE;
 }

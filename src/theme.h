@@ -7,6 +7,7 @@
 #ifndef MTOP_THEME_H
 #define MTOP_THEME_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "term.h"
@@ -80,6 +81,33 @@ void theme_init(int level);
 int theme_level(void);
 
 style_t theme_style(int role);
+
+/*
+ * Built-in themes: "dark" (the default), "light" (for light terminal
+ * backgrounds) and "high-contrast". theme_set() picks one by name (NULL or
+ * "" = dark) and returns -1 for an unknown name; the overrides stay.
+ */
+int theme_set(const char *name);
+const char *theme_name(void);
+int theme_count(void);
+const char *theme_name_at(int i);
+const char *theme_names(void);          /* "dark light high-contrast" */
+
+/* Stable lowercase role names ("cpu_high", "border_focus"...) for
+ * color.<role> lines; theme_role_find() returns -1 for an unknown one. */
+const char *theme_role_name(int role);
+int theme_role_find(const char *name);
+
+/*
+ * color.<role> = <spec> on top of any theme. spec is
+ * "FG [on BG] [bold] [dim] [reverse]", FG and BG being "#rrggbb" or
+ * "default" (the terminal's colour); "default" alone is the terminal's
+ * colours without attributes. Attributes given also replace what is used
+ * without colours. Returns 0, or -1 with "color.<role>: ..." in err.
+ */
+int theme_override(const char *role, const char *spec, char *err, size_t n);
+void theme_clear_overrides(void);
+int theme_overrides(void);
 
 /* Same style with another foreground (keeps bg and attributes). */
 style_t theme_with_fg(style_t st, uint32_t fg);
