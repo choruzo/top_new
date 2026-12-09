@@ -122,7 +122,8 @@ static int parse_delay(const char *v, double *out)
 
 /* Case for the "unknown key" hint. */
 static const char *const known_keys[] = {
-    "layout", "columns", "sort", "delay", "colors", "ascii", "mouse", "theme"
+    "layout", "columns", "sort", "delay", "colors", "ascii", "mouse", "theme",
+    "cmdline", "hide_kthreads", "user"
 };
 
 static int edit_distance(const char *a, const char *b)
@@ -237,6 +238,28 @@ int config_set(config_t *c, const char *key, const char *value,
         }
         return 0;
     }
+
+    /*
+     * Plain switches: the same on/off words as ascii and mouse, but "auto"
+     * has no meaning here and would leave -1 in a boolean slot.
+     */
+    if (strcmp(key, "cmdline") == 0 || strcmp(key, "hide_kthreads") == 0) {
+        int *slot = (key[0] == 'c') ? &c->cmdline : &c->hide_kthreads;
+        int v;
+
+        if (parse_tristate(value, &v) != 0 || v == CONFIG_AUTO) {
+            set_err(err, errcap,
+                    "bad value for %s: '%s' "
+                    "(expected on, off, yes, no, true or false)",
+                    key, value);
+            return -1;
+        }
+        *slot = v;
+        return 0;
+    }
+
+    if (strcmp(key, "user") == 0)
+        return copy_string(c->user, sizeof c->user, value, key, err, errcap);
 
     {
         const char *hint = suggest_key(key);

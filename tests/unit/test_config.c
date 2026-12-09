@@ -71,6 +71,9 @@ int main(void)
     check(c.colors == CONFIG_COLOR_AUTO, "default colors is auto");
     check(c.ascii == CONFIG_AUTO, "default ascii is auto");
     check(c.mouse == CONFIG_AUTO, "default mouse is auto");
+    check(c.cmdline == CONFIG_OFF, "default cmdline is off");
+    check(c.hide_kthreads == CONFIG_OFF, "default hide_kthreads is off");
+    check(c.user[0] == '\0', "default user is empty (everyone)");
     check(c.layout[0] == '\0' && c.columns[0] == '\0' &&
           c.sort[0] == '\0' && c.theme[0] == '\0',
           "default strings are empty");
@@ -125,6 +128,33 @@ int main(void)
     check(config_set(&c, "theme", "dark", err, sizeof err) == 0, "set theme");
     check_str(c.theme, "dark", "theme stored");
 
+    check(config_set(&c, "cmdline", "on", err, sizeof err) == 0,
+          "cmdline on");
+    check(c.cmdline == CONFIG_ON, "cmdline on stored");
+    check(config_set(&c, "cmdline", "off", err, sizeof err) == 0,
+          "cmdline off");
+    check(c.cmdline == CONFIG_OFF, "cmdline off stored");
+    check(config_set(&c, "cmdline", "yes", err, sizeof err) == 0,
+          "cmdline yes");
+    check(c.cmdline == CONFIG_ON, "cmdline yes means on");
+
+    check(config_set(&c, "hide_kthreads", "true", err, sizeof err) == 0,
+          "hide_kthreads true");
+    check(c.hide_kthreads == CONFIG_ON, "hide_kthreads true stored");
+    check(config_set(&c, "hide_kthreads", "no", err, sizeof err) == 0,
+          "hide_kthreads no");
+    check(c.hide_kthreads == CONFIG_OFF, "hide_kthreads no means off");
+
+    check(config_set(&c, "user", "54321", err, sizeof err) == 0,
+          "set user uid");
+    check_str(c.user, "54321", "user uid stored");
+    check(config_set(&c, "user", "alice", err, sizeof err) == 0,
+          "set user name");
+    check_str(c.user, "alice", "user name stored");
+    check(config_set(&c, "user", "", err, sizeof err) == 0,
+          "set empty user (everyone)");
+    check_str(c.user, "", "empty user stored");
+
     /* config_set: invalid values. */
     check(config_set(&c, "delay", "0", err, sizeof err) != 0,
           "delay 0 rejected");
@@ -140,6 +170,10 @@ int main(void)
           "colors 64 rejected");
     check(config_set(&c, "ascii", "maybe", err, sizeof err) != 0,
           "ascii maybe rejected");
+    check(config_set(&c, "cmdline", "auto", err, sizeof err) != 0,
+          "cmdline auto rejected (not a switch)");
+    check(config_set(&c, "hide_kthreads", "maybe", err, sizeof err) != 0,
+          "hide_kthreads maybe rejected");
     check(config_set(&c, "laout", "x", err, sizeof err) != 0,
           "unknown key rejected");
     check(strstr(err, "layout") != NULL, "unknown key suggests layout");
@@ -151,6 +185,19 @@ int main(void)
         big[sizeof big - 1] = '\0';
         check(config_set(&c, "layout", big, err, sizeof err) != 0,
               "overlong layout rejected");
+    }
+
+    {
+        char name63[64], name64[65];
+
+        memset(name63, 'u', 63);
+        name63[63] = '\0';
+        check(config_set(&c, "user", name63, err, sizeof err) == 0,
+              "63-character user accepted");
+        memset(name64, 'u', 64);
+        name64[64] = '\0';
+        check(config_set(&c, "user", name64, err, sizeof err) != 0,
+              "64-character user rejected");
     }
 
     {
@@ -187,7 +234,10 @@ int main(void)
         "colors = 256\n"
         "ascii = on\n"
         "mouse = off\n"
-        "theme = dark\n") == 0, "write valid.rc");
+        "theme = dark\n"
+        "cmdline = on\n"
+        "hide_kthreads = yes\n"
+        "user = alice\n") == 0, "write valid.rc");
     config_defaults(&c);
     check(config_load(&c, path, err, sizeof err) == 0, "load valid.rc");
     check_str(c.layout, "vsplit(40%, cpu)", "file layout parsed");
@@ -199,6 +249,9 @@ int main(void)
     check(c.ascii == CONFIG_ON, "file ascii parsed");
     check(c.mouse == CONFIG_OFF, "file mouse parsed");
     check_str(c.theme, "dark", "file theme parsed");
+    check(c.cmdline == CONFIG_ON, "file cmdline parsed");
+    check(c.hide_kthreads == CONFIG_ON, "file hide_kthreads parsed");
+    check_str(c.user, "alice", "file user parsed");
 
     /* Errors carry "file:line:". */
     join(path, sizeof path, dir, "badkey.rc");
