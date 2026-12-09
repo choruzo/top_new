@@ -137,8 +137,9 @@ SHR) y 41 ms (sin SHR), pero esa cifra es pesimista: las fixtures están en un
 sistema de ficheros normal y siguen leyendo `status` para el uid.
 
 Pendiente para la fase 1: con columnas configurables, la vista por defecto
-puede no pedir SHR (htop tampoco lo muestra por defecto) y quedar en ~5 ms.
-El objetivo de < 30 ms con 5000 procesos reales sigue sin verificar.
+puede no pedir SHR (htop tampoco lo muestra por defecto) y quedar en ~5 ms
+(hecho en la fase 1, ver abajo). El objetivo de < 30 ms con 5000 procesos
+reales sigue sin verificar.
 
 ### Compilación estática y cruzada
 
@@ -224,6 +225,43 @@ Es la base de la idea de "htop personalizable", así que va primero.
   por SSH. Cada frame se envía con un único `write()`. Si la terminal lo
   soporta, se usa la actualización sincronizada (`\e[?2026h` … `\e[?2026l`)
   para que no se vean frames a medio pintar.
+
+### Estado de la fase 1: interfaz
+
+Hecho en la rama de interfaz (los datos por núcleo y la configuración llegan
+por la rama de datos):
+
+- motor de distribución con la gramática
+  `vsplit|hsplit(tamaño, nodo, nodo)`, tamaños `N%`, `N` y `auto`; mínimos y
+  tamaño cómodo por panel, plegado al título y aviso por debajo de 40×10;
+  errores de sintaxis con columna y salida con código 2;
+- paneles `header`, `cpu`, `mem`, `topmem` y `procs` con interfaz común y
+  foco con `Tab`/`Shift-Tab`;
+- tabla de columnas con ocultación por prioridad y orden por cualquier
+  columna (`<`, `>`, `I`; `P/M/T/N` como atajos). La vista por defecto no
+  lleva `SHR`, así que no se lee `statm`;
+- glifos UTF-8/ASCII, tema oscuro en 24 bits cuantizado a 256/16/8 o a
+  negrita/inverso, degradado en las barras;
+- redibujado por diferencias (hash de 64 bits por fila), un `write()` por
+  frame y actualización sincronizada;
+- salida batch generada con la tabla de columnas (sin `SHR` por defecto).
+
+Coste del dibujo (`--bench-draw 200`, 200×60, ~465 procesos, distribución
+por defecto, mediana de 3 ejecuciones, 2026-12-09):
+
+| Medida | Valor |
+|---|---|
+| frame completo | 0.12 ms, ≈ 7.4 KB |
+| frame por diferencias (refresco entre frames) | 0.12 ms, ≈ 4.5 KB |
+| recolección sin SHR (`--bench`) | 4.3 ms |
+| recolección con SHR | 6.9 ms |
+
+Dibujar cuesta menos del 3 % de recolectar. Con la rejilla, la memoria
+privada sucia sube de ≈ 380 KB (80×24) a ≈ 540 KB (200×60) y ≈ 1.1 MB
+(400×120); el RSS a 80×24 queda como en v0.2 (≈ 3.4 MB, casi todo libc
+compartida). Con `strace` se ve un único `write()` por frame. Tras el
+primer frame no hay reservas: la rejilla solo se realoja al cambiar de
+tamaño y el búfer de salida se reutiliza.
 
 ## Fase 2 — Uso diario (v0.4)
 

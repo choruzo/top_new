@@ -24,10 +24,22 @@ Opciones:
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
+--layout EXPR
+     distribución de paneles (ver "Paneles y distribución")
+--columns LISTA
+     columnas de la lista de procesos, en orden (ver "Columnas")
+--sort COLUMNA
+     columna de orden inicial (por defecto cpu)
+--colors none|8|16|256|true
+     fuerza el nivel de color en lugar de detectarlo
+--ascii
+     líneas y barras en ASCII en lugar de UTF-8
 --bench N
-     hace N refrescos sin dibujar con los datos de la vista por defecto
-     (incluida SHR) y otros N sin leer statm; muestra ms por frame
-     (media y máximo) y el RSS máximo
+     hace N refrescos sin dibujar con SHR y otros N sin leer statm;
+     muestra ms por frame (media y máximo) y el RSS máximo
+--bench-draw N
+     dibuja N frames a 200x60 sin escribirlos: N completos y N por
+     diferencias (con un refresco entre cada uno, fuera de la medida)
 -h   ayuda
 -V   versión
 ```
@@ -59,38 +71,117 @@ lecturas).
 
 ## Teclas
 
+Globales:
+
 | Tecla | Acción |
 |---|---|
 | `q` / `Ctrl-C` | salir |
-| `P` | ordenar por CPU |
-| `M` | ordenar por memoria |
-| `T` | ordenar por tiempo acumulado |
-| `N` | ordenar por PID |
-| `j` / `k` / flechas | mover la selección |
-| `PgUp` / `PgDn` | saltar 10 filas |
-| `g` / `G` | ir al principio / final |
-| `x` | matar el proceso seleccionado (pide confirmación, manda `SIGTERM`) |
+| `Tab` / `Shift-Tab` | pasar el foco al panel siguiente / anterior |
 | `espacio` | pausar / reanudar el refresco |
 | `+` / `-` | subir / bajar el intervalo |
 | `r` | refrescar ya |
+| `Ctrl-L` | repintar toda la pantalla |
 | `Ctrl-Z` | suspender (devuelve la terminal; `fg` para volver) |
+
+En el panel `procs` (tiene el foco al arrancar):
+
+| Tecla | Acción |
+|---|---|
+| `P` / `M` / `T` / `N` | ordenar por CPU / memoria / tiempo / PID |
+| `<` / `>` | ordenar por la columna anterior / siguiente |
+| `I` | invertir el orden |
+| `j` / `k` / flechas | mover la selección |
+| `PgUp` / `PgDn` | saltar una página |
+| `g` / `G` | ir al principio / final |
+| `x` | matar el proceso seleccionado (pide confirmación, manda `SIGTERM`) |
 
 ## Columnas
 
+`--columns` (o `columns` en la configuración) elige y ordena las columnas,
+separadas por espacios o comas:
+
+| id | Título | Qué es |
+|---|---|---|
+| `pid` | `PID` | identificador del proceso |
+| `user` | `USER` | dueño (uid real) |
+| `pri` / `ni` | `PR` / `NI` | prioridad y nice (valores del kernel) |
+| `virt` | `VIRT` | memoria virtual (VSZ) |
+| `res` | `RES` | memoria residente |
+| `shr` | `SHR` | memoria compartida; **obliga a leer `/proc/<pid>/statm`** |
+| `state` | `S` | estado (`R` corriendo, `S` durmiendo, `D` esperando I/O, `T` parado, `Z` zombi) |
+| `cpu` | `%CPU` | uso de CPU desde el último refresco; **100% = un núcleo saturado** |
+| `mem` | `%MEM` | `RES / MemTotal` |
+| `time` | `TIME+` | tiempo de CPU acumulado (user + system) |
+| `command` | `COMMAND` | nombre del proceso; ocupa el ancho que sobra |
+
+Por defecto: `pid user pri ni virt res state cpu mem time command`. Sin
+`shr` no se abre `statm`, y un frame cuesta unos 4-5 ms en lugar de 7-8.
+Cuando el panel se estrecha se ocultan columnas por prioridad (primero
+`pri`, `ni`, `shr`, `virt`, `time`...); `command` y `pid` se quedan
+siempre. Se puede ordenar por cualquier columna; los números empiezan de
+mayor a menor y el texto en orden alfabético.
+
+## Paneles y distribución
+
+La pantalla es un árbol de divisiones (`--layout`, o `layout` en la
+configuración):
+
 ```
-    PID USER       PR  NI     VIRT      RES      SHR S  %CPU  %MEM     TIME+ COMMAND
+node  := split | panel
+split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
+size  := N% | N | auto
+panel := header | cpu | mem | topmem | procs
 ```
 
-- `PR` / `NI`: prioridad y nice del proceso (valores del kernel).
-- `VIRT`: memoria virtual (VSZ), de `/proc/<pid>/statm` campo `size`.
-- `RES`: memoria residente, campo `resident`.
-- `SHR`: memoria compartida, campo `shared`.
-- `S`: estado (`R` corriendo, `S` durmiendo, `D` esperando I/O, `T` parado,
-  `Z` zombi).
-- `%CPU`: uso de CPU desde el último refresco. **100% = un núcleo saturado**,
-  así que en una máquina de 16 núcleos un proceso puede pasar de 100.
-- `%MEM`: `RES / MemTotal`.
-- `TIME+`: tiempo de CPU acumulado (user + system).
+`vsplit` apila sus dos hijos (arriba y abajo) y `hsplit` los pone uno al
+lado del otro, separados por una columna. El tamaño es el del **primer**
+hijo: un porcentaje del espacio, un número fijo de filas o columnas, o
+`auto`, el tamaño cómodo del primer hijo (como mucho la mitad; en un
+`hsplit`, `auto` es 50 %). La distribución por defecto es:
+
+```
+vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))
+```
+
+| Panel | Qué muestra | Mínimo (ancho×alto) |
+|---|---|---|
+| `header` | hora, uptime, carga, tareas, memoria y swap en una línea (con 2 filas, también el reparto de CPU) | 20×1 |
+| `cpu` | barra media y una barra con % por núcleo, en 1–4 columnas según el ancho y el número de núcleos | 16×2 |
+| `mem` | barras de RAM (usada + caché) y swap | 20×3 |
+| `topmem` | los procesos con más RSS, con barras relativas al mayor | 16×2 |
+| `procs` | la lista de procesos | 30×3 |
+
+Los mínimos incluyen la fila de título. Si un panel no llega a su mínimo
+se pliega a su título; por debajo de 40×10 se muestra
+`terminal too small`. Un error de sintaxis se explica con la columna y sale
+con código 2 antes de tocar la pantalla:
+
+```
+$ mtop --layout 'vsplit(40% hsplit(50%, cpu, topmem), procs)'
+mtop: layout: expected ',' at column 12
+  vsplit(40% hsplit(50%, cpu, topmem), procs)
+             ^
+```
+
+El panel con foco tiene el título resaltado y recibe las teclas; la última
+fila es la línea de estado (atajos, mensajes y confirmaciones).
+
+## Colores y glifos
+
+- **Glifos**: UTF-8 (cajas `─│┬┴` y barras con resolución de 1/8,
+  `▏▎▍▌▋▊▉█`) si la primera variable no vacía de `LC_ALL`, `LC_CTYPE` y
+  `LANG` habla de UTF-8; si no, ASCII (`-|+` y barras `[###|  ]`).
+  `--ascii` lo fuerza.
+- **Nivel de color**: `NO_COLOR` o `TERM=dumb` → sin color (negrita e
+  inverso); `COLORTERM=truecolor|24bit` → 24 bits; `TERM=*-256color` → 256;
+  terminales conocidas (`xterm`, `linux`, `screen`, `tmux`...) → 16; el
+  resto (`vt100`...) → 8. `--colors` lo fuerza.
+- **Tema**: los paneles piden colores por papel (`cpu_high`, `selection`,
+  `border`...). El tema oscuro está definido en 24 bits y se cuantiza al
+  nivel disponible: a 256 por el color más cercano del cubo o la rampa de
+  grises, a 16/8 por tono (la distancia RGB pura manda los colores suaves a
+  blanco). Las barras de CPU llevan un degradado verde → amarillo → rojo
+  en 24 bits y 256 colores; con 16/8 se colorean por umbral.
 
 ## Cómo funciona
 
@@ -133,8 +224,9 @@ parseando `Uid:` de `status`, que es lo que verifican los tests.
 Qué se lee de cada proceso lo decide un conjunto de flags del colector
 (`PROC_NEED_SHR`, con `PROC_NEED_CMDLINE` y `PROC_NEED_IO` reservados para
 fases futuras). `VIRT` y `RES` ya vienen en `stat`; `statm` solo aporta `SHR`.
-La vista por defecto muestra `SHR`, así que lo pide, pero `snapshot_refresh_ex()`
-permite saltárselo: `--bench` mide justo los dos casos.
+La UI calcula las flags a partir de las columnas visibles y `main` se las
+pasa a `snapshot_refresh_ex()`: la vista por defecto no muestra `SHR` y no
+lee `statm`. `--bench` mide los dos casos.
 
 ### Las dos fórmulas que importan
 
@@ -186,15 +278,20 @@ arrancar. A partir del segundo frame todo son deltas reales.
   selección y el desplazamiento de la lista se conservan.
 - Por debajo de 40×10 se muestra `terminal too small (AxB)` centrado en lugar
   de un dibujo recortado (el texto es ASCII para terminales sin UTF‑8).
-- Cada frame se construye en un búfer que crece si hace falta y se manda con
-  un único `write()`. Las líneas se sobrescriben en su sitio (`\x1b[K` limpia
-  el resto), así que no hay parpadeo. El recorte al ancho cuenta columnas
-  visibles: no parte secuencias de escape ni caracteres UTF‑8, y los bytes de
-  control de un nombre de proceso se muestran como `?`.
+- Los paneles dibujan en una rejilla de celdas (`canvas.c`). Al emitir, cada
+  fila se serializa y se compara un hash de 64 bits de sus bytes con el del
+  frame anterior: solo se escriben las filas que cambian, y el frame entero
+  va en un único `write()` dentro de una actualización sincronizada
+  (`\x1b[?2026h` … `\x1b[?2026l`; las terminales que no la conocen la
+  ignoran). Tras un cambio de tamaño, una reanudación o `Ctrl-L` se reescribe
+  todo. El texto se recorta por columnas visibles sin partir caracteres
+  UTF‑8; los bytes de control de un nombre de proceso se muestran como `?`
+  y en modo ASCII también cualquier carácter no ASCII.
+- La salida batch es texto plano sin escapes: el resumen tipo `top` y la
+  tabla con las columnas configuradas (por defecto sin `SHR`), sin recortar.
 
 ## Limitaciones (a propósito, para la primera versión)
 
-- Sin colores.
 - Sin búsqueda ni filtro.
 - Sin vista de árbol (`/proc/<pid>/stat` da el `ppid`, es fácil añadirlo).
 - Sin hilos: se muestra el proceso, no cada `task`.
@@ -209,11 +306,9 @@ arrancar. A partir del segundo frame todo son deltas reales.
 1. **Buscar/filtrar** con `/` y un buffer de texto sobre `comm`.
 2. **Árbol de procesos** usando el `ppid` que ya se parsea (campo 4) y dibujar
    con `├─`/`└─`.
-3. **Barras por núcleo**: `/proc/stat` tiene una línea `cpuN` por CPU.
-4. **Colores**: verde/amarillo/rojo según `%CPU` y `%MEM`; el estado en rojo.
-5. **I/O y memoria detallada** desde `/proc/<pid>/io` y `/proc/<pid>/smaps_rollup`.
-6. **Hilos** leyendo `/proc/<pid>/task/`.
-7. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
+3. **I/O y memoria detallada** desde `/proc/<pid>/io` y `/proc/<pid>/smaps_rollup`.
+4. **Hilos** leyendo `/proc/<pid>/task/`.
+5. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
 
 ## Estructura
 
@@ -227,13 +322,21 @@ datos y dibujo:
 | `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
 | `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
-| `src/ui.c/.h` | dibujo: buffer de frame, formateadores, mensajes de estado, selección, `draw()`, `render()` y `handle_key()`. Solo lee el snapshot. |
+| `src/ui.c/.h` | orquesta el dibujo: configuración, foco, línea de estado, teclas globales, salida batch y el búfer del frame. Solo lee el snapshot. |
+| `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
+| `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
+| `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
+| `src/canvas.c/.h` | rejilla de celdas, texto recortado, líneas, barras y redibujado por diferencias. |
+| `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
+| `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
 | `tests/` | fixtures de `/proc` y `run.sh`, que compara la salida batch con `tests/expected/`. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 
 La UI consume `const snapshot_t *`; lo único que puede pedir es un refresco o
-un re-orden. Para añadir una columna: se añade el campo a `proc_t`, se rellena
-en `read_one_proc`, se formatea en `draw` y se ajusta la cabecera y el ancho.
+un re-orden, y le dice a `main` qué datos necesitan los paneles visibles
+(`ui_needs()` → `PROC_NEED_*`). Para añadir una columna: se añade el campo a
+`proc_t` y se rellena en `read_one_proc`, y en `columns.c` se añade un
+descriptor con su formateador, su comparador y sus flags `need`.
 
