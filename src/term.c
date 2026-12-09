@@ -6,6 +6,8 @@
 
 #include "term.h"
 
+#include "config.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -23,8 +25,15 @@
  * (0x18), which aborts an escape sequence the crash may have cut in half.
  */
 static const char SEQ_ENTER[] = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J";
-static const char SEQ_LEAVE[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
-static const char SEQ_FATAL[] = "\x18\x1b[0m\x1b[?25h\x1b[?1049l";
+static const char SEQ_LEAVE[] = "\x1b[?1006l\x1b[?1000l"
+                                "\x1b[0m\x1b[?25h\x1b[?1049l";
+static const char SEQ_FATAL[] = "\x18\x1b[?1006l\x1b[?1000l"
+                                "\x1b[0m\x1b[?25h\x1b[?1049l";
+/* Button press/release reports (1000) in SGR encoding (1006). Mouse off is
+ * part of every leave sequence above, whether it was turned on or not:
+ * terminals ignore resetting a mode that is not set. */
+static const char SEQ_MOUSE_ON[]  = "\x1b[?1000h\x1b[?1006h";
+static const char SEQ_MOUSE_OFF[] = "\x1b[?1006l\x1b[?1000l";
 
 static struct termios g_orig_tio;
 static int g_have_tio;          /* g_orig_tio is valid */
@@ -32,6 +41,7 @@ static int g_atexit_done;
 static volatile sig_atomic_t g_raw_on, g_alt_on;
 static volatile sig_atomic_t g_winch, g_quit, g_quit_sig, g_tstp, g_cont;
 static int g_pipe[2] = { -1, -1 };
+static int g_mouse;             /* mouse reporting wanted */
 
 static int write_all(int fd, const void *data, size_t len, int bail_on_quit);
 
@@ -152,6 +162,8 @@ static void enter(void)
     if (!g_alt_on) {
         g_alt_on = 1;           /* set first: a crash mid-write still leaves */
         write_all(STDOUT_FILENO, SEQ_ENTER, sizeof SEQ_ENTER - 1, 0);
+        if (g_mouse)
+            write_all(STDOUT_FILENO, SEQ_MOUSE_ON, sizeof SEQ_MOUSE_ON - 1, 0);
     }
 }
 
@@ -230,53 +242,339 @@ void term_get_size(term_size_t *sz)
 /* input                                                               */
 /* ------------------------------------------------------------------ */
 
-/* One byte with a short timeout, for the tail of an escape sequence. */
-static int read_tail(unsigned char *c)
-{
-    struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+/*
+ * Input is read into a small buffer so that a burst (a pasted string,
+ * wheel events) costs one read() and every sequence can be decoded from
+ * memory. A sequence split across reads is completed by waiting a little
+ * for the rest.
+ */
+#define ESC_WAIT_MS  25     /* lone Esc vs. the start of a sequence      */
+#define SEQ_WAIT_MS  100    /* rest of a sequence already started        */
+#define SEQ_MAX      32     /* longer CSI sequences are garbage          */
 
-    if (poll(&pfd, 1, 10) <= 0)
-        return 0;
-    return read(STDIN_FILENO, c, 1) == 1;
+static unsigned char g_in[512];
+static size_t g_in_pos, g_in_len;
+static term_mouse_t g_mev;
+
+int term_input_pending(void)
+{
+    return g_in_pos < g_in_len;
 }
 
-int term_read_key(void)
+/*
+ * Read more bytes, waiting at most timeout_ms (-1 = do not wait: the caller
+ * knows stdin is readable). Returns >0 bytes read, 0 on timeout, -1 on EOF
+ * or error, -2 if interrupted.
+ */
+static int fill(int timeout_ms)
 {
-    unsigned char c;
-    ssize_t n = read(STDIN_FILENO, &c, 1);
+    ssize_t n;
 
-    if (n < 0 && (errno == EINTR || errno == EAGAIN))
-        return KEY_NONE;
-    if (n != 1)
-        return KEY_EOF;
-    if (c != 0x1b)
-        return c;
+    if (g_in_pos > 0) {
+        memmove(g_in, g_in + g_in_pos, g_in_len - g_in_pos);
+        g_in_len -= g_in_pos;
+        g_in_pos = 0;
+    }
+    if (g_in_len == sizeof g_in)
+        return 0;
+    if (timeout_ms >= 0) {
+        struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+        int r = poll(&pfd, 1, timeout_ms);
 
-    /* escape sequence: ESC [ A/B/C/D/H/F/Z/5~/6~ */
-    if (!read_tail(&c) || c != '[')
-        return 0x1b;
-    if (!read_tail(&c))
-        return 0x1b;
+        if (r == 0)
+            return 0;
+        if (r < 0)
+            return errno == EINTR ? -2 : -1;
+    }
+    n = read(STDIN_FILENO, g_in + g_in_len, sizeof g_in - g_in_len);
+    if (n < 0)
+        return (errno == EINTR || errno == EAGAIN) ? -2 : -1;
+    if (n == 0)
+        return -1;
+    g_in_len += (size_t)n;
+    return (int)n;
+}
 
-    switch (c) {
+/* Byte at offset off of the undecoded input, waiting up to ms for it.
+ * Returns -1 if it did not arrive. */
+static int peek(size_t off, int ms)
+{
+    while (g_in_pos + off >= g_in_len) {
+        if (fill(ms) <= 0)
+            return -1;
+    }
+    return g_in[g_in_pos + off];
+}
+
+static void consume(size_t n)
+{
+    g_in_pos += n;
+    if (g_in_pos >= g_in_len)
+        g_in_pos = g_in_len = 0;
+}
+
+/* xterm-style "CSI n ~" keys. */
+static int tilde_key(int n)
+{
+    switch (n) {
+    case 1: case 7: return KEY_HOME;
+    case 2:  return KEY_INS;
+    case 3:  return KEY_DEL;
+    case 4: case 8: return KEY_END;
+    case 5:  return KEY_PGUP;
+    case 6:  return KEY_PGDN;
+    case 11: return KEY_F(1);
+    case 12: return KEY_F(2);
+    case 13: return KEY_F(3);
+    case 14: return KEY_F(4);
+    case 15: return KEY_F(5);
+    case 17: return KEY_F(6);
+    case 18: return KEY_F(7);
+    case 19: return KEY_F(8);
+    case 20: return KEY_F(9);
+    case 21: return KEY_F(10);
+    case 23: return KEY_F(11);
+    case 24: return KEY_F(12);
+    default: return KEY_NONE;
+    }
+}
+
+/* Final byte of a CSI or SS3 sequence without modifiers. */
+static int final_key(int f)
+{
+    switch (f) {
     case 'A': return KEY_UP;
     case 'B': return KEY_DOWN;
     case 'C': return KEY_RIGHT;
     case 'D': return KEY_LEFT;
     case 'H': return KEY_HOME;
     case 'F': return KEY_END;
+    case 'P': return KEY_F(1);
+    case 'Q': return KEY_F(2);
+    case 'R': return KEY_F(3);
+    case 'S': return KEY_F(4);
     case 'Z': return KEY_BTAB;
-    case '5':
-    case '6':
-        {
-            unsigned char tilde;
-            if (read_tail(&tilde) && tilde == '~')
-                return c == '5' ? KEY_PGUP : KEY_PGDN;
-        }
-        return 0x1b;
-    default:
-        return 0x1b;
+    default:  return KEY_NONE;
     }
+}
+
+static void set_mouse(int b, int x, int y, int release)
+{
+    memset(&g_mev, 0, sizeof g_mev);
+    g_mev.mods = b & (4 | 8 | 16);
+    g_mev.motion = (b & 32) != 0;
+    g_mev.x = x - 1;
+    g_mev.y = y - 1;
+    g_mev.press = !release;
+    if (b & 64) {
+        g_mev.button = (b & 3) == 0 ? MOUSE_WHEEL_UP
+                     : (b & 3) == 1 ? MOUSE_WHEEL_DOWN : MOUSE_OTHER;
+        g_mev.press = 1;
+    } else if (b & 128) {
+        g_mev.button = MOUSE_OTHER;     /* extra buttons 8..11 */
+    } else {
+        g_mev.button = (b & 3) == 3 ? MOUSE_RELEASE : (b & 3);
+        if ((b & 3) == 3)
+            g_mev.press = 0;
+    }
+}
+
+/*
+ * Parse "ESC [ params final" starting at the '[' (offset 1). Params are
+ * digits and ';'; anything else that is a valid parameter or intermediate
+ * byte makes the sequence unknown. Returns the key; *len gets the bytes
+ * used (0 = incomplete, treat ESC alone).
+ */
+static int parse_csi(size_t *len)
+{
+    int p[4] = { 0, 0, 0, 0 }, np = 0, odd = 0, lt = 0;
+    size_t off = 2;
+    int c;
+
+    c = peek(off, SEQ_WAIT_MS);
+    if (c == '[') {                     /* Linux console: ESC [ [ A..E */
+        c = peek(3, SEQ_WAIT_MS);
+        if (c < 0) {
+            *len = 3;
+            return KEY_NONE;
+        }
+        *len = 4;
+        return (c >= 'A' && c <= 'E') ? KEY_F(c - 'A' + 1) : KEY_NONE;
+    }
+    if (c == 'M') {                     /* legacy X10 mouse: 3 raw bytes */
+        int b = peek(3, SEQ_WAIT_MS), x = peek(4, SEQ_WAIT_MS),
+            y = peek(5, SEQ_WAIT_MS);
+
+        if (b < 0 || x < 0 || y < 0) {
+            *len = g_in_len - g_in_pos;
+            return KEY_NONE;
+        }
+        *len = 6;
+        set_mouse(b - 32, x - 32, y - 32, (b & 3) == 3);
+        return KEY_MOUSE;
+    }
+    if (c == '<') {
+        lt = 1;
+        off++;
+    }
+    for (;;) {
+        c = peek(off, SEQ_WAIT_MS);
+        if (c < 0) {                    /* cut short: drop what we have */
+            *len = off;
+            return KEY_NONE;
+        }
+        if (c >= '0' && c <= '9') {
+            if (np == 0)
+                np = 1;
+            if (p[np - 1] < 100000)
+                p[np - 1] = p[np - 1] * 10 + (c - '0');
+        } else if (c == ';') {
+            if (np == 0)
+                np = 1;
+            if (np < 4)
+                np++;
+            else
+                odd = 1;
+        } else if (c >= 0x20 && c <= 0x3F) {
+            odd = 1;                    /* other parameter/intermediate */
+        } else if (c >= 0x40 && c <= 0x7E) {
+            break;                      /* final byte */
+        } else {
+            /* not part of a sequence (another ESC, a control byte):
+             * drop what came before it and leave it for the next call */
+            *len = off;
+            return KEY_NONE;
+        }
+        off++;
+        if (off >= SEQ_MAX) {           /* runaway: skip it */
+            *len = off;
+            return KEY_NONE;
+        }
+    }
+    *len = off + 1;
+    if (odd)
+        return KEY_NONE;
+    if (lt) {                           /* SGR mouse: < b ; x ; y M/m */
+        if ((c != 'M' && c != 'm') || np != 3 || p[1] < 1 || p[2] < 1)
+            return KEY_NONE;
+        set_mouse(p[0], p[1], p[2], c == 'm');
+        return KEY_MOUSE;
+    }
+    if (c == '~')
+        return np >= 2 && p[1] > 1 ? KEY_NONE : tilde_key(p[0]);
+    /* modified keys ("1;5A", "1;2P") are left for later phases */
+    if (np >= 2 && p[1] > 1)
+        return KEY_NONE;
+    return final_key(c);
+}
+
+int term_read_key(void)
+{
+    int c, r;
+    size_t len;
+
+    if (!term_input_pending()) {
+        r = fill(-1);
+        if (r == -2)
+            return KEY_NONE;
+        if (r <= 0)
+            return KEY_EOF;
+    }
+    c = g_in[g_in_pos];
+    if (c != 0x1b) {
+        consume(1);
+        return c;
+    }
+
+    c = peek(1, ESC_WAIT_MS);
+    if (c < 0) {                        /* nothing followed: a real Esc */
+        consume(1);
+        return KEY_ESC;
+    }
+    if (c == '[') {
+        int key = parse_csi(&len);
+        consume(len);
+        return key;
+    }
+    if (c == 'O') {                     /* SS3: ESC O P / ESC O A ... */
+        int f = peek(2, SEQ_WAIT_MS);
+
+        if (f < 0) {
+            consume(2);
+            return KEY_ALT('O');
+        }
+        if (f >= 0x40 && f <= 0x7E) {
+            consume(3);
+            return final_key(f);
+        }
+        consume(2);
+        return KEY_NONE;
+    }
+    if (c == 0x1b) {                    /* Esc Esc: the first is a key */
+        consume(1);
+        return KEY_ESC;
+    }
+    consume(2);
+    if (c >= 0x20 && c < 0x7F)
+        return KEY_ALT(c);
+    return KEY_NONE;
+}
+
+const term_mouse_t *term_mouse(void)
+{
+    return &g_mev;
+}
+
+/* ------------------------------------------------------------------ */
+/* mouse                                                               */
+/* ------------------------------------------------------------------ */
+
+static int has_prefix(const char *s, const char *p)
+{
+    return strncmp(s, p, strlen(p)) == 0;
+}
+
+int term_mouse_wanted(int cfg)
+{
+    static const char *const known[] = {
+        "xterm", "screen", "tmux", "rxvt", "alacritty", "foot", "kitty",
+        "wezterm", "st-", "contour", "konsole", "gnome", "vte", "iterm",
+        "mintty", "putty",
+    };
+    const char *t = getenv("TERM");
+    size_t i;
+
+    if (cfg == CONFIG_OFF)
+        return 0;
+    if (!t || !*t || strcmp(t, "dumb") == 0)
+        return 0;
+    if (cfg == CONFIG_ON)
+        return 1;
+    if (strcmp(t, "st") == 0)
+        return 1;
+    for (i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (has_prefix(t, known[i]))
+            return 1;
+    return 0;                           /* linux, vt100, vt102, unknown */
+}
+
+void term_set_mouse(int on)
+{
+    on = on != 0;
+    if (on == g_mouse)
+        return;
+    g_mouse = on;
+    if (g_alt_on) {
+        if (on)
+            write_all(STDOUT_FILENO, SEQ_MOUSE_ON, sizeof SEQ_MOUSE_ON - 1, 0);
+        else
+            write_all(STDOUT_FILENO, SEQ_MOUSE_OFF, sizeof SEQ_MOUSE_OFF - 1, 0);
+    }
+}
+
+int term_mouse_on(void)
+{
+    return g_mouse;
 }
 
 /* ------------------------------------------------------------------ */
