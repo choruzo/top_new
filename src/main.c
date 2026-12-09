@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "config.h"
 #include "snapshot.h"
 #include "term.h"
 #include "ui.h"
@@ -29,17 +30,41 @@
 static void usage(FILE *out)
 {
     fprintf(out,
-        "usage: mtop [-b] [-d seconds] [-n iterations] [--proc-root DIR]\n"
-        "            [--bench N]\n"
+        "usage: mtop [options]\n"
         "\n"
         "  -b   batch mode, plain text (default when stdout is not a tty)\n"
-        "  -d   refresh delay in seconds (default 2.0)\n"
+        "  -d   refresh delay in seconds (0.1 to 3600, default 2.0)\n"
         "  -n   stop after N frames (default: run until quit)\n"
+        "  --config FILE    read settings from FILE\n"
+        "                   (default $XDG_CONFIG_HOME/mtop/mtoprc, else\n"
+        "                    $HOME/.config/mtop/mtoprc)\n"
+        "  --colors=MODE    color depth: auto, none, 8, 16, 256 or true\n"
+        "  --ascii          use an ASCII-only glyph set\n"
+        "  --no-mouse       disable mouse support\n"
+        "  --layout EXPR    panel layout expression\n"
+        "  --columns LIST   space-separated column ids\n"
+        "  --sort COL       sort column; '-' prefix descends, '+' ascends\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
         "  -h   this help\n"
         "  -V   version\n");
+}
+
+/*
+ * Apply one command-line setting with the same validation as mtoprc. Prints
+ * "mtop: LABEL: message" on failure.
+ */
+static int apply_opt(config_t *cfg, const char *label,
+                     const char *key, const char *value)
+{
+    char err[256];
+
+    if (config_set(cfg, key, value, err, sizeof err) != 0) {
+        fprintf(stderr, "mtop: %s: %s\n", label, err);
+        return -1;
+    }
+    return 0;
 }
 
 static void sleep_secs(double secs)
@@ -89,18 +114,32 @@ static int run_bench(long frames)
 
 int main(int argc, char **argv)
 {
-    enum { OPT_PROC_ROOT = 256, OPT_BENCH };
+    enum {
+        OPT_PROC_ROOT = 256, OPT_BENCH, OPT_CONFIG, OPT_COLORS,
+        OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT
+    };
     static const struct option long_opts[] = {
         { "proc-root", required_argument, NULL, OPT_PROC_ROOT },
         { "bench",     required_argument, NULL, OPT_BENCH     },
+        { "config",    required_argument, NULL, OPT_CONFIG    },
+        { "colors",    required_argument, NULL, OPT_COLORS    },
+        { "ascii",     no_argument,       NULL, OPT_ASCII     },
+        { "no-mouse",  no_argument,       NULL, OPT_NO_MOUSE  },
+        { "layout",    required_argument, NULL, OPT_LAYOUT    },
+        { "columns",   required_argument, NULL, OPT_COLUMNS   },
+        { "sort",      required_argument, NULL, OPT_SORT      },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
     };
     const char *proc_root_arg = NULL;
+    const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
+    const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
+    int opt_ascii = 0, opt_no_mouse = 0;
     long bench_frames = 0;
     int bench_given = 0;
-    double delay = 2.0;
+    config_t cfg;
+    double delay;
     long max_iter = -1;
     int batch = 0, opt;
     snapshot_t snap;
@@ -108,19 +147,50 @@ int main(int argc, char **argv)
     while ((opt = getopt_long(argc, argv, "bd:n:hV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
-        case 'd': delay = atof(optarg); break;
+        case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
+        case OPT_CONFIG: opt_config = optarg; break;
+        case OPT_COLORS: opt_colors = optarg; break;
+        case OPT_ASCII: opt_ascii = 1; break;
+        case OPT_NO_MOUSE: opt_no_mouse = 1; break;
+        case OPT_LAYOUT: opt_layout = optarg; break;
+        case OPT_COLUMNS: opt_columns = optarg; break;
+        case OPT_SORT: opt_sort = optarg; break;
         default: usage(stderr); return 1;
         }
     }
     if (proc_root_arg)
         proc_root_set(proc_root_arg);
-    if (delay < 0.1)
-        delay = 0.1;
+
+    /*
+     * Precedence: defaults < mtoprc < command line. The file is loaded first
+     * (using --config if given) and every command-line setting is applied on
+     * top of it, in a fixed order that does not depend on argv order.
+     */
+    config_defaults(&cfg);
+    {
+        char err[256];
+
+        if (config_load(&cfg, opt_config, err, sizeof err) != 0) {
+            fprintf(stderr, "mtop: %s\n", err);
+            return 1;
+        }
+    }
+    if ((opt_colors && apply_opt(&cfg, "--colors", "colors", opt_colors) != 0) ||
+        (opt_layout && apply_opt(&cfg, "--layout", "layout", opt_layout) != 0) ||
+        (opt_columns && apply_opt(&cfg, "--columns", "columns", opt_columns) != 0) ||
+        (opt_sort && apply_opt(&cfg, "--sort", "sort", opt_sort) != 0) ||
+        (opt_delay && apply_opt(&cfg, "-d", "delay", opt_delay) != 0) ||
+        (opt_ascii && apply_opt(&cfg, "--ascii", "ascii", "on") != 0) ||
+        (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
+        return 1;
+
+    delay = cfg.delay;
+    /* phase 1: ui receives &cfg */
     if (!isatty(STDOUT_FILENO))
         batch = 1;
     if (batch && max_iter < 0)
