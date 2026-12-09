@@ -800,12 +800,14 @@ datos y dibujo:
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
 | `src/procinfo.c/.h`, `src/procdata.h` | detalle de un proceso con tasas de E/S y CPU por hilo, memoria proporcional, cgroup/contenedor y entorno limitado al uid real del usuario; lectores privados compartidos con el recolector. |
 | `src/cgroup.c` | caché de cgroups por `(pid, starttime)`, hash y arenas fijas, sin asignaciones por refresco. |
+| `src/sysstats.c/.h` | fuentes de sistema de la fase 6: `/proc/diskstats`, `/proc/net/dev`, `/proc/pressure/*`, `/sys/class/hwmon` y sumas por cgroup. Solo lee lo que piden los paneles (`SYS_NEED_*`), cachea discos enteros y `operstate`, y calcula tasas con reinicio de contadores. También `sys_root_set()` para `--sys-root`/`MTOP_SYS_ROOT`. |
+| `src/hist.c` | los doce anillos del panel `graph` (`HIST_LEN`), activados por referencia desde `sysstats.h`; no reserva mientras no haya una gráfica visible. |
 | `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
 | `src/canvas.c/.h` | rejilla de celdas, texto recortado, líneas, barras y redibujado por diferencias. |
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `bench_data.c` mide los flags opcionales con `make bench-data`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `test_sysstats.c` usa `tests/fixtures/sysdata/` (disco, red, PSI, hwmon y cgroups) y reescribe los ficheros entre refrescos para probar tasas, reinicios e historial. `bench_data.c` mide los flags opcionales con `make bench-data`; `bench_sysstats.c` mide cada fuente de la fase 6 con `make bench-sysstats`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 

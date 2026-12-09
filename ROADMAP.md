@@ -964,6 +964,88 @@ Cada uno es un panel que se puede poner en cualquier hueco de la distribución:
 - `cgroups`: CPU y memoria sumadas por contenedor o servicio.
 - `graph`: historial de cualquier métrica en sparklines.
 
+### Estado de la fase 6 (parte de datos)
+
+Implementados los cinco orígenes del contrato `src/sysstats.h` y el historial
+de doce métricas. Cada uno se lee solo si algún panel o gráfica lo pide
+(`SYS_NEED_*` y `hist_needs()`); una distribución sin esos paneles no paga
+nada.
+
+- **Disco** (`src/sysstats.c`): una lectura de `<proc_root>/diskstats` por
+  frame. Solo se conservan discos enteros: un nombre es disco si existe
+  `<sys_root>/block/<nombre>`, respuesta que se cachea por dispositivo.
+  Las particiones y `loop*`/`ram*` se descartan; los discos con cero E/S
+  desde el arranque se conservan (zram y similares son discos válidos y sus
+  tasas pueden empezar después). Las tasas son sectores×512 por segundo,
+  peticiones completadas por segundo y `util = Δio_ticks / Δms × 100`,
+  acotada a 0–100. Un contador que baja se trata como reinicio y da tasa 0
+  ese frame; el primer frame de cada dispositivo da tasas −1 (nunca un 0
+  falso). Al desaparecer un dispositivo se borra su muestra, así que un USB
+  que vuelve empieza de nuevo con −1.
+- **Red** (`net/dev`): tasas por interfaz y errores/descartes acumulados.
+  `lo` se coloca siempre al final y el resto conserva el orden del fichero.
+  `operstate` se lee como mucho cada 5 s y se cachea; `up` vale 1, `down` 0
+  y cualquier otro texto (`unknown`) −1. Los reinicios de contadores se
+  tratan como en disco.
+- **PSI** (`pressure/{cpu,memory,io}`): se leen las líneas `some` y `full`;
+  si el fichero no existe (kernel viejo, contenedor) `have = 0`.
+- **Temperaturas** (`class/hwmon`): la lista de sensores se descubre una vez
+  y se repite cada 30 s o cuando una lectura falla. En cada refresco solo se
+  abren y leen los `temp*_input` (en milésimas de grado); el nombre del chip,
+  la etiqueta y los límites `temp*_max`/`temp*_crit` (con `temp*_high` como
+  respaldo) se guardan durante el descubrimiento. Los sensores que fallan se
+  omiten ese frame y fuerzan otro descubrimiento. La salida se ordena por
+  chip y luego etiqueta.
+- **Cgroups**: se suman `%CPU`, RSS y número de procesos por el nombre de
+  `cgroup_get()` sobre la foto, saltando hilos del kernel y mostrando
+  `(none)` cuando el nombre viene vacío. Se usa una tabla hash abierta
+  dimensionada al número de procesos y ordenación por CPU y luego RSS
+  descendente, sin reservas por frame una vez alcanzado el tamaño estable.
+  En la vista global de hilos el `%CPU` se suma por hilo, pero RSS y el
+  recuento de procesos solo los aporta el líder del grupo (`tgid == pid`),
+  para no multiplicar la memoria del proceso por cada hilo.
+- **Historial** (`src/hist.c`): doce anillos de `HIST_LEN` muestras, creados
+  solo al activarse la métrica y contados por referencias, para que dos
+  paneles sobre la misma métrica compartan el anillo. `hist_needs()` devuelve
+  los orígenes que necesitan las métricas activas; CPU, memoria, swap y load
+  salen de la foto y no piden nada. Las tasas agregadas de red (sin `lo`) y
+  de disco omiten la muestra cuando aún valen −1, y PSI/temperatura omiten
+  la muestra si la fuente no está disponible; nunca se registra un 0 falso.
+
+Medición del 2026-12-09: Linux x86_64, 16 CPUs, GCC 15.2 `-O2`, glibc 2.43,
+478–483 procesos, 1 disco entero (`nvme0n1`), 24 interfaces y 8 sensores en
+8 chips hwmon. 300 refrescos por pasada, tres ejecuciones; se da la mediana
+de las medianas. El coste es el de `sysstats_refresh()` con la caché caliente,
+sin contar la recolección de procesos:
+
+| Fuente pedida | Coste por refresco |
+|---|---:|
+| `SYS_NEED_DISK` | 84 µs |
+| `SYS_NEED_NET` | 145 µs |
+| `SYS_NEED_PSI` | 26 µs |
+| `SYS_NEED_TEMP` | 10,9 ms |
+| `SYS_NEED_CGROUPS` | 26–78 µs |
+| todas | 11,6 ms |
+
+Las temperaturas dominan el coste: en esta máquina algunas lecturas de
+`temp*_input` llegan a tardar decenas de milisegundos porque el driver
+consulta el sensor por hardware. Sin `temp`, las otras cuatro fuentes suman
+menos de 0,5 ms. El panel de temperaturas, por tanto, solo cuesta mientras
+está visible. `hist_push()` no reserva memoria y su coste es el de recorrer
+las listas de discos e interfaces para las métricas agregadas. Las cifras se
+repiten con `make bench-sysstats` (300 refrescos por pasada con la caché de
+cgroups caliente).
+
+Pruebas: `tests/fixtures/sysdata/` tiene `diskstats`, `net/dev`,
+`pressure/*`, un árbol `sys/` (discos, operstate y hwmon) y un `proc` mínimo
+para cgroups. `tests/unit/test_sysstats.c` copia la fixture a un directorio
+temporal y reescribe los ficheros entre refrescos para comprobar tasas,
+reinicios, desaparición/reaparición de un disco, particiones fuera, `lo` al
+final, caché de `operstate`, PSI ausente, orden y etiquetas de temperaturas,
+sumas por cgroup y el anillo del historial (incluido el primer frame de red
+sin muestra). Está enganchado a `make test`; `make debug` y
+`make test BIN=./mtop-debug` pasan con ASan/UBSan.
+
 ## Fase 7 — Personalización desde la UI y salida para scripts (v0.9)
 
 - Editor de distribución y columnas dentro de la propia UI (`F2` o `S`):
