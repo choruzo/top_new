@@ -945,8 +945,9 @@ Pendiente o a revisar con la parte de datos:
 
 - **PSS y SWAP espaciados**: `smaps_rollup` cuesta unos 0,35 ms por proceso
   (172 ms por frame con unos 470 procesos). Con esas columnas visibles se lee
-  cada 5 s y entre medias se arrastra el último valor de cada proceso. Veinte
-  frames con la columna `pss` pasan de unos 3,4 s a 2,2 s (2,1 s sin ella).
+  cada 5 s y entre medias se arrastra el último valor de cada proceso. Medido: veinte
+  frames a 0,1 s con la columna `pss` tardan 2,22 s, frente a 2,08 s sin ella
+  (leyendo `smaps` en cada frame serían unos 3,4 s más, por estimación).
 - **Panel `topmem` en modo hilos**: cuenta cada proceso una vez (por su hilo
   principal); antes repetía el RSS del proceso en cada hilo.
 - Pendiente: en modo hilos la cabecera `Tasks` cuenta filas (hilos) en el
