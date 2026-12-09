@@ -1,5 +1,8 @@
 CC      ?= cc
-CFLAGS  ?= -O2 -Wall -Wextra -Werror -std=c11
+# -Werror is not in the default CFLAGS: a newer compiler on the user's
+# machine may add warnings, and that must not break the build. Development
+# builds use: make CFLAGS="-O2 -Wall -Wextra -Werror -std=c11"
+CFLAGS  ?= -O2 -Wall -Wextra -std=c11
 LDFLAGS ?=
 
 SRC := $(wildcard src/*.c)
