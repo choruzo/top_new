@@ -941,6 +941,17 @@ Pendiente o a revisar con la parte de datos:
 - Con `c` (línea de comandos) en modo hilos, `view_command()` muestra la del
   proceso en cada hilo, que tapa el nombre del hilo.
 
+### Integración de la fase 5
+
+- **PSS y SWAP espaciados**: `smaps_rollup` cuesta unos 0,35 ms por proceso
+  (172 ms por frame con unos 470 procesos). Con esas columnas visibles se lee
+  cada 5 s y entre medias se arrastra el último valor de cada proceso. Veinte
+  frames con la columna `pss` pasan de unos 3,4 s a 2,2 s (2,1 s sin ella).
+- **Panel `topmem` en modo hilos**: cuenta cada proceso una vez (por su hilo
+  principal); antes repetía el RSS del proceso en cada hilo.
+- Pendiente: en modo hilos la cabecera `Tasks` cuenta filas (hilos) en el
+  total y procesos en los estados; el árbol no agrupa hilos bajo su proceso.
+
 ## Fase 6 — Más paneles del sistema (v0.8)
 
 Cada uno es un panel que se puede poner en cualquier hueco de la distribución:

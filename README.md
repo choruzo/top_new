@@ -25,6 +25,16 @@ prueba y muestra el resumen.
 ![Vigilante armado](docs/screenshots/guard-armed.png)
 ![Vigilante disparado](docs/screenshots/guard-fired.png)
 
+Detalle de un proceso (`Enter`): identidad, línea de comandos, rutas,
+memoria (PSS, swap, anónima, de ficheros), E/S, descriptores, cgroup,
+hilos y entorno.
+
+![Detalle de un proceso](docs/screenshots/detail.png)
+
+Un hilo por fila (`H` o `-H`).
+
+![Hilos](docs/screenshots/threads.png)
+
 Modo ASCII para la consola de Linux (`--ascii`).
 
 ![Modo ASCII](docs/screenshots/ascii.png)

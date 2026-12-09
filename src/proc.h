@@ -47,6 +47,8 @@ typedef struct {
     unsigned long long io_read, io_write;
     double io_time;
     unsigned long long ticks;
+    unsigned long long pss, swap;   /* last values read, carried between
+                                       the spaced-out smaps passes      */
 } prev_t;
 
 /* Growable array of proc_t, reused across frames. */

@@ -173,6 +173,8 @@ void snapshot_refresh(snapshot_t *s, int sort_key)
     snapshot_refresh_ex(s, sort_key, PROC_NEED_DEFAULT);
 }
 
+#define SMAPS_PERIOD 5.0
+
 void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
 {
     unsigned long long dt = 0;
@@ -180,6 +182,22 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
     sysinfo_refresh_lines(&g_sys, &s->mem, s->load, &s->uptime, s->cpu_pct,
                           &dt, &g_stat_lines);
     snapshot_update_cores(s);
+
+    /*
+     * smaps_rollup makes the kernel walk every mapping of the process: about
+     * 0.35 ms each, 170 ms a frame with 500 processes. The PSS and SWAP
+     * columns are read every SMAPS_PERIOD seconds instead, and the values in
+     * between are the last ones read (compute_proc_pct carries them).
+     */
+    if (need & PROC_NEED_SMAPS) {
+        static double smaps_at = -1e9;
+        double now = mono();
+
+        if (now - smaps_at >= SMAPS_PERIOD)
+            smaps_at = now;
+        else
+            need &= ~PROC_NEED_SMAPS;
+    }
 
     scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);
     /* One command-line cache sweep per frame, tied to this frame's processes. */

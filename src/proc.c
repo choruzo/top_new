@@ -593,6 +593,12 @@ void compute_proc_pct(proc_list_t *l, proc_state_t *st,
             p->io_rrate = (p->io_read - pv->io_read) / (now - pv->io_time);
             p->io_wrate = (p->io_write - pv->io_write) / (now - pv->io_time);
         }
+        /* PSS/SWAP not read this frame (smaps is only read every few
+         * seconds, see snapshot.c): keep the last values */
+        if (pv && p->pss == ULLONG_MAX && p->swap == ULLONG_MAX) {
+            p->pss = pv->pss;
+            p->swap = pv->swap;
+        }
         p->pcpu = 0.0;
         if (dt > 0) {
             pv = find_prev(st, p->pid, p->starttime);
@@ -630,6 +636,8 @@ void proc_state_save(proc_state_t *st, const proc_list_t *l)
         st->items[i].pid = l->items[i].pid;
         st->items[i].starttime = l->items[i].starttime;
         st->items[i].ticks = l->items[i].utime + l->items[i].stime;
+        st->items[i].pss = l->items[i].pss;
+        st->items[i].swap = l->items[i].swap;
     }
     st->n = l->n;
     if (st->n > 1)

@@ -348,6 +348,11 @@ static void topmem_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     /* top-N by RSS with an insertion into a small fixed array */
     for (k = 0; k < s->nprocs; k++) {
         unsigned long long rss = s->procs[k].rss;
+
+        /* in thread mode every thread repeats its process's RSS: count
+         * each process once, through its main thread */
+        if (s->procs[k].pid != s->procs[k].tgid)
+            continue;
         int j;
 
         if (rss == 0)
