@@ -271,11 +271,14 @@ const char *cmdline_get(int pid, unsigned long long starttime)
 
 void cmdline_gc(const proc_t *procs, size_t n)
 {
-    size_t i;
+    size_t i, live_bytes = 0;
     int removed = 0;
 
-    if (g_n == 0)
+    if (g_n == 0) {
+        /* Nothing is alive, so everything left in the arena is garbage. */
+        g_arena_used = 0;
         return;
+    }
 
     /*
      * Mark the entries that match a process still present in this frame.
@@ -292,14 +295,23 @@ void cmdline_gc(const proc_t *procs, size_t n)
     for (i = 0; i < CMDLINE_MAX_ENTRIES; i++) {
         cmdline_ent_t *e = &g_ent[i];
 
-        if (e->pid && e->seen != g_seen_gen) {
+        if (!e->pid)
+            continue;
+        if (e->seen != g_seen_gen) {
             remove_entry(e);
             removed = 1;
+        } else {
+            live_bytes += e->len;
         }
     }
     if (removed)
         hash_rebuild();
-    if (g_arena_used > CMDLINE_ARENA_SIZE / 2)
+    /*
+     * Reclaim holes once they are worth the copy: at most 64 KiB of dead
+     * text stays in the arena. Compaction is allowed here because gc() is
+     * the documented invalidation point.
+     */
+    if (g_arena_used > live_bytes + 65536)
         arena_compact();
 }
 

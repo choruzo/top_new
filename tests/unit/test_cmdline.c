@@ -173,6 +173,28 @@ int main(void)
         check(ok, "long cmdline truncated at a UTF-8 boundary");
     }
 
+    /* Churn larger than the 1024-entry table: LRU eviction and compaction. */
+    {
+        char text[200];
+        size_t k;
+
+        memset(text, 'x', sizeof text - 1);
+        text[sizeof text - 1] = '\0';
+        check(write_text(path, text, sizeof text - 1) == 0,
+              "write churn cmdline");
+        for (k = 1; k <= 1024; k++)
+            cmdline_get(100, 10000 + k);
+        frame[0].pid = 100;
+        frame[0].starttime = 10001;
+        cmdline_gc(frame, 1);
+        check(cmdline_get(100, 10001) != NULL, "cache survives compaction");
+        for (k = 1; k <= 1023; k++)
+            cmdline_get(100, 20000 + k);
+        check(cmdline_get(100, 20001) != NULL, "cache serves after churn");
+        cmdline_gc(frame, 0);
+        check(cmdline_get(100, 10001) != NULL, "empty gc resets the arena");
+    }
+
     cmdline_free();
 
     snprintf(path, sizeof path, "%s/100/cmdline", dir);
