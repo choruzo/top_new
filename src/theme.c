@@ -1,0 +1,304 @@
+/*
+ * theme.c - colour level detection, the default dark theme and colour
+ * quantization.
+ */
+#include "theme.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "config.h"
+
+static int g_level = LEVEL_NONE;
+
+typedef struct {
+    uint32_t fg, bg;
+    uint8_t attr;       /* attributes at any level            */
+    uint8_t mono;       /* attributes used instead of colours */
+} role_def_t;
+
+#define C COLOR_RGB
+#define D COLOR_DEFAULT
+
+/* The default dark theme. Backgrounds stay at the terminal default except
+ * for highlighted rows, so it sits on top of whatever the user has. */
+static const role_def_t DARK[ROLE_COUNT] = {
+    [ROLE_DEFAULT]       = { D,                 D,                 0, 0 },
+    [ROLE_DIM]           = { C(0x7f, 0x84, 0x8e), D,               0, 0 },
+    [ROLE_LABEL]         = { C(0x61, 0xaf, 0xef), D,               0, 0 },
+    [ROLE_VALUE]         = { C(0xe6, 0xe6, 0xe6), D,      ATTR_BOLD, 0 },
+    [ROLE_BORDER]        = { C(0x5c, 0x63, 0x70), D,               0, 0 },
+    [ROLE_BORDER_FOCUS]  = { C(0x56, 0xb6, 0xc2), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE]         = { C(0xab, 0xb2, 0xbf), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE_FOCUS]   = { C(0x1e, 0x22, 0x2a), C(0x56, 0xb6, 0xc2), ATTR_BOLD,
+                             ATTR_REVERSE },
+    [ROLE_COL_HEADER]    = { C(0x1e, 0x22, 0x2a), C(0x98, 0xc3, 0x79), 0,
+                             ATTR_REVERSE },
+    [ROLE_COL_SORTED]    = { C(0x1e, 0x22, 0x2a), C(0x56, 0xb6, 0xc2), ATTR_BOLD,
+                             ATTR_REVERSE },
+    [ROLE_SELECTION]     = { C(0x1e, 0x22, 0x2a), C(0x61, 0xaf, 0xef), 0,
+                             ATTR_REVERSE },
+    [ROLE_SELECTION_DIM] = { C(0xe6, 0xe6, 0xe6), C(0x3e, 0x44, 0x51), 0,
+                             ATTR_REVERSE },
+    [ROLE_STATUS]        = { C(0xab, 0xb2, 0xbf), C(0x2c, 0x31, 0x3a), 0,
+                             ATTR_REVERSE },
+    [ROLE_STATUS_KEY]    = { C(0x56, 0xb6, 0xc2), C(0x2c, 0x31, 0x3a), ATTR_BOLD,
+                             ATTR_REVERSE },
+    [ROLE_ALERT]         = { C(0x1e, 0x22, 0x2a), C(0xe0, 0x6c, 0x75), ATTR_BOLD,
+                             ATTR_REVERSE },
+    [ROLE_CPU_LOW]       = { C(0x98, 0xc3, 0x79), D,               0, 0 },
+    [ROLE_CPU_MID]       = { C(0xe5, 0xc0, 0x7b), D,               0, 0 },
+    [ROLE_CPU_HIGH]      = { C(0xe0, 0x6c, 0x75), D,      ATTR_BOLD, ATTR_BOLD },
+    [ROLE_MEM_USED]      = { C(0x98, 0xc3, 0x79), D,               0, 0 },
+    [ROLE_MEM_CACHE]     = { C(0xe5, 0xc0, 0x7b), D,               0, 0 },
+    [ROLE_SWAP]          = { C(0xe0, 0x6c, 0x75), D,               0, 0 },
+    [ROLE_BAR_TRACK]     = { D,                 C(0x2c, 0x31, 0x3a), 0, 0 },
+    [ROLE_STATE_RUN]     = { C(0x98, 0xc3, 0x79), D,      ATTR_BOLD, ATTR_BOLD },
+    [ROLE_STATE_BAD]     = { C(0xe0, 0x6c, 0x75), D,      ATTR_BOLD, ATTR_BOLD },
+    [ROLE_STATE_STOP]    = { C(0xc6, 0x78, 0xdd), D,               0, 0 },
+};
+
+/* Gradient stops for bars: green, yellow, red. */
+static const uint32_t GRAD[3] = { C(0x98, 0xc3, 0x79), C(0xe5, 0xc0, 0x7b),
+                                  C(0xe0, 0x6c, 0x75) };
+
+#undef C
+#undef D
+
+/* ------------------------------------------------------------------ */
+/* detection                                                           */
+/* ------------------------------------------------------------------ */
+
+static int starts_with(const char *s, const char *p)
+{
+    return strncmp(s, p, strlen(p)) == 0;
+}
+
+static int ends_with(const char *s, const char *suf)
+{
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && strcmp(s + a - b, suf) == 0;
+}
+
+int theme_detect(int cfg_colors)
+{
+    const char *nc = getenv("NO_COLOR");
+    const char *term = getenv("TERM");
+    const char *ct = getenv("COLORTERM");
+    static const char *sixteen[] = {
+        "xterm", "linux", "screen", "tmux", "rxvt", "konsole", "gnome",
+        "alacritty", "kitty", "foot", "st", "putty", "cygwin", "ansi",
+        "vte", "wezterm", "eterm", "iterm",
+    };
+    size_t i;
+
+    if (cfg_colors != CONFIG_COLOR_AUTO)
+        return cfg_colors;
+    if (nc && *nc)
+        return LEVEL_NONE;
+    if (!term || !*term || strcmp(term, "dumb") == 0)
+        return LEVEL_NONE;
+    if (ct && (strcmp(ct, "truecolor") == 0 || strcmp(ct, "24bit") == 0))
+        return LEVEL_TRUE;
+    if (ends_with(term, "-256color") || ends_with(term, "-direct"))
+        return LEVEL_256;
+    if (strstr(term, "color"))
+        return LEVEL_16;
+    for (i = 0; i < sizeof sixteen / sizeof sixteen[0]; i++)
+        if (starts_with(term, sixteen[i]))
+            return LEVEL_16;
+    return LEVEL_8;
+}
+
+void theme_init(int level)
+{
+    switch (level) {
+    case LEVEL_8: case LEVEL_16: case LEVEL_256: case LEVEL_TRUE:
+        g_level = level;
+        break;
+    default:
+        g_level = LEVEL_NONE;
+        break;
+    }
+}
+
+int theme_level(void)
+{
+    return g_level;
+}
+
+style_t theme_style(int role)
+{
+    style_t st;
+    const role_def_t *d;
+
+    if (role < 0 || role >= ROLE_COUNT)
+        role = ROLE_DEFAULT;
+    d = &DARK[role];
+    if (g_level == LEVEL_NONE) {
+        st.fg = st.bg = COLOR_DEFAULT;
+        st.attr = d->mono;
+    } else {
+        st.fg = d->fg;
+        st.bg = d->bg;
+        st.attr = d->attr;
+    }
+    return st;
+}
+
+style_t theme_with_fg(style_t st, uint32_t fg)
+{
+    if (g_level != LEVEL_NONE)
+        st.fg = fg;
+    return st;
+}
+
+int theme_gradients(void)
+{
+    return g_level == LEVEL_TRUE || g_level == LEVEL_256;
+}
+
+uint32_t theme_gradient(double t)
+{
+    uint32_t a, b;
+    double f;
+    int r, g, bl;
+
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    if (t < 0.5) { a = GRAD[0]; b = GRAD[1]; f = t * 2.0; }
+    else         { a = GRAD[1]; b = GRAD[2]; f = (t - 0.5) * 2.0; }
+    r  = (int)((double)((a >> 16) & 255) + f * ((double)((b >> 16) & 255) - (double)((a >> 16) & 255)) + 0.5);
+    g  = (int)((double)((a >> 8) & 255) + f * ((double)((b >> 8) & 255) - (double)((a >> 8) & 255)) + 0.5);
+    bl = (int)((double)(a & 255) + f * ((double)(b & 255) - (double)(a & 255)) + 0.5);
+    return COLOR_RGB(r, g, bl);
+}
+
+int theme_level_role(double pct)
+{
+    if (pct >= 75.0)
+        return ROLE_CPU_HIGH;
+    if (pct >= 40.0)
+        return ROLE_CPU_MID;
+    return ROLE_CPU_LOW;
+}
+
+/* ------------------------------------------------------------------ */
+/* quantization                                                        */
+/* ------------------------------------------------------------------ */
+
+static int sq(int v) { return v * v; }
+
+/* Nearest xterm-256 index: the 6x6x6 cube or the 24-step grey ramp. */
+static int to_256(int r, int g, int b)
+{
+    static const int lv[6] = { 0, 95, 135, 175, 215, 255 };
+    int ci[3], c[3] = { r, g, b }, i, k, grey, gi, gv, dc, dg;
+
+    for (k = 0; k < 3; k++) {
+        int best = 0;
+        for (i = 1; i < 6; i++)
+            if (abs(lv[i] - c[k]) < abs(lv[best] - c[k]))
+                best = i;
+        ci[k] = best;
+    }
+    dc = sq(lv[ci[0]] - r) + sq(lv[ci[1]] - g) + sq(lv[ci[2]] - b);
+
+    grey = (r + g + b) / 3;
+    gi = grey < 8 ? 0 : (grey - 8) / 10;
+    if (gi > 23)
+        gi = 23;
+    if (gi < 23 && abs(8 + 10 * (gi + 1) - grey) < abs(8 + 10 * gi - grey))
+        gi++;
+    gv = 8 + 10 * gi;
+    dg = sq(gv - r) + sq(gv - g) + sq(gv - b);
+
+    if (dg < dc)
+        return 232 + gi;
+    return 16 + 36 * ci[0] + 6 * ci[1] + ci[2];
+}
+
+/*
+ * Nearest of the 8 or 16 ANSI colours. Plain RGB distance sends soft theme
+ * colours to white or grey, so this goes by hue: unsaturated colours pick
+ * black/grey/white by brightness, the rest pick the closest of the six
+ * hues (red, yellow, green, cyan, blue, magenta), bright if light enough.
+ * is_fg avoids black for text on the default background (on a coloured
+ * background, dark text stays black).
+ */
+static int to_ansi(int r, int g, int b, int sixteen, int is_fg)
+{
+    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    int chroma = mx - mn, hue, idx;
+    static const int hue_to_ansi[6] = { 1, 3, 2, 6, 4, 5 };
+
+    if (chroma < 40 || (mx > 0 && chroma * 100 / mx < 25)) {
+        if (mx < 60)
+            idx = is_fg ? (sixteen ? 8 : 7) : 0;
+        else if (mx < 150)
+            idx = sixteen ? 8 : (is_fg ? 7 : 0);
+        else if (mx < 215)
+            idx = 7;
+        else
+            idx = sixteen ? 15 : 7;
+        return idx;
+    }
+
+    /* hue in degrees */
+    if (mx == r)
+        hue = 60 * (g - b) / chroma;
+    else if (mx == g)
+        hue = 120 + 60 * (b - r) / chroma;
+    else
+        hue = 240 + 60 * (r - g) / chroma;
+    if (hue < 0)
+        hue += 360;
+    idx = hue_to_ansi[((hue + 30) / 60) % 6];
+    if (sixteen && mx >= 200)
+        idx += 8;
+    return idx;
+}
+
+static void put_color(term_buf_t *b, uint32_t c, int is_fg, int on_default)
+{
+    int r = (int)((c >> 16) & 255), g = (int)((c >> 8) & 255),
+        bl = (int)(c & 255);
+
+    switch (g_level) {
+    case LEVEL_TRUE:
+        term_buf_printf(b, ";%d;2;%d;%d;%d", is_fg ? 38 : 48, r, g, bl);
+        break;
+    case LEVEL_256:
+        term_buf_printf(b, ";%d;5;%d", is_fg ? 38 : 48, to_256(r, g, bl));
+        break;
+    case LEVEL_16:
+    case LEVEL_8:
+        {
+            int i = to_ansi(r, g, bl, g_level == LEVEL_16, is_fg && on_default);
+            int base = is_fg ? (i < 8 ? 30 : 90) : (i < 8 ? 40 : 100);
+            term_buf_printf(b, ";%d", base + (i & 7));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void theme_sgr(term_buf_t *b, style_t st)
+{
+    term_buf_append(b, "\x1b[0", 3);
+    if (st.attr & ATTR_BOLD)
+        term_buf_append(b, ";1", 2);
+    if (st.attr & ATTR_DIM)
+        term_buf_append(b, ";2", 2);
+    if (st.attr & ATTR_REVERSE)
+        term_buf_append(b, ";7", 2);
+    if (g_level != LEVEL_NONE) {
+        if (st.fg != COLOR_DEFAULT)
+            put_color(b, st.fg, 1, st.bg == COLOR_DEFAULT);
+        if (st.bg != COLOR_DEFAULT)
+            put_color(b, st.bg, 0, 0);
+    }
+    term_buf_append(b, "m", 1);
+}
