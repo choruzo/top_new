@@ -217,6 +217,10 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
 
     memset(p, 0, sizeof *p);
     p->pid = pid;
+    /* phase 5 contract defaults until the data side fills them */
+    p->tgid = pid;
+    p->nfds = -1;
+    p->io_rrate = p->io_wrate = -1.0;
 
     memcpy(rel, name, namelen);
     memcpy(rel + namelen, "/stat", sizeof "/stat");

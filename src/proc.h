@@ -21,6 +21,17 @@ typedef struct {
     uid_t uid;
     long priority, nice;
     int nthreads;                         /* stat field 20 (phase 3)  */
+    /* phase 5: only valid when the matching PROC_NEED_* was asked for */
+    int tgid;                             /* thread group (= pid for a
+                                             process; the owner process
+                                             for a thread entry)        */
+    int nfds;                             /* NEED_FDS, -1 unreadable  */
+    unsigned long long io_read, io_write; /* NEED_IO: read_bytes and
+                                             write_bytes, cumulative    */
+    double io_rrate, io_wrate;            /* NEED_IO: bytes/s since the
+                                             previous frame, -1 unknown */
+    unsigned long long pss, swap;         /* NEED_SMAPS: bytes, from
+                                             smaps_rollup               */
     unsigned long long utime, stime;      /* cumulative ticks       */
     unsigned long long starttime;         /* ticks since boot       */
     unsigned long long vsize;             /* bytes                  */
@@ -50,13 +61,19 @@ typedef struct {
 } proc_state_t;
 
 /*
- * Extra data a collector can ask for. SHR is the only one implemented today;
- * CMDLINE and IO are reserved so a caller can already declare what it needs
- * without changing this interface later.
+ * Extra data a collector can ask for, so a frame only reads the files the
+ * visible columns need. CMDLINE is served by cmdline.c on demand.
  */
 #define PROC_NEED_SHR     (1u << 0)
 #define PROC_NEED_CMDLINE (1u << 1)
 #define PROC_NEED_IO      (1u << 2)
+#define PROC_NEED_FDS     (1u << 3)   /* phase 5: count /proc/<pid>/fd   */
+#define PROC_NEED_SMAPS   (1u << 4)   /* phase 5: pss, swap              */
+#define PROC_NEED_CGROUP  (1u << 5)   /* phase 5: cgroup_get() is warm   */
+#define PROC_NEED_THREADS (1u << 6)   /* phase 5: one entry per thread
+                                         (/proc/<pid>/task/<tid>) instead
+                                         of one per process; pid = tid,
+                                         tgid = owner process           */
 #define PROC_NEED_DEFAULT PROC_NEED_SHR
 
 void proc_list_init(proc_list_t *l);

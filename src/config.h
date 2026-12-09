@@ -42,6 +42,7 @@ typedef struct {
     int hide_kthreads;  /* OFF = show kernel threads, ON = hide them        */
     char user[64];      /* only this user's processes; "" = everyone       */
     int tree;           /* OFF = flat list, ON = process tree (phase 3)    */
+    int threads;        /* OFF = processes, ON = one row per thread (ph. 5) */
     char watch_pids[256]; /* PIDs to watch at startup, "1234,5678"        */
     char watch_name[64];  /* also watch processes whose name contains it  */
     /* phase 4: guard rules ("rule = ..." may repeat; see guard.h) */

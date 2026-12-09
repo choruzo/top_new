@@ -38,6 +38,7 @@ void config_defaults(config_t *c)
     c->cmdline = CONFIG_OFF;
     c->hide_kthreads = CONFIG_OFF;
     c->tree = CONFIG_OFF;
+    c->threads = CONFIG_OFF;
     c->nrules = 0;
     c->dry_run = CONFIG_OFF;
     c->guard_interval = 0.25;
@@ -128,7 +129,7 @@ static int parse_delay(const char *v, double *out)
 /* Case for the "unknown key" hint. */
 static const char *const known_keys[] = {
     "layout", "columns", "sort", "delay", "colors", "ascii", "mouse", "theme",
-    "cmdline", "hide_kthreads", "user", "tree", "watch_pids", "watch_name", "rule", "dry_run", "guard_interval",
+    "cmdline", "hide_kthreads", "user", "tree", "watch_pids", "watch_name", "rule", "dry_run", "threads", "guard_interval",
     "guard_ttl"
 };
 
@@ -250,8 +251,10 @@ int config_set(config_t *c, const char *key, const char *value,
      * has no meaning here and would leave -1 in a boolean slot.
      */
     if (strcmp(key, "cmdline") == 0 || strcmp(key, "hide_kthreads") == 0 ||
-        strcmp(key, "tree") == 0 || strcmp(key, "dry_run") == 0) {
+        strcmp(key, "tree") == 0 || strcmp(key, "dry_run") == 0 ||
+        strcmp(key, "threads") == 0) {
         int *slot = (key[0] == 'c') ? &c->cmdline
+                  : (strcmp(key, "threads") == 0) ? &c->threads
                   : (key[0] == 't') ? &c->tree
                   : (key[0] == 'd') ? &c->dry_run : &c->hide_kthreads;
         int v;

@@ -18,6 +18,7 @@
 #include "term.h"
 #include "ui.h"
 #include "guard.h"
+#include "procinfo.h"
 #include "util.h"
 #include "view.h"
 #include "watch.h"
@@ -54,6 +55,7 @@ static void usage(FILE *out)
         "  --cmdline        show the full command line instead of the process name\n"
         "  --hide-kthreads  hide kernel threads\n"
         "  --tree           start in tree view\n"
+        "  -H               show threads instead of processes\n"
         "\n"
         "guard (rules that act on processes; see README):\n"
         "  --rule RULE      add a rule, e.g. \"name:stress rss > 2G for 5s -> term\"\n"
@@ -237,6 +239,7 @@ static void collect(snapshot_t *snap)
     /* drop command lines of processes that are gone, before the UI asks
      * for the visible ones */
     cmdline_gc(snap->procs, snap->nprocs);
+    cgroup_gc(snap->procs, snap->nprocs);
     /* samples for watched processes, before the view (which can filter on
      * the watch list) is rebuilt */
     watch_update(snap);
@@ -350,6 +353,7 @@ static int run_bench_draw(long frames)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    cgroup_free();
     user_cache_free();
     return 0;
 }
@@ -377,6 +381,7 @@ int main(int argc, char **argv)
         { "cmdline",    no_argument,       NULL, OPT_CMDLINE    },
         { "hide-kthreads", no_argument,    NULL, OPT_HIDE_KTHREADS },
         { "tree",       no_argument,       NULL, OPT_TREE       },
+        { "threads",    no_argument,       NULL, 'H'            },
         { "pid",        required_argument, NULL, 'p'            },
         { "watch-name", required_argument, NULL, OPT_WATCH_NAME },
         { "rule",       required_argument, NULL, OPT_RULE       },
@@ -395,7 +400,7 @@ int main(int argc, char **argv)
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
     const char *opt_user = NULL, *opt_watch_name = NULL;
     char opt_pids[256] = "";
-    int opt_tree = 0;
+    int opt_tree = 0, opt_threads = 0;
     const char *opt_rules[CONFIG_RULES_MAX];
     int n_opt_rules = 0, opt_dry_run = 0, opt_guard = 0, opt_guard_list = 0;
     const char *opt_guard_interval = NULL, *opt_ttl = NULL;
@@ -411,7 +416,7 @@ int main(int argc, char **argv)
     int batch = 0, opt;
     snapshot_t snap;
 
-    while ((opt = getopt_long(argc, argv, "bd:n:u:p:hV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "bd:n:u:p:HhV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
@@ -424,6 +429,7 @@ int main(int argc, char **argv)
             strncat(opt_pids, optarg, sizeof opt_pids - strlen(opt_pids) - 1);
             break;
         case OPT_TREE: opt_tree = 1; break;
+        case 'H': opt_threads = 1; break;
         case OPT_WATCH_NAME: opt_watch_name = optarg; break;
         case OPT_RULE:
             if (n_opt_rules >= CONFIG_RULES_MAX) {
@@ -487,6 +493,7 @@ int main(int argc, char **argv)
         (opt_hide_kthreads &&
          apply_opt(&cfg, "--hide-kthreads", "hide_kthreads", "on") != 0) ||
         (opt_tree && apply_opt(&cfg, "--tree", "tree", "on") != 0) ||
+        (opt_threads && apply_opt(&cfg, "-H", "threads", "on") != 0) ||
         (opt_pids[0] && apply_opt(&cfg, "-p", "watch_pids", opt_pids) != 0) ||
         (opt_watch_name &&
          apply_opt(&cfg, "--watch-name", "watch_name", opt_watch_name) != 0) ||
@@ -584,6 +591,7 @@ int main(int argc, char **argv)
         snapshot_free(&snap);
         watch_free();
         cmdline_free();
+    cgroup_free();
         user_cache_free();
         return 0;
     }
@@ -760,6 +768,7 @@ int main(int argc, char **argv)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    cgroup_free();
     guard_free();
     watch_free();
     user_cache_free();
