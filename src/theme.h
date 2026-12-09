@@ -1,0 +1,90 @@
+/*
+ * theme.h - colours by semantic role. Panels ask for a role ("cpu_high",
+ * "selection"...) and the theme answers with a style for the colour depth
+ * the terminal has. The built-in dark theme is defined in 24-bit RGB and
+ * quantized on output to 256, 16 or 8 colours, or reduced to bold/reverse.
+ */
+#ifndef MTOP_THEME_H
+#define MTOP_THEME_H
+
+#include <stdint.h>
+
+#include "term.h"
+
+/* A colour is 0 (terminal default) or COLOR_RGB(r, g, b). */
+#define COLOR_DEFAULT 0u
+#define COLOR_RGB(r, g, b) \
+    (0x01000000u | ((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
+
+#define ATTR_BOLD    1u
+#define ATTR_REVERSE 2u
+#define ATTR_DIM     4u
+
+typedef struct {
+    uint32_t fg, bg;
+    uint8_t attr;
+} style_t;
+
+enum {
+    ROLE_DEFAULT,
+    ROLE_DIM,           /* secondary text                          */
+    ROLE_LABEL,         /* "load", "up", core numbers              */
+    ROLE_VALUE,         /* figures next to a label                 */
+    ROLE_BORDER,
+    ROLE_BORDER_FOCUS,
+    ROLE_TITLE,
+    ROLE_TITLE_FOCUS,
+    ROLE_COL_HEADER,    /* process table header row                */
+    ROLE_COL_SORTED,    /* the header cell of the sort column      */
+    ROLE_SELECTION,     /* selected row, focused panel             */
+    ROLE_SELECTION_DIM, /* selected row, panel without focus       */
+    ROLE_STATUS,        /* bottom status line                      */
+    ROLE_STATUS_KEY,    /* key names in the status line            */
+    ROLE_ALERT,         /* confirmations and errors                */
+    ROLE_CPU_LOW,
+    ROLE_CPU_MID,
+    ROLE_CPU_HIGH,
+    ROLE_MEM_USED,
+    ROLE_MEM_CACHE,
+    ROLE_SWAP,
+    ROLE_BAR_TRACK,     /* empty part of a bar (background)        */
+    ROLE_STATE_RUN,
+    ROLE_STATE_BAD,     /* D and Z                                 */
+    ROLE_STATE_STOP,
+    ROLE_COUNT
+};
+
+/* Colour depth levels, same values as CONFIG_COLOR_*. */
+enum { LEVEL_NONE = 0, LEVEL_8 = 8, LEVEL_16 = 16, LEVEL_256 = 256,
+       LEVEL_TRUE = 24 };
+
+/*
+ * Pick the level: cfg_colors (config_t.colors) wins unless it is
+ * CONFIG_COLOR_AUTO; then NO_COLOR or TERM=dumb/unset -> none,
+ * COLORTERM=truecolor|24bit -> 24-bit, TERM *-256color -> 256, known colour
+ * terminals (xterm, linux, screen, tmux, rxvt, *-color...) -> 16, else 8.
+ */
+int theme_detect(int cfg_colors);
+void theme_init(int level);
+int theme_level(void);
+
+style_t theme_style(int role);
+
+/* Same style with another foreground (keeps bg and attributes). */
+style_t theme_with_fg(style_t st, uint32_t fg);
+
+/*
+ * Colour of a bar cell at position t (0..1) along the bar: a green ->
+ * yellow -> red gradient interpolated in RGB. Only meaningful when
+ * theme_gradients() is true (24-bit and 256 colours).
+ */
+uint32_t theme_gradient(double t);
+int theme_gradients(void);
+
+/* Role for a percentage: low / mid / high thresholds of the cpu colours. */
+int theme_level_role(double pct);
+
+/* Append the SGR sequence that selects st ("\e[0;...m", reset included). */
+void theme_sgr(term_buf_t *b, style_t st);
+
+#endif /* MTOP_THEME_H */

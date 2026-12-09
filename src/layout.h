@@ -1,0 +1,49 @@
+/*
+ * layout.h - the split tree that places panels on the screen.
+ *
+ * Grammar (whitespace is free between tokens):
+ *
+ *   node  := split | panel
+ *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
+ *   size  := INT "%" | INT | "auto"
+ *   panel := "header" | "cpu" | "mem" | "topmem" | "procs"
+ *
+ * vsplit stacks its two children top and bottom, hsplit puts them side by
+ * side (with a one-column separator). The size is that of the first child
+ * along the split: a percentage of the space, a fixed number of rows or
+ * columns, or "auto" = the first child's comfortable size (at most half of
+ * the space; in an hsplit "auto" is 50%). Sizes always give way to the
+ * minimum of the other child when there is room for both; when there is
+ * not, a panel folds to its title row.
+ */
+#ifndef MTOP_LAYOUT_H
+#define MTOP_LAYOUT_H
+
+#include <stddef.h>
+
+#include "canvas.h"
+#include "panel.h"
+#include "snapshot.h"
+
+#define LAYOUT_MAX_PANELS 32
+
+/* The built-in layout. */
+const char *layout_default(void);
+
+/*
+ * Parse expr ("" or NULL = default) and create its panels. On a syntax
+ * error returns -1 and writes a message with the 1-based column, the
+ * expression and a caret under the problem into err.
+ */
+int layout_parse(const char *expr, char *err, size_t errcap);
+
+/* Compute every panel's rectangle inside area. */
+void layout_compute(rect_t area, const snapshot_t *s);
+
+/* Draw separators, title rules and panels. focus = panel index or -1. */
+void layout_draw(const snapshot_t *s, int focus);
+
+int layout_npanels(void);
+panel_t *layout_panel(int i);
+
+#endif /* MTOP_LAYOUT_H */

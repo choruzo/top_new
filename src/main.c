@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -41,12 +42,14 @@ static void usage(FILE *out)
         "  --colors=MODE    color depth: auto, none, 8, 16, 256 or true\n"
         "  --ascii          use an ASCII-only glyph set\n"
         "  --no-mouse       disable mouse support\n"
-        "  --layout EXPR    panel layout expression\n"
-        "  --columns LIST   space-separated column ids\n"
-        "  --sort COL       sort column; '-' prefix descends, '+' ascends\n"
+        "  --layout EXPR    panel layout, e.g. \"vsplit(40%%, hsplit(50%%, cpu, topmem), procs)\"\n"
+        "  --columns LIST   process columns, e.g. \"pid user cpu mem res state time command\"\n"
+        "  --sort COL       sort column (pid user pri ni virt res shr state cpu mem\n"
+        "                   time command); '-' prefix descends, '+' ascends\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
+        "  --bench-draw N   time N frames drawn at 200x60 (nothing is written)\n"
         "  -h   this help\n"
         "  -V   version\n");
 }
@@ -112,22 +115,91 @@ static int run_bench(long frames)
     return 0;
 }
 
+/* Collect a frame with only the data the UI shows, then let it sort. */
+static unsigned g_need;
+
+static void collect(snapshot_t *snap)
+{
+    g_need = ui_needs();
+    /* 'N' keeps the collector's own sort cheap (pids come in order);
+     * the UI re-sorts by its column right after */
+    snapshot_refresh_ex(snap, 'N', g_need);
+    ui_snapshot_ready(snap);
+}
+
+/*
+ * Time the interactive drawing at 200x60 without a terminal: full frames
+ * (every row emitted) and steady frames (a new snapshot each time, only the
+ * changed rows emitted). Collection is outside the timed part.
+ */
+static int run_bench_draw(long frames)
+{
+    snapshot_t snap;
+    double full_ms = 0.0, full_max = 0.0, diff_ms = 0.0, diff_max = 0.0;
+    size_t full_bytes = 0, diff_bytes = 0;
+    struct rusage ru;
+    long i;
+
+    snapshot_init(&snap);
+    ui_init(0, 200, 60);
+    collect(&snap);
+    ui_draw(&snap);                     /* warm-up: buffers reach size */
+    for (i = 0; i < frames; i++) {
+        double t0, ms;
+
+        ui_invalidate();
+        t0 = mono();
+        ui_draw(&snap);
+        ms = (mono() - t0) * 1000.0;
+        full_ms += ms;
+        if (ms > full_max)
+            full_max = ms;
+        full_bytes += ui_frame_bytes();
+    }
+    for (i = 0; i < frames; i++) {
+        double t0, ms;
+
+        collect(&snap);
+        t0 = mono();
+        ui_draw(&snap);
+        ms = (mono() - t0) * 1000.0;
+        diff_ms += ms;
+        if (ms > diff_max)
+            diff_max = ms;
+        diff_bytes += ui_frame_bytes();
+    }
+    printf("bench-draw: %ld frames at 200x60, %zu processes\n", frames,
+           snap.nprocs);
+    printf("  full redraw: mean %.3f ms, max %.3f ms, %zu bytes/frame\n",
+           full_ms / (double)frames, full_max, full_bytes / (size_t)frames);
+    printf("  diff redraw: mean %.3f ms, max %.3f ms, %zu bytes/frame\n",
+           diff_ms / (double)frames, diff_max, diff_bytes / (size_t)frames);
+    if (getrusage(RUSAGE_SELF, &ru) == 0)
+        printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
+    ui_free();
+    snapshot_free(&snap);
+    user_cache_free();
+    return 0;
+}
+
+
 int main(int argc, char **argv)
 {
     enum {
-        OPT_PROC_ROOT = 256, OPT_BENCH, OPT_CONFIG, OPT_COLORS,
+        OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT
     };
     static const struct option long_opts[] = {
-        { "proc-root", required_argument, NULL, OPT_PROC_ROOT },
-        { "bench",     required_argument, NULL, OPT_BENCH     },
-        { "config",    required_argument, NULL, OPT_CONFIG    },
-        { "colors",    required_argument, NULL, OPT_COLORS    },
-        { "ascii",     no_argument,       NULL, OPT_ASCII     },
-        { "no-mouse",  no_argument,       NULL, OPT_NO_MOUSE  },
-        { "layout",    required_argument, NULL, OPT_LAYOUT    },
-        { "columns",   required_argument, NULL, OPT_COLUMNS   },
-        { "sort",      required_argument, NULL, OPT_SORT      },
+        { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
+        { "bench",      required_argument, NULL, OPT_BENCH      },
+        { "bench-draw", required_argument, NULL, OPT_BENCH_DRAW },
+        { "config",     required_argument, NULL, OPT_CONFIG     },
+        { "colors",     required_argument, NULL, OPT_COLORS     },
+        { "ascii",      no_argument,       NULL, OPT_ASCII      },
+        { "no-mouse",   no_argument,       NULL, OPT_NO_MOUSE   },
+        { "layout",     required_argument, NULL, OPT_LAYOUT     },
+        { "columns",    required_argument, NULL, OPT_COLUMNS    },
+        { "sort",       required_argument, NULL, OPT_SORT       },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
@@ -136,8 +208,9 @@ int main(int argc, char **argv)
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
     int opt_ascii = 0, opt_no_mouse = 0;
-    long bench_frames = 0;
+    long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
+    char err[2048];
     config_t cfg;
     double delay;
     long max_iter = -1;
@@ -153,6 +226,7 @@ int main(int argc, char **argv)
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
+        case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
         case OPT_CONFIG: opt_config = optarg; break;
         case OPT_COLORS: opt_colors = optarg; break;
         case OPT_ASCII: opt_ascii = 1; break;
@@ -172,13 +246,9 @@ int main(int argc, char **argv)
      * top of it, in a fixed order that does not depend on argv order.
      */
     config_defaults(&cfg);
-    {
-        char err[256];
-
-        if (config_load(&cfg, opt_config, err, sizeof err) != 0) {
-            fprintf(stderr, "mtop: %s\n", err);
-            return 1;
-        }
+    if (config_load(&cfg, opt_config, err, sizeof err) != 0) {
+        fprintf(stderr, "mtop: %s\n", err);
+        return 1;
     }
     if ((opt_colors && apply_opt(&cfg, "--colors", "colors", opt_colors) != 0) ||
         (opt_layout && apply_opt(&cfg, "--layout", "layout", opt_layout) != 0) ||
@@ -190,8 +260,7 @@ int main(int argc, char **argv)
         return 1;
 
     delay = cfg.delay;
-    /* phase 1: ui receives &cfg */
-    if (!isatty(STDOUT_FILENO))
+    if (!isatty(STDOUT_FILENO) && bench_draw <= 0)
         batch = 1;
     if (batch && max_iter < 0)
         max_iter = 1;
@@ -206,6 +275,14 @@ int main(int argc, char **argv)
         return run_bench(bench_frames);
     }
 
+    /* configuration errors are reported before the screen is touched */
+    if (ui_configure(&cfg, batch && bench_draw <= 0, err, sizeof err) < 0) {
+        fprintf(stderr, "mtop: %s\n", err);
+        return 2;
+    }
+    if (bench_draw > 0)
+        return run_bench_draw(bench_draw);
+
     snapshot_init(&snap);
 
     if (batch) {
@@ -213,13 +290,13 @@ int main(int argc, char **argv)
 
         ui_init(1, 200, 24);
         for (i = 0; i < max_iter; i++) {
-            snapshot_refresh(&snap, ui_sort_key());
-            ui_ensure_selection(&snap);
+            collect(&snap);
             ui_draw(&snap);
             ui_render();
             if (i + 1 < max_iter)
                 sleep_secs(delay);
         }
+        ui_free();
         snapshot_free(&snap);
         user_cache_free();
         return 0;
@@ -233,8 +310,7 @@ int main(int argc, char **argv)
         ui_init(0, sz.cols, sz.rows);
     }
 
-    snapshot_refresh(&snap, ui_sort_key());
-    ui_ensure_selection(&snap);
+    collect(&snap);
 
     {
         double next_refresh = mono() + delay;
@@ -285,14 +361,10 @@ int main(int argc, char **argv)
                 if (key != KEY_NONE) {
                     int req = ui_handle_key(&snap, key, &delay);
 
-                    if (req & UI_REQ_REFRESH) {
-                        snapshot_refresh(&snap, ui_sort_key());
-                        ui_ensure_selection(&snap);
-                    }
-                    if (req & UI_REQ_RESORT) {
-                        snapshot_sort(&snap, ui_sort_key());
-                        ui_ensure_selection(&snap);
-                    }
+                    if (req & UI_REQ_REFRESH)
+                        collect(&snap);
+                    else if (req & UI_REQ_RESORT)
+                        ui_resort(&snap);
                     dirty = 1;
                 }
             }
@@ -332,11 +404,14 @@ int main(int argc, char **argv)
                 ui_set_size(sz.cols, sz.rows);
                 resize_pending = 0;
                 dirty = 1;
+                /* a wider screen may show a column whose data (SHR) was
+                 * not collected yet */
+                if (ui_needs() & ~g_need)
+                    collect(&snap);
             }
 
             if (!ui_is_paused() && now >= next_refresh) {
-                snapshot_refresh(&snap, ui_sort_key());
-                ui_ensure_selection(&snap);
+                collect(&snap);
                 next_refresh = now + delay;
                 dirty = 1;
             }
@@ -353,6 +428,7 @@ int main(int argc, char **argv)
     }
 
     term_restore();
+    ui_free();
     snapshot_free(&snap);
     user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */

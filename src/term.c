@@ -252,7 +252,7 @@ int term_read_key(void)
     if (c != 0x1b)
         return c;
 
-    /* escape sequence: ESC [ A/B/C/D/H/F/5~/6~ */
+    /* escape sequence: ESC [ A/B/C/D/H/F/Z/5~/6~ */
     if (!read_tail(&c) || c != '[')
         return 0x1b;
     if (!read_tail(&c))
@@ -265,6 +265,7 @@ int term_read_key(void)
     case 'D': return KEY_LEFT;
     case 'H': return KEY_HOME;
     case 'F': return KEY_END;
+    case 'Z': return KEY_BTAB;
     case '5':
     case '6':
         {
