@@ -123,13 +123,9 @@ static int c_state(const proc_t *a, const proc_t *b) { return CMP(a->state, b->s
 
 static int c_user(const proc_t *a, const proc_t *b)
 {
-    char x[64];
-
     if (a->uid == b->uid)
         return 0;
-    /* user_of() may grow its cache and move the first name: copy it */
-    snprintf(x, sizeof x, "%s", user_of(a->uid));
-    return strcmp(x, user_of(b->uid));
+    return strcmp(user_of(a->uid), user_of(b->uid));
 }
 
 /* Same tie-breaks as the old 'P' and 'M' keys. */

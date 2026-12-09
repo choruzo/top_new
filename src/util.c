@@ -218,43 +218,55 @@ struct uname_ent {
     char name[32];
 };
 
-static struct uname_ent *g_unames;
+/*
+ * Entries are allocated one by one and only the pointer array grows, so a
+ * name returned by user_of() stays valid until user_cache_free() even when
+ * later calls add more users.
+ */
+static struct uname_ent **g_unames;
 static int g_nunames, g_capunames;
 
 const char *user_of(uid_t uid)
 {
+    struct uname_ent *e;
     int i;
 
     for (i = 0; i < g_nunames; i++)
-        if (g_unames[i].uid == uid)
-            return g_unames[i].name;
+        if (g_unames[i]->uid == uid)
+            return g_unames[i]->name;
 
     if (g_nunames == g_capunames) {
         int cap = g_capunames ? g_capunames * 2 : 32;
-        struct uname_ent *p = realloc(g_unames, (size_t)cap * sizeof *p);
+        struct uname_ent **p = realloc(g_unames, (size_t)cap * sizeof *p);
         if (!p)
             return "?";
         g_unames = p;
         g_capunames = cap;
     }
+    e = malloc(sizeof *e);
+    if (!e)
+        return "?";
 
     {
         struct passwd pw, *res = NULL;
         char buf[1024];
 
         if (getpwuid_r(uid, &pw, buf, sizeof buf, &res) == 0 && res)
-            snprintf(g_unames[g_nunames].name, sizeof g_unames[g_nunames].name,
-                     "%s", res->pw_name);
+            snprintf(e->name, sizeof e->name, "%s", res->pw_name);
         else
-            snprintf(g_unames[g_nunames].name, sizeof g_unames[g_nunames].name,
-                     "%u", (unsigned)uid);
+            snprintf(e->name, sizeof e->name, "%u", (unsigned)uid);
     }
-    g_unames[g_nunames].uid = uid;
-    return g_unames[g_nunames++].name;
+    e->uid = uid;
+    g_unames[g_nunames++] = e;
+    return e->name;
 }
 
 void user_cache_free(void)
 {
+    int i;
+
+    for (i = 0; i < g_nunames; i++)
+        free(g_unames[i]);
     free(g_unames);
     g_unames = NULL;
     g_nunames = 0;

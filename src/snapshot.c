@@ -136,6 +136,7 @@ static void snapshot_update_cores(snapshot_t *s)
         else
             memset(&prev, 0, sizeof prev);
 
+        out->id = cur->id;
         cpu_pct_from_delta(&cur->st, &prev, out->pct);
 
         nt = cpu_total(&cur->st);

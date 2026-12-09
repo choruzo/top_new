@@ -18,6 +18,8 @@
 typedef struct {
     double pct[8];              /* us ni sy id wa hi si st, % */
     double busy;                /* 100 - idle - iowait, %     */
+    int id;                     /* N of "cpuN"; with hotplug the array
+                                   index and the id can differ       */
 } cpu_core_t;
 
 typedef struct {

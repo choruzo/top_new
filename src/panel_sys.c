@@ -233,7 +233,7 @@ static void cpu_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
             p->hidden++;
             continue;
         }
-        snprintf(lab, sizeof lab, "%d", i);
+        snprintf(lab, sizeof lab, "%d", s->cores[i].id);
         cpu_line(r.x + col * (cw + CPU_GAP), r.y + 1 + row, cw, lw, lab,
                  s->cores[i].busy);
     }

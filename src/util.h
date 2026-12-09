@@ -36,6 +36,8 @@ ssize_t slurp_at(int dirfd, const char *rel, char *buf, size_t cap);
 int is_all_digits(const char *s);
 
 /* Cached uid -> name lookup; never returns NULL. */
+/* Cached user name for uid (numeric if unknown). The pointer stays valid
+ * until user_cache_free(), even across later calls. */
 const char *user_of(uid_t uid);
 
 /* Release the user-name cache (used before exiting). */
