@@ -660,7 +660,7 @@ static void draw_batch(const snapshot_t *s)
                 char pre[TREE_DEPTH_MAX * 9 + 8];
                 size_t pl;
 
-                procs_tree_prefix(i, pre, sizeof pre);
+                procs_tree_prefix(i, 0, pre, sizeof pre);
                 pl = strlen(pre);
                 memcpy(cell, pre, pl + 1);
                 column_cell(c, p, cell + pl, sizeof cell - pl);

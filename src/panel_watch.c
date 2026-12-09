@@ -106,14 +106,16 @@ static void sparkline(int x, int y, int w, const watch_t *wt, int m,
 
         if (v < 0.0)                            /* unreadable sample */
             continue;
-        if (m == WATCH_CPU && v <= 0.0)
-            level = 0;
-        else
-            level = 1 + (int)((v - lo) / (hi - lo) * 7.0 + 0.5);
+        /* an idle sample still gets the lowest block, dimmed, so the
+         * history shows as a line rather than as nothing */
+        if (m == WATCH_CPU && v <= 0.0) {
+            cv_put(x + w - nshow + (k - k0), y, glyph_spark(1),
+                   theme_style(ROLE_DIM));
+            continue;
+        }
+        level = 1 + (int)((v - lo) / (hi - lo) * 7.0 + 0.5);
         if (level > 8)
             level = 8;
-        if (level < 0)
-            level = 0;
         cv_put(x + w - nshow + (k - k0), y, glyph_spark(level), st);
     }
 }

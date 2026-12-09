@@ -63,11 +63,11 @@ static void append(char *buf, size_t n, size_t *len, const char *t)
     *len += k;
 }
 
-const char *procs_tree_prefix(size_t i, char *buf, size_t n)
+const char *procs_tree_prefix(size_t i, int maxw, char *buf, size_t n)
 {
     const tree_row_t *r;
     size_t len = 0;
-    int d, depth;
+    int d, depth, first = 0;
 
     buf[0] = '\0';
     if (!ui_tree_mode() || !(r = tree_row(i)))
@@ -78,7 +78,9 @@ const char *procs_tree_prefix(size_t i, char *buf, size_t n)
             append(buf, n, &len, glyph_tree_fold());
         return buf;
     }
-    for (d = 0; d < depth - 1; d++)
+    if (maxw > 0 && depth * 3 > maxw)
+        first = depth - (maxw / 3 > 1 ? maxw / 3 : 1);
+    for (d = first; d < depth - 1; d++)
         append(buf, n, &len, glyph_tree((r->cont >> d) & 1ULL ? TREE_VERT
                                                                : TREE_GAP, 0));
     append(buf, n, &len, glyph_tree(r->last ? TREE_ELL : TREE_TEE,
@@ -272,7 +274,8 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
                 char pre[TREE_DEPTH_MAX * 9 + 8];
                 int pw;
 
-                procs_tree_prefix((size_t)idx, pre, sizeof pre);
+                /* deep trees keep at least half the cell for the name */
+                procs_tree_prefix((size_t)idx, w / 2, pre, sizeof pre);
                 pw = cv_text(x, y, w, pre, theme_style(ROLE_TREE));
                 x += pw;
                 w -= pw;

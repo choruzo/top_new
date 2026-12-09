@@ -99,7 +99,8 @@ int ui_select_pid(const snapshot_t *s, int pid);
 size_t procs_rows(void);                         /* tree or view rows */
 const proc_t *procs_row(const snapshot_t *s, size_t i);
 int procs_row_of(const snapshot_t *s, int pid);   /* -1 if not shown    */
-/* Tree prefix of row i ("│  ├─ "), "" outside tree mode. */
-const char *procs_tree_prefix(size_t i, char *buf, size_t n);
+/* Tree prefix of row i ("│  ├─ "), "" outside tree mode. maxw > 0 limits
+ * it to about that many cells by leaving out the outermost levels. */
+const char *procs_tree_prefix(size_t i, int maxw, char *buf, size_t n);
 
 #endif /* MTOP_PANEL_H */
