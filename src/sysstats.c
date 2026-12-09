@@ -1,50 +1,1007 @@
 /*
- * sysstats.c - phase 6 contract stub: every source empty, no history
- * values. The data side replaces it.
+ * sysstats.c - system-wide sources for the phase 6 panels: block devices,
+ * network interfaces, pressure stall information, temperatures and per-cgroup
+ * totals. Each source is read only when a panel or the history asks for it.
+ *
+ * Everything lives in module statics (mtop is single-threaded and expects one
+ * sysstats_t). Arrays only grow: after the first few frames a steady state
+ * does not allocate. Previous samples are kept per device/interface name and
+ * dropped when the device disappears, so a replugged USB disk starts again
+ * with its first-frame rates (-1).
  */
-#include <string.h>
+#define _GNU_SOURCE
 
 #include "sysstats.h"
 
-static const char *root = "/sys";
-static const char *const names[] = {
-    "cpu", "mem", "swap", "load", "net.rx", "net.tx", "disk.rd", "disk.wr",
-    "psi.cpu", "psi.mem", "psi.io", "temp"
-};
-static const char *const units[] = {
-    "%", "%", "%", "", "B/s", "B/s", "B/s", "B/s", "%", "%", "%", "C"
-};
-#define NMETRICS ((int)(sizeof names / sizeof names[0]))
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-void sysstats_init(sysstats_t *ss) { memset(ss, 0, sizeof *ss); }
-void sysstats_free(sysstats_t *ss) { memset(ss, 0, sizeof *ss); }
+#include "procinfo.h"
+#include "util.h"
+
+#define IO_BUF_SIZE 131072      /* one read of diskstats              */
+#define NET_BUF_SIZE 65536      /* one read of net/dev                */
+#define TEMP_REDISCOVER 30.0    /* seconds between hwmon rescans      */
+#define NET_OPER_PERIOD 5.0     /* seconds between operstate reads    */
+
+/* ------------------------------------------------------------------ */
+/* sysfs root                                                          */
+/* ------------------------------------------------------------------ */
+
+static char g_sys_root[MTOP_PATH_MAX] = "/sys";
+static int g_sys_root_ready;
+static int g_sys_root_dirty;    /* caches that depend on the root      */
+
+void sys_root_set(const char *root)
+{
+    size_t len;
+
+    if (!root || !*root)
+        root = "/sys";
+    len = strlen(root);
+    if (len >= sizeof g_sys_root)
+        len = sizeof g_sys_root - 1;
+    if (strncmp(g_sys_root, root, len) != 0 || g_sys_root[len] != '\0') {
+        memcpy(g_sys_root, root, len);
+        g_sys_root[len] = '\0';
+        while (len > 1 && g_sys_root[len - 1] == '/')
+            g_sys_root[--len] = '\0';
+        g_sys_root_dirty = 1;
+    }
+    g_sys_root_ready = 1;
+}
+
+const char *sys_root(void)
+{
+    if (!g_sys_root_ready) {
+        const char *env = getenv("MTOP_SYS_ROOT");
+
+        sys_root_set(env && *env ? env : "/sys");
+    }
+    return g_sys_root;
+}
+
+static int sys_path(char *buf, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int n, m;
+
+    n = snprintf(buf, cap, "%s/", sys_root());
+    if (n < 0 || (size_t)n >= cap)
+        return -1;
+    va_start(ap, fmt);
+    m = vsnprintf(buf + n, cap - (size_t)n, fmt, ap);
+    va_end(ap);
+    if (m < 0 || (size_t)m >= cap - (size_t)n)
+        return -1;
+    return 0;
+}
+
+/* Same formatting without the sysfs prefix, for paths built during discovery. */
+static int fmt_path(char *buf, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsnprintf(buf, cap, fmt, ap);
+    va_end(ap);
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
+}
+
+/* Bounded string copy: the source may be longer than the field. */
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* Read a number (millidegrees, mainly) from a small sysfs file. */
+static int read_double_file(const char *path, double *out)
+{
+    char buf[64];
+    char *end;
+    double v;
+
+    if (slurp(path, buf, sizeof buf) < 0)
+        return -1;
+    v = strtod(buf, &end);
+    if (end == buf)
+        return -1;
+    *out = v;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* private state                                                       */
+/* ------------------------------------------------------------------ */
+
+/* Capacities live here because the public structs only carry the counts. */
+static int g_cap_disks, g_cap_nets, g_cap_temps, g_cap_cgroups;
+
+static void reset_sources(void);
+
+/* ------------------------------------------------------------------ */
+/* disks                                                               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char name[32];
+    unsigned long long rd, wr, rd_iops, wr_iops, io_ticks;
+    double t;
+    int have;
+    int whole;          /* result of <sys_root>/block/<name>            */
+    int whole_known;
+    int seen;
+} disk_prev_t;
+
+static disk_prev_t *g_dprev;
+static int g_ndprev, g_capdprev;
+
+static disk_prev_t *disk_prev_get(const char *name)
+{
+    disk_prev_t *e;
+    int i;
+
+    for (i = 0; i < g_ndprev; i++) {
+        if (strcmp(g_dprev[i].name, name) == 0) {
+            g_dprev[i].seen = 1;
+            return &g_dprev[i];
+        }
+    }
+
+    if (g_ndprev == g_capdprev) {
+        int cap = g_capdprev ? g_capdprev * 2 : 32;
+        disk_prev_t *p = realloc(g_dprev, (size_t)cap * sizeof *p);
+
+        if (!p)
+            return NULL;
+        g_dprev = p;
+        g_capdprev = cap;
+    }
+    e = &g_dprev[g_ndprev++];
+    memset(e, 0, sizeof *e);
+    copy_str(e->name, sizeof e->name, name);
+    e->seen = 1;
+    return e;
+}
+
+static void disk_prev_prune(void)
+{
+    int i = 0;
+
+    while (i < g_ndprev) {
+        if (!g_dprev[i].seen) {
+            memmove(&g_dprev[i], &g_dprev[i + 1],
+                    (size_t)(g_ndprev - i - 1) * sizeof *g_dprev);
+            g_ndprev--;
+        } else {
+            g_dprev[i].seen = 0;
+            i++;
+        }
+    }
+}
+
+static int ensure_disks(sysstats_t *ss, int n)
+{
+    if (n <= g_cap_disks)
+        return 0;
+    if (n > 0) {
+        int cap = g_cap_disks ? g_cap_disks : 8;
+        disk_stat_t *p;
+
+        while (cap < n)
+            cap *= 2;
+        p = realloc(ss->disks, (size_t)cap * sizeof *p);
+        if (!p)
+            return -1;
+        ss->disks = p;
+        g_cap_disks = cap;
+    }
+    return 0;
+}
+
+static int disk_is_whole(const char *name)
+{
+    char path[MTOP_PATH_MAX];
+    struct stat st;
+
+    if (sys_path(path, sizeof path, "block/%s", name) != 0)
+        return 0;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void disk_refresh(sysstats_t *ss, double now)
+{
+    static char buf[IO_BUF_SIZE];
+    char *line, *save = NULL;
+    int i;
+
+    ss->ndisks = 0;
+    for (i = 0; i < g_ndprev; i++)
+        g_dprev[i].seen = 0;
+
+    {
+        char path[MTOP_PATH_MAX];
+
+        if (proc_path(path, sizeof path, "diskstats") != 0)
+            return;
+        if (slurp(path, buf, sizeof buf) < 0)
+            return;
+    }
+
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        unsigned major, minor;
+        char name[64];
+        unsigned long long f[11];
+        disk_prev_t *e;
+        disk_stat_t *out;
+        double dt;
+
+        if (sscanf(line, "%u %u %63s "
+                         "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu"
+                         " %llu",
+                   &major, &minor, name, &f[0], &f[1], &f[2], &f[3],
+                   &f[4], &f[5], &f[6], &f[7], &f[8], &f[9], &f[10]) < 14)
+            continue;
+        (void)major;
+        (void)minor;
+        if (strncmp(name, "loop", 4) == 0 || strncmp(name, "ram", 3) == 0)
+            continue;
+
+        e = disk_prev_get(name);
+        if (!e)
+            break;
+        if (!e->whole_known) {
+            e->whole = disk_is_whole(name);
+            e->whole_known = 1;
+        }
+        if (!e->whole)
+            continue;
+
+        if (ensure_disks(ss, ss->ndisks + 1) != 0)
+            break;
+        out = &ss->disks[ss->ndisks++];
+        memset(out, 0, sizeof *out);
+        copy_str(out->name, sizeof out->name, name);
+        out->rd_bytes = f[2] * 512ULL;
+        out->wr_bytes = f[6] * 512ULL;
+
+        dt = now - e->t;
+        if (!e->have) {
+            out->rd_bps = out->wr_bps = -1.0;
+            out->rd_iops = out->wr_iops = -1.0;
+            out->util = 0.0;
+        } else if (dt <= 0.0) {
+            out->rd_bps = out->wr_bps = 0.0;
+            out->rd_iops = out->wr_iops = 0.0;
+            out->util = 0.0;
+        } else {
+            /* A decreasing counter is a reset (USB replug, driver reload):
+             * report 0 for that counter instead of a huge negative rate. */
+            out->rd_bps = f[2] >= e->rd ? (double)(f[2] - e->rd) * 512.0 / dt
+                                        : 0.0;
+            out->wr_bps = f[6] >= e->wr ? (double)(f[6] - e->wr) * 512.0 / dt
+                                        : 0.0;
+            out->rd_iops = f[0] >= e->rd_iops
+                               ? (double)(f[0] - e->rd_iops) / dt : 0.0;
+            out->wr_iops = f[4] >= e->wr_iops
+                               ? (double)(f[4] - e->wr_iops) / dt : 0.0;
+            if (f[9] >= e->io_ticks) {
+                double util = (double)(f[9] - e->io_ticks) /
+                              (dt * 1000.0) * 100.0;
+
+                if (util < 0.0)
+                    util = 0.0;
+                else if (util > 100.0)
+                    util = 100.0;
+                out->util = util;
+            } else {
+                out->util = 0.0;
+            }
+        }
+
+        e->rd = f[2];
+        e->wr = f[6];
+        e->rd_iops = f[0];
+        e->wr_iops = f[4];
+        e->io_ticks = f[9];
+        e->t = now;
+        e->have = 1;
+    }
+
+    disk_prev_prune();
+}
+
+/* ------------------------------------------------------------------ */
+/* network interfaces                                                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char name[32];
+    unsigned long long rx_bytes, rx_packets, rx_errs, rx_drop;
+    unsigned long long tx_bytes, tx_packets, tx_errs, tx_drop;
+    double t;
+    double op_at;
+    int have;
+    int up, up_valid;
+    int seen;
+} net_prev_t;
+
+static net_prev_t *g_nprev;
+static int g_nnprev, g_capnprev;
+
+static net_prev_t *net_prev_get(const char *name)
+{
+    net_prev_t *e;
+    int i;
+
+    for (i = 0; i < g_nnprev; i++) {
+        if (strcmp(g_nprev[i].name, name) == 0) {
+            g_nprev[i].seen = 1;
+            return &g_nprev[i];
+        }
+    }
+
+    if (g_nnprev == g_capnprev) {
+        int cap = g_capnprev ? g_capnprev * 2 : 16;
+        net_prev_t *p = realloc(g_nprev, (size_t)cap * sizeof *p);
+
+        if (!p)
+            return NULL;
+        g_nprev = p;
+        g_capnprev = cap;
+    }
+    e = &g_nprev[g_nnprev++];
+    memset(e, 0, sizeof *e);
+    copy_str(e->name, sizeof e->name, name);
+    e->seen = 1;
+    return e;
+}
+
+static void net_prev_prune(void)
+{
+    int i = 0;
+
+    while (i < g_nnprev) {
+        if (!g_nprev[i].seen) {
+            memmove(&g_nprev[i], &g_nprev[i + 1],
+                    (size_t)(g_nnprev - i - 1) * sizeof *g_nprev);
+            g_nnprev--;
+        } else {
+            g_nprev[i].seen = 0;
+            i++;
+        }
+    }
+}
+
+static int ensure_nets(sysstats_t *ss, int n)
+{
+    if (n <= g_cap_nets)
+        return 0;
+    if (n > 0) {
+        int cap = g_cap_nets ? g_cap_nets : 8;
+        net_stat_t *p;
+
+        while (cap < n)
+            cap *= 2;
+        p = realloc(ss->nets, (size_t)cap * sizeof *p);
+        if (!p)
+            return -1;
+        ss->nets = p;
+        g_cap_nets = cap;
+    }
+    return 0;
+}
+
+/* Read operstate at most every NET_OPER_PERIOD seconds. */
+static int net_operstate(net_prev_t *e, double now)
+{
+    char path[MTOP_PATH_MAX], buf[32];
+
+    if (e->up_valid && now - e->op_at < NET_OPER_PERIOD)
+        return e->up;
+
+    if (sys_path(path, sizeof path, "class/net/%s/operstate", e->name) == 0 &&
+        slurp(path, buf, sizeof buf) >= 0) {
+        size_t len = strlen(buf);
+
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                           buf[len - 1] == ' '))
+            buf[--len] = '\0';
+        if (strcmp(buf, "up") == 0)
+            e->up = 1;
+        else if (strcmp(buf, "down") == 0)
+            e->up = 0;
+        else
+            e->up = -1; /* "unknown" and anything else */
+    } else {
+        e->up = -1;
+    }
+    e->up_valid = 1;
+    e->op_at = now;
+    return e->up;
+}
+
+static void net_fill(net_stat_t *out, const net_prev_t *e, const net_prev_t *prev,
+                     double now, int up)
+{
+    double dt = now - prev->t;
+
+    memset(out, 0, sizeof *out);
+    copy_str(out->name, sizeof out->name, e->name);
+    out->rx_bytes = e->rx_bytes;
+    out->tx_bytes = e->tx_bytes;
+    out->rx_errs = e->rx_errs;
+    out->tx_errs = e->tx_errs;
+    out->rx_drop = e->rx_drop;
+    out->tx_drop = e->tx_drop;
+    out->up = up;
+
+    if (!prev->have) {
+        out->rx_bps = out->tx_bps = -1.0;
+        out->rx_pps = out->tx_pps = -1.0;
+        return;
+    }
+    if (dt <= 0.0) {
+        out->rx_bps = out->tx_bps = 0.0;
+        out->rx_pps = out->tx_pps = 0.0;
+        return;
+    }
+
+    out->rx_bps = e->rx_bytes >= prev->rx_bytes
+                      ? (double)(e->rx_bytes - prev->rx_bytes) / dt : 0.0;
+    out->tx_bps = e->tx_bytes >= prev->tx_bytes
+                      ? (double)(e->tx_bytes - prev->tx_bytes) / dt : 0.0;
+    out->rx_pps = e->rx_packets >= prev->rx_packets
+                      ? (double)(e->rx_packets - prev->rx_packets) / dt : 0.0;
+    out->tx_pps = e->tx_packets >= prev->tx_packets
+                      ? (double)(e->tx_packets - prev->tx_packets) / dt : 0.0;
+}
+
+static void net_refresh(sysstats_t *ss, double now)
+{
+    static char buf[NET_BUF_SIZE];
+    char path[MTOP_PATH_MAX];
+    char *line, *save = NULL;
+    net_stat_t lo;
+    int have_lo = 0;
+    int i;
+
+    ss->nnets = 0;
+    for (i = 0; i < g_nnprev; i++)
+        g_nprev[i].seen = 0;
+
+    if (proc_path(path, sizeof path, "net/dev") != 0 ||
+        slurp(path, buf, sizeof buf) < 0)
+        return;
+
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char *colon = strchr(line, ':');
+        char name[64], *p;
+        unsigned long long f[12];
+        net_prev_t old, *e;
+        int up;
+
+        if (!colon)
+            continue;
+        *colon = '\0';
+        p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        copy_str(name, sizeof name, p);
+        {
+            size_t len = strlen(name);
+
+            while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '\t'))
+                name[--len] = '\0';
+        }
+        if (sscanf(colon + 1,
+                   "%llu %llu %llu %llu %llu %llu %llu %llu"
+                   " %llu %llu %llu %llu",
+                   &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7],
+                   &f[8], &f[9], &f[10], &f[11]) < 12)
+            continue;
+
+        e = net_prev_get(name);
+        if (!e)
+            break;
+        old = *e;
+        e->rx_bytes = f[0];
+        e->rx_packets = f[1];
+        e->rx_errs = f[2];
+        e->rx_drop = f[3];
+        e->tx_bytes = f[8];
+        e->tx_packets = f[9];
+        e->tx_errs = f[10];
+        e->tx_drop = f[11];
+        e->t = now;
+        e->have = 1;
+        up = net_operstate(e, now);
+
+        if (ensure_nets(ss, ss->nnets + 1) != 0)
+            break;
+        if (strcmp(name, "lo") == 0) {
+            net_fill(&lo, e, &old, now, up);
+            have_lo = 1;
+        } else {
+            net_fill(&ss->nets[ss->nnets++], e, &old, now, up);
+        }
+    }
+
+    /* "lo" always goes last, everything else keeps /proc/net/dev order. */
+    if (have_lo && ensure_nets(ss, ss->nnets + 1) == 0)
+        ss->nets[ss->nnets++] = lo;
+
+    net_prev_prune();
+}
+
+/* ------------------------------------------------------------------ */
+/* pressure stall information                                          */
+/* ------------------------------------------------------------------ */
+
+static void psi_read(psi_t *psi, const char *rel)
+{
+    char path[MTOP_PATH_MAX], buf[1024];
+    char *line, *save = NULL;
+
+    memset(psi, 0, sizeof *psi);
+    if (proc_path(path, sizeof path, "pressure/%s", rel) != 0 ||
+        slurp(path, buf, sizeof buf) < 0)
+        return;
+
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        double a = 0.0, b = 0.0, c = 0.0;
+
+        if (sscanf(line, "some avg10=%lf avg60=%lf avg300=%lf", &a, &b, &c) == 3) {
+            psi->some10 = a;
+            psi->some60 = b;
+            psi->some300 = c;
+            psi->have = 1;
+        } else if (sscanf(line, "full avg10=%lf avg60=%lf avg300=%lf",
+                          &a, &b, &c) == 3) {
+            psi->full10 = a;
+            psi->full60 = b;
+            psi->full300 = c;
+            psi->have = 1;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* temperatures                                                        */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char chip[32];
+    char label[48];
+    char input[MTOP_PATH_MAX];
+    double high, crit;
+} temp_prev_t;
+
+static temp_prev_t *g_tprev;
+static int g_ntprev, g_captprev;
+static double g_temp_disc_at = -1e9;
+static int g_temp_need_discover = 1;
+
+static void temp_read_attr(const char *dir, const char *prefix, const char *attr,
+                           double *out)
+{
+    char path[MTOP_PATH_MAX];
+    double v;
+
+    *out = 0.0;
+    if (fmt_path(path, sizeof path, "%s/%s%s", dir, prefix, attr) != 0)
+        return;
+    if (read_double_file(path, &v) == 0)
+        *out = v / 1000.0;
+}
+
+static void temp_add(const char *dir, const char *file, const char *chip)
+{
+    char prefix[64], path[MTOP_PATH_MAX], val[128];
+    temp_prev_t *t;
+
+    if (sscanf(file, "%63[^_]_input", prefix) != 1)
+        return;
+
+    if (g_ntprev == g_captprev) {
+        int cap = g_captprev ? g_captprev * 2 : 16;
+        temp_prev_t *p = realloc(g_tprev, (size_t)cap * sizeof *p);
+
+        if (!p)
+            return;
+        g_tprev = p;
+        g_captprev = cap;
+    }
+    t = &g_tprev[g_ntprev];
+    memset(t, 0, sizeof *t);
+    copy_str(t->chip, sizeof t->chip, chip);
+    if (fmt_path(t->input, sizeof t->input, "%s/%s", dir, file) != 0)
+        return;
+
+    if (fmt_path(path, sizeof path, "%s/%s_label", dir, prefix) == 0 &&
+        slurp(path, val, sizeof val) >= 0) {
+        size_t n = strlen(val);
+
+        while (n > 0 && (val[n - 1] == '\n' || val[n - 1] == '\r'))
+            val[--n] = '\0';
+        copy_str(t->label, sizeof t->label, val);
+    } else {
+        copy_str(t->label, sizeof t->label, prefix);
+    }
+
+    /* tempN_max first (that is what sensors document as the high limit),
+     * then tempN_high on chips that only expose the older name. */
+    temp_read_attr(dir, prefix, "_max", &t->high);
+    if (t->high == 0.0) {
+        double v;
+
+        temp_read_attr(dir, prefix, "_high", &v);
+        if (v != 0.0)
+            t->high = v;
+    }
+    temp_read_attr(dir, prefix, "_crit", &t->crit);
+    g_ntprev++;
+}
+
+static int cmp_temp_prev(const void *a, const void *b)
+{
+    const temp_prev_t *x = a, *y = b;
+    int r = strcmp(x->chip, y->chip);
+
+    return r != 0 ? r : strcmp(x->label, y->label);
+}
+
+static void temp_discover(double now)
+{
+    char base[MTOP_PATH_MAX];
+    DIR *hd;
+    struct dirent *de;
+
+    g_ntprev = 0;
+    g_temp_disc_at = now;
+    g_temp_need_discover = 0;
+
+    if (sys_path(base, sizeof base, "class/hwmon") != 0)
+        return;
+    hd = opendir(base);
+    if (!hd)
+        return;
+
+    while ((de = readdir(hd)) != NULL) {
+        char dir[MTOP_PATH_MAX], path[MTOP_PATH_MAX], chip[32];
+        DIR *sd;
+        struct dirent *sf;
+
+        if (strncmp(de->d_name, "hwmon", 5) != 0)
+            continue;
+        if (fmt_path(dir, sizeof dir, "%s/%s", base, de->d_name) != 0)
+            continue;
+
+        copy_str(chip, sizeof chip, de->d_name);
+        if (fmt_path(path, sizeof path, "%s/name", dir) == 0 &&
+            slurp(path, path, sizeof path) >= 0) {
+            size_t n = strlen(path);
+
+            while (n > 0 && (path[n - 1] == '\n' || path[n - 1] == '\r'))
+                path[--n] = '\0';
+            if (path[0])
+                copy_str(chip, sizeof chip, path);
+        }
+
+        sd = opendir(dir);
+        if (!sd)
+            continue;
+        while ((sf = readdir(sd)) != NULL) {
+            size_t len = strlen(sf->d_name);
+
+            if (strncmp(sf->d_name, "temp", 4) != 0 || len < 11 ||
+                strcmp(sf->d_name + len - 6, "_input") != 0)
+                continue;
+            temp_add(dir, sf->d_name, chip);
+        }
+        closedir(sd);
+    }
+    closedir(hd);
+
+    if (g_ntprev > 1)
+        qsort(g_tprev, (size_t)g_ntprev, sizeof *g_tprev, cmp_temp_prev);
+}
+
+static int ensure_temps(sysstats_t *ss, int n)
+{
+    if (n <= g_cap_temps)
+        return 0;
+    if (n > 0) {
+        int cap = g_cap_temps ? g_cap_temps : 8;
+        temp_stat_t *p;
+
+        while (cap < n)
+            cap *= 2;
+        p = realloc(ss->temps, (size_t)cap * sizeof *p);
+        if (!p)
+            return -1;
+        ss->temps = p;
+        g_cap_temps = cap;
+    }
+    return 0;
+}
+
+static void temp_refresh(sysstats_t *ss, double now)
+{
+    int i;
+
+    if (g_temp_need_discover ||
+        now - g_temp_disc_at >= TEMP_REDISCOVER)
+        temp_discover(now);
+
+    ss->ntemps = 0;
+    for (i = 0; i < g_ntprev; i++) {
+        const temp_prev_t *t = &g_tprev[i];
+        char buf[64];
+        char *end;
+        double v;
+
+        if (slurp(t->input, buf, sizeof buf) < 0) {
+            /* The sensor vanished (or the read failed once): rescan on the
+             * next refresh and drop it from this frame. */
+            g_temp_need_discover = 1;
+            continue;
+        }
+        v = strtod(buf, &end);
+        if (end == buf)
+            continue;
+        if (ensure_temps(ss, ss->ntemps + 1) != 0)
+            break;
+        memset(&ss->temps[ss->ntemps], 0, sizeof *ss->temps);
+        copy_str(ss->temps[ss->ntemps].chip, sizeof ss->temps[0].chip,
+                 t->chip);
+        copy_str(ss->temps[ss->ntemps].label, sizeof ss->temps[0].label,
+                 t->label);
+        ss->temps[ss->ntemps].celsius = v / 1000.0;
+        ss->temps[ss->ntemps].high = t->high;
+        ss->temps[ss->ntemps].crit = t->crit;
+        ss->ntemps++;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* per-cgroup totals                                                   */
+/* ------------------------------------------------------------------ */
+
+static int *g_cghash;
+static size_t g_cghashcap;
+static int g_cghash_ok;
+
+static size_t cg_hash(const char *s)
+{
+    unsigned long long h = 1469598103934665603ULL;
+
+    while (*s) {
+        h ^= (unsigned char)*s++;
+        h *= 1099511628211ULL;
+    }
+    return (size_t)h;
+}
+
+static int cg_hash_prepare(size_t nprocs)
+{
+    size_t cap = 64;
+
+    while (cap < nprocs * 2 + 1) {
+        if (cap > ((size_t)-1) / 2)
+            return -1;
+        cap *= 2;
+    }
+    if (cap > g_cghashcap) {
+        int *p = realloc(g_cghash, cap * sizeof *p);
+
+        if (!p) {
+            g_cghash_ok = 0;
+            return -1;
+        }
+        g_cghash = p;
+        g_cghashcap = cap;
+    }
+    memset(g_cghash, 0, g_cghashcap * sizeof *g_cghash);
+    g_cghash_ok = 1;
+    return 0;
+}
+
+static int ensure_cgroups(sysstats_t *ss, int n)
+{
+    if (n <= g_cap_cgroups)
+        return 0;
+    if (n > 0) {
+        int cap = g_cap_cgroups ? g_cap_cgroups : 16;
+        cg_stat_t *p;
+
+        while (cap < n)
+            cap *= 2;
+        p = realloc(ss->cgroups, (size_t)cap * sizeof *p);
+        if (!p)
+            return -1;
+        ss->cgroups = p;
+        g_cap_cgroups = cap;
+    }
+    return 0;
+}
+
+static cg_stat_t *cg_entry(sysstats_t *ss, const char *name)
+{
+    size_t h, i;
+
+    if (g_cghash_ok) {
+        h = cg_hash(name) & (g_cghashcap - 1);
+        for (i = 0; i < g_cghashcap; i++) {
+            int slot = g_cghash[h];
+
+            if (!slot) {
+                int idx = ss->ncgroups;
+
+                if (ensure_cgroups(ss, idx + 1) != 0)
+                    return NULL;
+                memset(&ss->cgroups[idx], 0, sizeof ss->cgroups[idx]);
+                copy_str(ss->cgroups[idx].name, sizeof ss->cgroups[idx].name,
+                         name);
+                ss->ncgroups++;
+                g_cghash[h] = idx + 1;
+                return &ss->cgroups[idx];
+            }
+            if (strcmp(ss->cgroups[slot - 1].name, name) == 0)
+                return &ss->cgroups[slot - 1];
+            h = (h + 1) & (g_cghashcap - 1);
+        }
+        return NULL; /* table full: should not happen after prepare() */
+    }
+
+    for (i = 0; i < (size_t)ss->ncgroups; i++)
+        if (strcmp(ss->cgroups[i].name, name) == 0)
+            return &ss->cgroups[i];
+    {
+        int idx = ss->ncgroups;
+
+        if (ensure_cgroups(ss, idx + 1) != 0)
+            return NULL;
+        memset(&ss->cgroups[idx], 0, sizeof ss->cgroups[idx]);
+        copy_str(ss->cgroups[idx].name, sizeof ss->cgroups[idx].name,
+                 name);
+        ss->ncgroups++;
+        return &ss->cgroups[idx];
+    }
+}
+
+static int cmp_cg(const void *a, const void *b)
+{
+    const cg_stat_t *x = a, *y = b;
+
+    if (x->cpu != y->cpu)
+        return x->cpu > y->cpu ? -1 : 1;
+    if (x->rss != y->rss)
+        return x->rss > y->rss ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static void cgroups_refresh(sysstats_t *ss, const snapshot_t *s)
+{
+    size_t i;
+
+    ss->ncgroups = 0;
+    if (!s || s->nprocs == 0)
+        return;
+    if (cg_hash_prepare(s->nprocs) != 0) {
+        /* The hash could not grow; fall back to a linear search. */
+        g_cghash_ok = 0;
+    }
+
+    for (i = 0; i < s->nprocs; i++) {
+        const proc_t *p = &s->procs[i];
+        const char *name;
+        cg_stat_t *cg;
+        int leader;
+
+        if (p->flags & PROC_F_KTHREAD)
+            continue;
+        /*
+         * RSS and the process count belong to the thread group. In the
+         * global thread view (PROC_NEED_THREADS) every row repeats the
+         * process RSS, so only the leader adds it; %CPU is per thread and is
+         * summed for every row. In the normal view tgid == pid.
+         */
+        leader = p->tgid == 0 || p->tgid == p->pid;
+        name = cgroup_get(p->pid, p->starttime);
+        if (!name || !*name)
+            name = "(none)";
+        cg = cg_entry(ss, name);
+        if (!cg)
+            break;
+        if (p->pcpu > 0.0)
+            cg->cpu += p->pcpu;
+        if (leader) {
+            cg->rss += p->rss;
+            cg->nprocs++;
+        }
+    }
+
+    if (ss->ncgroups > 1)
+        qsort(ss->cgroups, (size_t)ss->ncgroups, sizeof *ss->cgroups, cmp_cg);
+}
+
+/* ------------------------------------------------------------------ */
+/* public entry points                                                 */
+/* ------------------------------------------------------------------ */
+
+static void reset_sources(void)
+{
+    free(g_dprev);
+    g_dprev = NULL;
+    g_ndprev = g_capdprev = 0;
+    free(g_nprev);
+    g_nprev = NULL;
+    g_nnprev = g_capnprev = 0;
+    free(g_tprev);
+    g_tprev = NULL;
+    g_ntprev = g_captprev = 0;
+    g_temp_disc_at = -1e9;
+    g_temp_need_discover = 1;
+    free(g_cghash);
+    g_cghash = NULL;
+    g_cghashcap = 0;
+    g_cghash_ok = 0;
+}
+
+void sysstats_init(sysstats_t *ss)
+{
+    memset(ss, 0, sizeof *ss);
+    reset_sources();
+    g_sys_root_dirty = 0;
+}
+
+void sysstats_free(sysstats_t *ss)
+{
+    free(ss->disks);
+    free(ss->nets);
+    free(ss->temps);
+    free(ss->cgroups);
+    memset(ss, 0, sizeof *ss);
+    g_cap_disks = g_cap_nets = g_cap_temps = g_cap_cgroups = 0;
+    reset_sources();
+}
 
 void sysstats_refresh(sysstats_t *ss, const snapshot_t *s, unsigned need,
                       double now)
 {
-    (void)ss; (void)s; (void)need; (void)now;
+    if (g_sys_root_dirty) {
+        reset_sources();
+        g_sys_root_dirty = 0;
+    }
+
+    need &= SYS_NEED_MASK;
+    if (need & SYS_NEED_DISK)
+        disk_refresh(ss, now);
+    if (need & SYS_NEED_NET)
+        net_refresh(ss, now);
+    if (need & SYS_NEED_PSI) {
+        psi_read(&ss->psi_cpu, "cpu");
+        psi_read(&ss->psi_mem, "memory");
+        psi_read(&ss->psi_io, "io");
+    }
+    if (need & SYS_NEED_TEMP)
+        temp_refresh(ss, now);
+    if (need & SYS_NEED_CGROUPS)
+        cgroups_refresh(ss, s);
 }
-
-void sys_root_set(const char *r) { root = r; }
-const char *sys_root(void) { return root; }
-
-int hist_find(const char *name)
-{
-    int i;
-
-    for (i = 0; i < NMETRICS; i++)
-        if (strcmp(names[i], name) == 0)
-            return i;
-    return -1;
-}
-
-int hist_metrics(void) { return NMETRICS; }
-const char *hist_name(int id) { return id >= 0 && id < NMETRICS ? names[id] : ""; }
-const char *hist_unit(int id) { return id >= 0 && id < NMETRICS ? units[id] : ""; }
-void hist_enable(int id) { (void)id; }
-void hist_disable(int id) { (void)id; }
-unsigned hist_needs(void) { return 0; }
-void hist_push(const snapshot_t *s, const sysstats_t *ss) { (void)s; (void)ss; }
-int hist_count(int id) { (void)id; return 0; }
-double hist_value(int id, int k) { (void)id; (void)k; return 0.0; }
-void hist_free(void) {}
