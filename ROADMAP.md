@@ -348,17 +348,19 @@ de interfaz en paralelo:
 
 | Escenario | Antes (media) | Después (media) |
 |---|---|---|
-| vista por defecto (con SHR) | 7.73 ms | 7.42 ms |
-| sin SHR | 4.78 ms | 4.59 ms |
-| RSS máximo | 2.0–2.1 MB | 2.0 MB |
+| vista por defecto (con SHR) | 7.17 ms | 7.21 ms |
+| sin SHR | 4.59 ms | 4.57 ms |
+| RSS máximo | 2.0–2.1 MB | 2.0–2.1 MB |
 
+La diferencia queda por debajo del 1 %, dentro del ruido de la máquina.
 `ppid`/`flags` no añaden lecturas y `cmdline_gc()` sale enseguida mientras la
-caché está vacía, así que la diferencia es ruido. Coste de `cmdline_get()`
-para 50 procesos con línea de comandos (mediana de 3 ejecuciones):
+caché está vacía, así que no hay coste medible en `--bench`. Coste de
+`cmdline_get()` para 50 procesos con línea de comandos (mediana de 3
+ejecuciones):
 
 | Caso | 50 procesos | Por proceso |
 |---|---|---|
-| primer frame (caché fría, `openat` + `read`) | 275 µs | 5.5 µs |
+| primer frame (caché fría, `openat` + `read`) | 268 µs | 5.4 µs |
 | siguientes (caché caliente) | 0.21 µs | ~0.004 µs |
 
 ## Fase 3 — Árbol, control y seguimiento de PIDs (v0.5)
