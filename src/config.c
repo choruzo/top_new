@@ -38,6 +38,10 @@ void config_defaults(config_t *c)
     c->cmdline = CONFIG_OFF;
     c->hide_kthreads = CONFIG_OFF;
     c->tree = CONFIG_OFF;
+    c->nrules = 0;
+    c->dry_run = CONFIG_OFF;
+    c->guard_interval = 0.25;
+    c->guard_ttl = 3600.0;
 }
 
 /* Trim leading and trailing ASCII whitespace in place; returns the start. */
@@ -124,7 +128,8 @@ static int parse_delay(const char *v, double *out)
 /* Case for the "unknown key" hint. */
 static const char *const known_keys[] = {
     "layout", "columns", "sort", "delay", "colors", "ascii", "mouse", "theme",
-    "cmdline", "hide_kthreads", "user", "tree", "watch_pids", "watch_name"
+    "cmdline", "hide_kthreads", "user", "tree", "watch_pids", "watch_name", "rule", "dry_run", "guard_interval",
+    "guard_ttl"
 };
 
 static int edit_distance(const char *a, const char *b)
@@ -245,9 +250,10 @@ int config_set(config_t *c, const char *key, const char *value,
      * has no meaning here and would leave -1 in a boolean slot.
      */
     if (strcmp(key, "cmdline") == 0 || strcmp(key, "hide_kthreads") == 0 ||
-        strcmp(key, "tree") == 0) {
+        strcmp(key, "tree") == 0 || strcmp(key, "dry_run") == 0) {
         int *slot = (key[0] == 'c') ? &c->cmdline
-                  : (key[0] == 't') ? &c->tree : &c->hide_kthreads;
+                  : (key[0] == 't') ? &c->tree
+                  : (key[0] == 'd') ? &c->dry_run : &c->hide_kthreads;
         int v;
 
         if (parse_tristate(value, &v) != 0 || v == CONFIG_AUTO) {
@@ -263,6 +269,42 @@ int config_set(config_t *c, const char *key, const char *value,
 
     if (strcmp(key, "user") == 0)
         return copy_string(c->user, sizeof c->user, value, key, err, errcap);
+    /* each "rule" line adds one rule; the guard validates the syntax */
+    if (strcmp(key, "rule") == 0) {
+        if (c->nrules >= CONFIG_RULES_MAX) {
+            set_err(err, errcap, "too many rules (at most %d)",
+                    CONFIG_RULES_MAX);
+            return -1;
+        }
+        if (copy_string(c->rules[c->nrules], sizeof c->rules[0], value, key,
+                        err, errcap) != 0)
+            return -1;
+        c->nrules++;
+        return 0;
+    }
+    if (strcmp(key, "guard_interval") == 0 || strcmp(key, "guard_ttl") == 0) {
+        char *end;
+        double v = strtod(value, &end);
+        int ttl = (key[6] == 't');
+
+        while (*end == ' ' || *end == '\t')
+            end++;
+        if (*end == 's')
+            end++;
+        if (end == value || *end ||
+            (ttl ? (v < 1.0 || v > 7 * 86400.0) : (v < 0.05 || v > 60.0))) {
+            set_err(err, errcap, ttl
+                    ? "bad value for guard_ttl: '%s' (1 to 604800 seconds)"
+                    : "bad value for guard_interval: '%s' (0.05 to 60 seconds)",
+                    value);
+            return -1;
+        }
+        if (ttl)
+            c->guard_ttl = v;
+        else
+            c->guard_interval = v;
+        return 0;
+    }
     if (strcmp(key, "watch_name") == 0)
         return copy_string(c->watch_name, sizeof c->watch_name, value, key,
                            err, errcap);

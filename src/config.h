@@ -21,6 +21,10 @@ enum {
     CONFIG_COLOR_TRUE = 24       /* 24-bit "truecolor" */
 };
 
+/* Same limits as guard.h (GUARD_RULES_MAX, GUARD_TEXT_MAX). */
+#define CONFIG_RULES_MAX 32
+#define CONFIG_RULE_LEN  256
+
 /* Tri-state for options that default to auto-detection. */
 enum { CONFIG_AUTO = -1, CONFIG_OFF = 0, CONFIG_ON = 1 };
 
@@ -40,6 +44,12 @@ typedef struct {
     int tree;           /* OFF = flat list, ON = process tree (phase 3)    */
     char watch_pids[256]; /* PIDs to watch at startup, "1234,5678"        */
     char watch_name[64];  /* also watch processes whose name contains it  */
+    /* phase 4: guard rules ("rule = ..." may repeat; see guard.h) */
+    char rules[CONFIG_RULES_MAX][CONFIG_RULE_LEN];
+    int nrules;
+    int dry_run;          /* OFF / ON                                      */
+    double guard_interval;/* seconds between guard samples (0.05 .. 60)    */
+    double guard_ttl;     /* max life of a detached/headless guard, s      */
 } config_t;
 
 /* Fill c with the built-in defaults. */

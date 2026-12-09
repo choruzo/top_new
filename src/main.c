@@ -17,6 +17,7 @@
 #include "snapshot.h"
 #include "term.h"
 #include "ui.h"
+#include "guard.h"
 #include "util.h"
 #include "view.h"
 #include "watch.h"
@@ -53,6 +54,18 @@ static void usage(FILE *out)
         "  --cmdline        show the full command line instead of the process name\n"
         "  --hide-kthreads  hide kernel threads\n"
         "  --tree           start in tree view\n"
+        "\n"
+        "guard (rules that act on processes; see README):\n"
+        "  --rule RULE      add a rule, e.g. \"name:stress rss > 2G for 5s -> term\"\n"
+        "                   (may be repeated; also \"rule = ...\" in mtoprc)\n"
+        "  --dry-run        evaluate and log the rules, never act\n"
+        "  --guard          run the rules without a UI, logging to stderr\n"
+        "  --guard-interval S  seconds between guard samples (default 0.25)\n"
+        "  --ttl S          longest life of a headless or detached guard (default 3600)\n"
+        "  --guard-list     list guards left running in the background\n"
+        "  --guard-stop PID stop one of them\n"
+        "  mtop [options] -- CMD [ARGS]  launch CMD as a watched test\n"
+        "\n"
         "  -p PID[,PID...]  watch these processes (in batch mode, list only them)\n"
         "  --watch-name STR also watch processes whose name contains STR\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
@@ -165,6 +178,53 @@ static int setup_watch(const config_t *cfg, int batch)
     watch_set_name(cfg->watch_name);
     if (batch && (cfg->watch_pids[0] || cfg->watch_name[0]))
         view_set_only_watched(1);
+    return 0;
+}
+
+/* Load the configured rules into the guard. A bad rule is fatal, with
+ * the rule shown, like a bad layout. */
+static int setup_guard(const config_t *cfg)
+{
+    char err[256];
+    int i;
+
+    guard_set_dry_run(cfg->dry_run == CONFIG_ON);
+    guard_set_interval(cfg->guard_interval);
+    for (i = 0; i < cfg->nrules; i++)
+        if (guard_add(cfg->rules[i], err, sizeof err) < 0) {
+            fprintf(stderr, "mtop: rule '%s': %s\n", cfg->rules[i], err);
+            return -1;
+        }
+    return 0;
+}
+
+/* --guard-list / --guard-stop PID */
+static int guard_cli(int list, int stop_pid)
+{
+    char err[256];
+
+    if (stop_pid) {
+        if (guard_remote_stop(stop_pid, err, sizeof err) != 0) {
+            fprintf(stderr, "mtop: --guard-stop: %s\n", err);
+            return 1;
+        }
+        printf("stopped guard %d\n", stop_pid);
+    }
+    if (list) {
+        static guard_remote_t g[16];
+        int n = guard_remote_list(g, 16), i, j;
+
+        if (n == 0)
+            printf("no background guards in %s\n", guard_state_dir());
+        for (i = 0; i < n; i++) {
+            printf("guard %d, ttl %.0fs, %d rule%s\n", g[i].pid, g[i].ttl,
+                   g[i].nrules, g[i].nrules == 1 ? "" : "s");
+            for (j = 0; j < g[i].nrules; j++)
+                printf("  rule = %s\n", g[i].rules[j]);
+            if (g[i].last_log[0])
+                printf("  last: %s\n", g[i].last_log);
+        }
+    }
     return 0;
 }
 
@@ -281,7 +341,8 @@ int main(int argc, char **argv)
     enum {
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
-        OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME
+        OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
+        OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
@@ -299,6 +360,13 @@ int main(int argc, char **argv)
         { "tree",       no_argument,       NULL, OPT_TREE       },
         { "pid",        required_argument, NULL, 'p'            },
         { "watch-name", required_argument, NULL, OPT_WATCH_NAME },
+        { "rule",       required_argument, NULL, OPT_RULE       },
+        { "dry-run",    no_argument,       NULL, OPT_DRY_RUN    },
+        { "guard",      no_argument,       NULL, OPT_GUARD      },
+        { "guard-interval", required_argument, NULL, OPT_GUARD_INTERVAL },
+        { "ttl",        required_argument, NULL, OPT_TTL        },
+        { "guard-list", no_argument,       NULL, OPT_GUARD_LIST },
+        { "guard-stop", required_argument, NULL, OPT_GUARD_STOP },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
@@ -309,6 +377,11 @@ int main(int argc, char **argv)
     const char *opt_user = NULL, *opt_watch_name = NULL;
     char opt_pids[256] = "";
     int opt_tree = 0;
+    const char *opt_rules[CONFIG_RULES_MAX];
+    int n_opt_rules = 0, opt_dry_run = 0, opt_guard = 0, opt_guard_list = 0;
+    const char *opt_guard_interval = NULL, *opt_ttl = NULL;
+    long opt_guard_stop = 0;
+    char **child_argv = NULL;
     int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
@@ -333,6 +406,26 @@ int main(int argc, char **argv)
             break;
         case OPT_TREE: opt_tree = 1; break;
         case OPT_WATCH_NAME: opt_watch_name = optarg; break;
+        case OPT_RULE:
+            if (n_opt_rules >= CONFIG_RULES_MAX) {
+                fprintf(stderr, "mtop: --rule: at most %d rules\n",
+                        CONFIG_RULES_MAX);
+                return 1;
+            }
+            opt_rules[n_opt_rules++] = optarg;
+            break;
+        case OPT_DRY_RUN: opt_dry_run = 1; break;
+        case OPT_GUARD: opt_guard = 1; break;
+        case OPT_GUARD_INTERVAL: opt_guard_interval = optarg; break;
+        case OPT_TTL: opt_ttl = optarg; break;
+        case OPT_GUARD_LIST: opt_guard_list = 1; break;
+        case OPT_GUARD_STOP:
+            opt_guard_stop = atol(optarg);
+            if (opt_guard_stop <= 0) {
+                fprintf(stderr, "mtop: --guard-stop: bad PID '%s'\n", optarg);
+                return 1;
+            }
+            break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
@@ -350,6 +443,9 @@ int main(int argc, char **argv)
         default: usage(stderr); return 1;
         }
     }
+    /* anything left is the command of a watched test (mtop ... -- CMD) */
+    if (optind < argc)
+        child_argv = &argv[optind];
     if (proc_root_arg)
         proc_root_set(proc_root_arg);
 
@@ -375,6 +471,10 @@ int main(int argc, char **argv)
         (opt_pids[0] && apply_opt(&cfg, "-p", "watch_pids", opt_pids) != 0) ||
         (opt_watch_name &&
          apply_opt(&cfg, "--watch-name", "watch_name", opt_watch_name) != 0) ||
+        (opt_dry_run && apply_opt(&cfg, "--dry-run", "dry_run", "on") != 0) ||
+        (opt_guard_interval && apply_opt(&cfg, "--guard-interval",
+                                         "guard_interval", opt_guard_interval) != 0) ||
+        (opt_ttl && apply_opt(&cfg, "--ttl", "guard_ttl", opt_ttl) != 0) ||
         (opt_delay && apply_opt(&cfg, "-d", "delay", opt_delay) != 0) ||
         (opt_ascii && apply_opt(&cfg, "--ascii", "ascii", "on") != 0) ||
         (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
@@ -406,6 +506,41 @@ int main(int argc, char **argv)
     if (setup_watch(&cfg, batch) != 0)
         return 2;
 
+    /* guard: management commands, rules, launched test, headless mode */
+    guard_init();
+    if (opt_guard_list || opt_guard_stop)
+        return guard_cli(opt_guard_list, (int)opt_guard_stop);
+    {
+        int i;
+
+        for (i = 0; i < n_opt_rules; i++)
+            if (apply_opt(&cfg, "--rule", "rule", opt_rules[i]) != 0)
+                return 1;
+        if (setup_guard(&cfg) != 0)
+            return 2;
+    }
+    if (child_argv) {
+        int cpid = guard_spawn(child_argv, err, sizeof err);
+
+        if (cpid < 0) {
+            fprintf(stderr, "mtop: %s: %s\n", child_argv[0], err);
+            return 2;
+        }
+        watch_add(cpid, proc_starttime(cpid), NULL);
+    }
+    if (opt_guard) {
+        int rc;
+
+        if (guard_count() == 0) {
+            fprintf(stderr, "mtop: --guard needs at least one rule\n");
+            return 1;
+        }
+        rc = guard_run_headless(cfg.guard_ttl);
+        guard_free();
+        watch_free();
+        return rc;
+    }
+
     snapshot_init(&snap);
 
     if (batch) {
@@ -414,6 +549,13 @@ int main(int argc, char **argv)
         ui_init(1, 200, 24);
         for (i = 0; i < max_iter; i++) {
             collect(&snap);
+            if (guard_count() > 0) {
+                char line[GUARD_LINE_MAX];
+
+                guard_tick(mono());
+                while (guard_take_event(line, sizeof line))
+                    fprintf(stderr, "mtop: guard: %s\n", line);
+            }
             ui_draw(&snap);
             ui_render();
             if (i + 1 < max_iter)
@@ -586,6 +728,7 @@ int main(int argc, char **argv)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    guard_free();
     watch_free();
     user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
