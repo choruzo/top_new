@@ -19,6 +19,7 @@
 #include "ui.h"
 #include "guard.h"
 #include "procinfo.h"
+#include "sysstats.h"
 #include "util.h"
 #include "view.h"
 #include "watch.h"
@@ -72,6 +73,8 @@ static void usage(FILE *out)
         "  --watch-name STR also watch processes whose name contains STR\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
+        "  --sys-root DIR   read sysfs data (temperatures, disks) from DIR\n"
+        "                   (default /sys; MTOP_SYS_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
         "  --bench-draw N   time N frames drawn at 200x60 (nothing is written)\n"
         "  -h   this help\n"
@@ -230,12 +233,14 @@ static int guard_cli(int list, int stop_pid)
     return 0;
 }
 
+static sysstats_t g_sysstats;
+
 static void collect(snapshot_t *snap)
 {
     g_need = ui_needs();
     /* 'N' keeps the collector's own sort cheap (pids come in order);
      * the UI re-sorts by its column right after */
-    snapshot_refresh_ex(snap, 'N', g_need);
+    snapshot_refresh_ex(snap, 'N', g_need & ~SYS_NEED_MASK);
     /* drop command lines of processes that are gone, before the UI asks
      * for the visible ones */
     cmdline_gc(snap->procs, snap->nprocs);
@@ -243,6 +248,12 @@ static void collect(snapshot_t *snap)
     /* samples for watched processes, before the view (which can filter on
      * the watch list) is rebuilt */
     watch_update(snap);
+    /* system panels (disk, net, psi, temp, cgroups) and graph history:
+     * only the sources some panel or graph asks for are read */
+    sysstats_refresh(&g_sysstats, snap,
+                     (g_need | hist_needs()) & SYS_NEED_MASK, mono());
+    hist_push(snap, &g_sysstats);
+    snap->sys = &g_sysstats;
     ui_snapshot_ready(snap);
 }
 
@@ -359,6 +370,8 @@ static int run_bench_draw(long frames)
     snapshot_free(&snap);
     cmdline_free();
     cgroup_free();
+    sysstats_free(&g_sysstats);
+    hist_free();
     user_cache_free();
     return 0;
 }
@@ -370,10 +383,12 @@ int main(int argc, char **argv)
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
+        OPT_SYS_ROOT,
         OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
+        { "sys-root",   required_argument, NULL, OPT_SYS_ROOT   },
         { "bench",      required_argument, NULL, OPT_BENCH      },
         { "bench-draw", required_argument, NULL, OPT_BENCH_DRAW },
         { "config",     required_argument, NULL, OPT_CONFIG     },
@@ -400,7 +415,7 @@ int main(int argc, char **argv)
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
     };
-    const char *proc_root_arg = NULL;
+    const char *proc_root_arg = NULL, *sys_root_arg = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
     const char *opt_user = NULL, *opt_watch_name = NULL;
@@ -459,6 +474,7 @@ int main(int argc, char **argv)
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
+        case OPT_SYS_ROOT: sys_root_arg = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
         case OPT_CONFIG: opt_config = optarg; break;
@@ -478,6 +494,10 @@ int main(int argc, char **argv)
         child_argv = &argv[optind];
     if (proc_root_arg)
         proc_root_set(proc_root_arg);
+    if (!sys_root_arg)
+        sys_root_arg = getenv("MTOP_SYS_ROOT");
+    if (sys_root_arg && *sys_root_arg)
+        sys_root_set(sys_root_arg);
 
     /*
      * Precedence: defaults < mtoprc < command line. The file is loaded first
@@ -573,6 +593,7 @@ int main(int argc, char **argv)
     }
 
     snapshot_init(&snap);
+    sysstats_init(&g_sysstats);
 
     if (batch) {
         long i;
@@ -597,6 +618,8 @@ int main(int argc, char **argv)
         watch_free();
         cmdline_free();
     cgroup_free();
+    sysstats_free(&g_sysstats);
+    hist_free();
         user_cache_free();
         return 0;
     }
@@ -774,6 +797,8 @@ int main(int argc, char **argv)
     snapshot_free(&snap);
     cmdline_free();
     cgroup_free();
+    sysstats_free(&g_sysstats);
+    hist_free();
     guard_free();
     watch_free();
     user_cache_free();

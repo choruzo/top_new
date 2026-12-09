@@ -33,6 +33,8 @@ typedef struct {
     int ncpu;                   /* online CPUs                */
     cpu_core_t *cores;          /* one per cpuN line, in order */
     int ncores;                 /* 0 until the data is there   */
+    const struct sysstats *sys; /* phase 6 sources (sysstats.h);
+                                   NULL until the first refresh */
 } snapshot_t;
 
 /* Comparator over processes, for sorting by any column. */
