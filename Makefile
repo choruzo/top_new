@@ -1,5 +1,5 @@
 CC      ?= cc
-CFLAGS  ?= -O2 -Wall -Wextra -std=c11
+CFLAGS  ?= -O2 -Wall -Wextra -Werror -std=c11
 LDFLAGS ?=
 
 SRC := $(wildcard src/*.c)
@@ -26,7 +26,7 @@ else
 UNIT_CFLAGS := $(CFLAGS) -Isrc
 UNIT_DIR := build/unit
 endif
-UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores
+UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores $(UNIT_DIR)/test_proc
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -58,6 +58,10 @@ $(UNIT_DIR)/test_config: tests/unit/test_config.c src/config.c src/config.h
 $(UNIT_DIR)/test_cores: tests/unit/test_cores.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_cores.c $(UNIT_SRC)
+
+$(UNIT_DIR)/test_proc: tests/unit/test_proc.c src/proc.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_proc.c src/proc.c src/util.c
 
 test: $(TESTBIN) $(UNIT_BINS)
 	@BIN="$(TESTBIN)" sh tests/run.sh

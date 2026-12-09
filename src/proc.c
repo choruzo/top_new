@@ -98,6 +98,9 @@ static const char *skip_fields(const char *s, int n)
     return s;
 }
 
+/* PF_KTHREAD in field 9 (flags) of /proc/<pid>/stat. */
+#define STAT_PF_KTHREAD 0x00200000ULL
+
 /*
  * Parse fields 3 (state) to 24 (rss) of /proc/<pid>/stat. The comm may contain
  * spaces and parentheses, so everything starts after the *last* ')'.
@@ -126,7 +129,15 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
     p->state = *s;
     s++;
 
-    s = skip_fields(s, 10);             /* fields 4..13 */
+    /* Fields 4 (ppid) and 9 (flags) come from the same line, no extra read. */
+    if (!(s = parse_ull(s, &v)))        /* 4 */
+        return -1;
+    p->ppid = (int)v;
+    s = skip_fields(s, 4);              /* 5..8 */
+    if (!(s = parse_ull(s, &v)))        /* 9 */
+        return -1;
+    p->flags = (v & STAT_PF_KTHREAD) ? PROC_F_KTHREAD : 0;
+    s = skip_fields(s, 4);              /* 10..13 */
     if (!(s = parse_ull(s, &p->utime))) /* 14 */
         return -1;
     if (!(s = parse_ull(s, &p->stime))) /* 15 */
