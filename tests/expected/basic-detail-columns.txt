@@ -1,0 +1,14 @@
+Tasks: 8 total, 1 running, 6 sleeping, 0 stopped, 1 zombie
+%Cpu(s):  10.0 us,   5.0 sy,   0.0 ni,  85.0 id,   5.0 wa,   0.0 hi,   0.0 si,   0.0 st
+MiB Mem :      976.6 total,      195.3 free,      390.6 used,      390.6 buff/cache
+MiB Swap:      512.0 total,      256.0 free,      256.0 used.      585.9 avail Mem
+
+    PID    TGID   IO_R/s   IO_W/s   FDS      PSS     SWAP CGROUP               COMMAND
+      1       1        -        -     -        -        - -                    init
+      2       2        -        -     -        -        - -                    kthreadd
+      3       3        -        -     3      80k       7k user.slice/session-3 my (weird) proc
+      4       4        -        -     -        -        - -                    zombie
+      5       5        -        -     -        -        - -                    diskwait
+      6       6        -        -     -        -        - -                    bash
+      7       7        -        -     -        -        - -                    worker
+      8       8        -        -     -        -        - -                    idle

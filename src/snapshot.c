@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "cmdline.h"
+#include "procinfo.h"
 #include "util.h"
 
 static sysinfo_state_t g_sys;
@@ -49,6 +50,7 @@ void snapshot_init(snapshot_t *s)
 
 void snapshot_free(snapshot_t *s)
 {
+    cgroup_free();
     proc_list_free(&g_list);
     proc_state_free(&g_proc);
     cpu_lines_free(&g_stat_lines);
@@ -182,6 +184,7 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
     scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);
     /* One command-line cache sweep per frame, tied to this frame's processes. */
     cmdline_gc(g_list.items, g_list.n);
+    cgroup_gc(g_list.items, g_list.n);
     compute_proc_pct(&g_list, &g_proc, dt, s->mem.total, s->ncpu);
     proc_state_save(&g_proc, &g_list);
     g_proc.have_prev = 1;

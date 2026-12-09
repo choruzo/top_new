@@ -11,6 +11,8 @@
 #include "theme.h"
 #include "util.h"
 #include "view.h"
+#include "procinfo.h"
+#include <limits.h>
 
 /* ------------------------------------------------------------------ */
 /* formatters                                                          */
@@ -120,6 +122,58 @@ static int f_command(const proc_t *p, char *b, size_t n)
     return ROLE_DEFAULT;
 }
 
+static int f_tgid(const proc_t *p, char *b, size_t n)
+{
+    snprintf(b, n, "%d", p->tgid);
+    return ROLE_DEFAULT;
+}
+static int f_fds(const proc_t *p, char *b, size_t n)
+{
+    if (p->nfds < 0)
+        snprintf(b, n, "-");
+    else
+        snprintf(b, n, "%d", p->nfds);
+    return ROLE_DEFAULT;
+}
+static int f_pss(const proc_t *p, char *b, size_t n)
+{
+    if (p->pss == ULLONG_MAX)
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, p->pss);
+    return ROLE_DEFAULT;
+}
+static int f_swap(const proc_t *p, char *b, size_t n)
+{
+    if (p->swap == ULLONG_MAX)
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, p->swap);
+    return ROLE_DEFAULT;
+}
+static int f_io_r(const proc_t *p, char *b, size_t n)
+{
+    if (p->io_rrate < 0)
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, (unsigned long long)p->io_rrate);
+    return ROLE_DEFAULT;
+}
+static int f_io_w(const proc_t *p, char *b, size_t n)
+{
+    if (p->io_wrate < 0)
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, (unsigned long long)p->io_wrate);
+    return ROLE_DEFAULT;
+}
+static int f_cgroup(const proc_t *p, char *b, size_t n)
+{
+    const char *s = cgroup_get(p->pid, p->starttime);
+    snprintf(b, n, "%s", *s ? s : "-");
+    return ROLE_DEFAULT;
+}
+
 /* ------------------------------------------------------------------ */
 /* comparators (ascending; snapshot_sort_by breaks ties by pid)        */
 /* ------------------------------------------------------------------ */
@@ -132,6 +186,35 @@ static int c_ni(const proc_t *a, const proc_t *b) { return CMP(a->nice, b->nice)
 static int c_virt(const proc_t *a, const proc_t *b) { return CMP(a->vsize, b->vsize); }
 static int c_shr(const proc_t *a, const proc_t *b) { return CMP(a->shr, b->shr); }
 static int c_state(const proc_t *a, const proc_t *b) { return CMP(a->state, b->state); }
+
+static int c_tgid(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->tgid, b->tgid);
+}
+static int c_fds(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->nfds, b->nfds);
+}
+static int c_pss(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->pss == ULLONG_MAX ? 0 : a->pss + 1, b->pss == ULLONG_MAX ? 0 : b->pss + 1);
+}
+static int c_swap(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->swap == ULLONG_MAX ? 0 : a->swap + 1, b->swap == ULLONG_MAX ? 0 : b->swap + 1);
+}
+static int c_io_r(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->io_rrate, b->io_rrate);
+}
+static int c_io_w(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->io_wrate, b->io_wrate);
+}
+static int c_cgroup(const proc_t *a, const proc_t *b)
+{
+    return strcmp(cgroup_get(a->pid, a->starttime), cgroup_get(b->pid, b->starttime));
+}
 
 static int c_user(const proc_t *a, const proc_t *b)
 {
@@ -174,19 +257,26 @@ static int c_command(const proc_t *a, const proc_t *b)
 
 static const column_t TABLE[] = {
     /* id       title      w  align         prio need           desc */
-    { "pid",    "PID",     7, ALIGN_RIGHT,  1,   0,             0, f_pid,  c_pid  },
-    { "user",   "USER",    9, ALIGN_LEFT,   4,   0,             0, f_user, c_user },
-    { "pri",    "PR",      3, ALIGN_RIGHT, 11,   0,             1, f_pri,  c_pri  },
-    { "ni",     "NI",      3, ALIGN_RIGHT, 10,   0,             1, f_ni,   c_ni   },
-    { "virt",   "VIRT",    8, ALIGN_RIGHT,  8,   0,             1, f_virt, c_virt },
-    { "res",    "RES",     8, ALIGN_RIGHT,  5,   0,             1, f_res,  c_res  },
-    { "shr",    "SHR",     8, ALIGN_RIGHT,  9,   PROC_NEED_SHR, 1, f_shr,  c_shr  },
-    { "state",  "S",       1, ALIGN_LEFT,   6,   0,             0, f_state, c_state },
-    { "cpu",    "%CPU",    5, ALIGN_RIGHT,  2,   0,             1, f_cpu,  c_cpu  },
-    { "mem",    "%MEM",    5, ALIGN_RIGHT,  3,   0,             1, f_mem,  c_res  },
-    { "time",   "TIME+",   9, ALIGN_RIGHT,  7,   0,             1, f_time, c_time },
-    { "command", "COMMAND", 0, ALIGN_LEFT,  0,   0,             0, f_command, c_command },
-    { "threads", "THR",     4, ALIGN_RIGHT, 12,   0,             1, f_thr,  c_thr  },
+    {"pid", "PID", 7, ALIGN_RIGHT, 1, 0, 0, f_pid, c_pid},
+    {"user", "USER", 9, ALIGN_LEFT, 4, 0, 0, f_user, c_user},
+    {"pri", "PR", 3, ALIGN_RIGHT, 11, 0, 1, f_pri, c_pri},
+    {"ni", "NI", 3, ALIGN_RIGHT, 10, 0, 1, f_ni, c_ni},
+    {"virt", "VIRT", 8, ALIGN_RIGHT, 8, 0, 1, f_virt, c_virt},
+    {"res", "RES", 8, ALIGN_RIGHT, 5, 0, 1, f_res, c_res},
+    {"shr", "SHR", 8, ALIGN_RIGHT, 9, PROC_NEED_SHR, 1, f_shr, c_shr},
+    {"state", "S", 1, ALIGN_LEFT, 6, 0, 0, f_state, c_state},
+    {"cpu", "%CPU", 5, ALIGN_RIGHT, 2, 0, 1, f_cpu, c_cpu},
+    {"mem", "%MEM", 5, ALIGN_RIGHT, 3, 0, 1, f_mem, c_res},
+    {"time", "TIME+", 9, ALIGN_RIGHT, 7, 0, 1, f_time, c_time},
+    {"command", "COMMAND", 0, ALIGN_LEFT, 0, 0, 0, f_command, c_command},
+    {"threads", "THR", 4, ALIGN_RIGHT, 12, 0, 1, f_thr, c_thr},
+    {"tgid", "TGID", 7, ALIGN_RIGHT, 13, 0, 0, f_tgid, c_tgid},
+    {"io_r", "IO_R/s", 8, ALIGN_RIGHT, 14, PROC_NEED_IO, 1, f_io_r, c_io_r},
+    {"io_w", "IO_W/s", 8, ALIGN_RIGHT, 15, PROC_NEED_IO, 1, f_io_w, c_io_w},
+    {"fds", "FDS", 5, ALIGN_RIGHT, 16, PROC_NEED_FDS, 1, f_fds, c_fds},
+    {"pss", "PSS", 8, ALIGN_RIGHT, 17, PROC_NEED_SMAPS, 1, f_pss, c_pss},
+    {"swap", "SWAP", 8, ALIGN_RIGHT, 18, PROC_NEED_SMAPS, 1, f_swap, c_swap},
+    {"cgroup", "CGROUP", 20, ALIGN_LEFT, 19, PROC_NEED_CGROUP, 0, f_cgroup, c_cgroup},
 };
 #define NTABLE ((int)(sizeof TABLE / sizeof TABLE[0]))
 
@@ -210,7 +300,8 @@ static int find(const char *id, size_t len)
 
 const char *columns_known(void)
 {
-    return "pid user pri ni virt res shr state cpu mem time threads command";
+    return "pid user pri ni virt res shr state cpu mem time threads tgid io_r io_w fds pss swap "
+           "cgroup command";
 }
 
 int columns_configure(const char *spec, char *err, size_t errcap)

@@ -26,12 +26,13 @@ typedef struct {
                                              process; the owner process
                                              for a thread entry)        */
     int nfds;                             /* NEED_FDS, -1 unreadable  */
-    unsigned long long io_read, io_write; /* NEED_IO: read_bytes and
-                                             write_bytes, cumulative    */
+    unsigned long long io_read, io_write; /* NEED_IO: cumulative read_bytes /
+                                             write_bytes; ULLONG_MAX
+                                             when unknown              */
     double io_rrate, io_wrate;            /* NEED_IO: bytes/s since the
                                              previous frame, -1 unknown */
-    unsigned long long pss, swap;         /* NEED_SMAPS: bytes, from
-                                             smaps_rollup               */
+    unsigned long long pss, swap;         /* NEED_SMAPS: bytes; ULLONG_MAX
+                                             when unknown              */
     unsigned long long utime, stime;      /* cumulative ticks       */
     unsigned long long starttime;         /* ticks since boot       */
     unsigned long long vsize;             /* bytes                  */
@@ -43,6 +44,8 @@ typedef struct {
 typedef struct {
     int pid;
     unsigned long long starttime;
+    unsigned long long io_read, io_write;
+    double io_time;
     unsigned long long ticks;
 } prev_t;
 

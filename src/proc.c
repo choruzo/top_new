@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 #include "util.h"
+#include "procdata.h"
+#include <limits.h>
 
 void proc_list_init(proc_list_t *l)
 {
@@ -217,9 +219,10 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
 
     memset(p, 0, sizeof *p);
     p->pid = pid;
-    /* phase 5 contract defaults until the data side fills them */
     p->tgid = pid;
     p->nfds = -1;
+    p->pss = p->swap = ULLONG_MAX;
+    p->io_read = p->io_write = ULLONG_MAX;
     p->io_rrate = p->io_wrate = -1.0;
 
     memcpy(rel, name, namelen);
@@ -243,7 +246,21 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
         p->rss = res_pages * page_size;
         p->shr = shr_pages * page_size;
     }
-    /* PROC_NEED_CMDLINE and PROC_NEED_IO are reserved for later phases. */
+    if (need & (PROC_NEED_IO | PROC_NEED_SMAPS)) {
+        procinfo_t extra;
+        if ((need & PROC_NEED_IO) && pd_io(name, &extra) == PI_YES) {
+            p->io_read = extra.read_bytes;
+            p->io_write = extra.write_bytes;
+        }
+        if ((need & PROC_NEED_SMAPS) && pd_mem(name, &extra) == PI_YES) {
+            p->pss = extra.pss;
+            p->swap = extra.swap;
+        }
+    }
+    if (need & PROC_NEED_FDS)
+        p->nfds = proc_count_fds(pid);
+    if (need & PROC_NEED_CGROUP)
+        (void)cgroup_get(pid, p->starttime);
 
     if (proc_root_is_procfs()) {
         struct stat st;
@@ -274,6 +291,36 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
         }
     }
 
+    return 0;
+}
+
+/* Private task reader: stat only, owner identity and shared memory are
+ * supplied by the caller, without opening a status file for every thread. */
+int pd_task(int tgid, int tid, proc_t *p, int *processor)
+{
+    char path[64], buf[8192];
+    unsigned long long pages;
+    const char *rp, *field;
+    snprintf(path, sizeof path, "%d/task/%d/stat", tgid, tid);
+    if (slurp_at(proc_root_fd(), path, buf, sizeof buf) <= 0)
+        return -1;
+    memset(p, 0, sizeof *p);
+    p->pid = tid;
+    p->tgid = tgid;
+    p->nfds = -1;
+    p->pss = p->swap = p->io_read = p->io_write = ULLONG_MAX;
+    p->io_rrate = p->io_wrate = -1;
+    if (parse_stat(buf, p, &pages))
+        return -1;
+    p->rss = pages * (unsigned long long)sysconst()->page_size;
+    *processor = -1;
+    rp = strrchr(buf, ')');
+    field = skip_fields(rp + 2, 36); /* field 39 */
+    if (*skip_blanks(field)) {
+        long cpu;
+        if (parse_long(field, &cpu))
+            *processor = (int)cpu;
+    }
     return 0;
 }
 
@@ -363,6 +410,59 @@ static int append_proc(proc_list_t *l, const proc_t *p)
     return 0;
 }
 
+static int append_tasks(proc_list_t *l, const proc_t *owner, unsigned need)
+{
+    char path[64];
+    _Alignas(8) char buf[8192];
+    int fd;
+    snprintf(path, sizeof path, "%d/task", owner->pid);
+    fd = openat(proc_root_fd(), path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return append_proc(l, owner); /* raced or old fixture */
+    for (;;) {
+        long n = syscall(SYS_getdents64, fd, buf, sizeof buf), off = 0;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        while (off < n) {
+            const struct mtop_dirent64 *e = (const void *)(buf + off);
+            proc_t p;
+            int cpu;
+            if (e->d_reclen < offsetof(struct mtop_dirent64, d_name) + 1 || off + e->d_reclen > n)
+                break;
+            off += e->d_reclen;
+            if (!is_all_digits(e->d_name) || strlen(e->d_name) > 10)
+                continue;
+            if (pd_task(owner->pid, atoi(e->d_name), &p, &cpu))
+                continue;
+            if (need & PROC_NEED_CGROUP)
+                (void)cgroup_get(p.pid, p.starttime);
+            p.uid = owner->uid;
+            p.shr = owner->shr;
+            p.nfds = owner->nfds;
+            p.pss = owner->pss;
+            p.swap = owner->swap;
+            /* I/O is per task; do not duplicate aggregate process counters. */
+            if (need & PROC_NEED_IO) {
+                procinfo_t extra;
+                char base[64];
+                snprintf(base, sizeof base, "%d/task/%d", owner->pid, p.pid);
+                if (pd_io(base, &extra) == PI_YES) {
+                    p.io_read = extra.read_bytes;
+                    p.io_write = extra.write_bytes;
+                }
+            }
+            if (append_proc(l, &p)) {
+                close(fd);
+                return -1;
+            }
+        }
+    }
+    close(fd);
+    return 0;
+}
+
 int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
                   int *nzomb, unsigned need)
 {
@@ -420,7 +520,8 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
 
             if (read_proc_at(pid, de->d_name, namelen, &p, need) != 0)
                 continue;
-            if (append_proc(l, &p) != 0) {
+            if (((need & PROC_NEED_THREADS) ? append_tasks(l, &p, need) : append_proc(l, &p)) !=
+                0) {
                 close(fd);
                 return 0;
             }
@@ -478,12 +579,20 @@ void compute_proc_pct(proc_list_t *l, proc_state_t *st,
 {
     size_t i;
     double total_kb = (double)mem_total_kb;
+    double now = mono();
 
     for (i = 0; i < l->n; i++) {
         proc_t *p = &l->items[i];
         const prev_t *pv;
         unsigned long long ticks = p->utime + p->stime;
 
+        pv = find_prev(st, p->pid, p->starttime);
+        if (pv && pv->io_time > 0 && now > pv->io_time && p->io_read != ULLONG_MAX &&
+            pv->io_read != ULLONG_MAX && p->io_write != ULLONG_MAX && pv->io_write != ULLONG_MAX &&
+            p->io_read >= pv->io_read && p->io_write >= pv->io_write) {
+            p->io_rrate = (p->io_read - pv->io_read) / (now - pv->io_time);
+            p->io_wrate = (p->io_write - pv->io_write) / (now - pv->io_time);
+        }
         p->pcpu = 0.0;
         if (dt > 0) {
             pv = find_prev(st, p->pid, p->starttime);
@@ -506,6 +615,7 @@ void compute_proc_pct(proc_list_t *l, proc_state_t *st,
 void proc_state_save(proc_state_t *st, const proc_list_t *l)
 {
     size_t i;
+    double now = mono();
 
     if (st->n != l->n) {
         prev_t *np = realloc(st->items, (l->n ? l->n : 1) * sizeof *np);
@@ -514,6 +624,9 @@ void proc_state_save(proc_state_t *st, const proc_list_t *l)
         st->items = np;
     }
     for (i = 0; i < l->n; i++) {
+        st->items[i].io_read = l->items[i].io_read;
+        st->items[i].io_write = l->items[i].io_write;
+        st->items[i].io_time = now;
         st->items[i].pid = l->items[i].pid;
         st->items[i].starttime = l->items[i].starttime;
         st->items[i].ticks = l->items[i].utime + l->items[i].stime;

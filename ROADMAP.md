@@ -780,6 +780,67 @@ por su cuenta).
 Además: vista de hilos global (`H`) y nuevas columnas (`IO_R/s`, `IO_W/s`,
 `FDS`, `THR`, `PSS`, `SWAP`, `CGROUP`).
 
+### Estado de la fase 5 (parte de datos)
+
+Implementado el recolector selectivo de E/S, descriptores, PSS/swap, cgroup y
+hilos; el detalle completo en `procinfo.c`; la caché fija de cgroups y las
+columnas opcionales `tgid`, `io_r`, `io_w`, `fds`, `pss`, `swap` y `cgroup`.
+La configuración por defecto conserva su coste. Las muestras anteriores se
+identifican por `(pid, starttime)`: un PID reutilizado no hereda tasas. El
+detalle conserva sus últimos datos y marca `alive = 0` al desaparecer o ser
+reemplazado. Sus búferes de entorno e hilos solo crecen cuando hace falta.
+
+La memoria usa `Pss_Anon`, `Pss_File` y `Pss_Shmem` si el rollup los ofrece;
+en kernels sin ese desglose y en `smaps`, usa `Anonymous` para anon y
+`max(Rss - Anonymous, 0)` para file. En ese caso file incluye memoria
+compartida no anónima y shmem queda en cero: no se inventa una separación que
+la fuente no proporciona. PSS y swap se suman en bytes. En `proc_t`,
+`ULLONG_MAX` indica memoria o contadores de E/S desconocidos; las tasas
+negativas y `nfds = -1` también se muestran como `-`.
+
+En modo hilo hay una fila por TID, con `tgid` del proceso dueño, nombre y CPU
+propios; memoria y FDS son del proceso compartido, E/S se lee por tarea.
+`nrun`, `nsleep`, `nstop` y `nzomb` siguen contando procesos (estado del líder),
+mientras `nprocs` es el número de filas/hilos; el contrato de la foto no tiene
+un contador separado de procesos. Si no puede abrirse `task`, se conserva una
+fila del proceso. La activación de `H`/`-H` depende de que la UI solicite
+`PROC_NEED_THREADS`; la prueba de datos activa ese flag directamente.
+
+Cgroup v2 conserva su ruta; el detalle v1 conserva las líneas originales y
+la columna elige la ruta más larga, abreviada a sus dos últimos componentes.
+La caché admite 1024 entradas y textos de 1024 bytes en dos arenas fijas;
+conserva también resultados ausentes, expulsa por uso y recoge entradas
+muertas una vez por frame. Detecta docker, containerd, podman, lxc y kubepods
+con identificadores de hasta doce caracteres. El entorno solo se abre si
+`Uid:` confirma que el uid real coincide con `getuid()`.
+
+Medición del 2026-12-09: Linux x86_64, 16 CPUs, GCC 15.2 `-O2`, glibc 2.43,
+469–477 procesos y unos 2120 hilos, sin controlar la carga del sistema.
+Medianas de tres ejecuciones de 30 refrescos de `build/bench_data 30`:
+
+| Datos solicitados (sin SHR salvo su pasada) | ms/frame, media | ms/frame, máximo |
+|---|---:|---:|
+| Base | 4,444 | 5,672 |
+| SHR | 6,779 | 7,520 |
+| I/O | 5,854 | 6,330 |
+| FDS | 6,765 | 8,756 |
+| SMAPS | 172,603 | 181,856 |
+| CGROUP, caché caliente | 4,599 | 6,059 |
+| THREADS | 25,604 | 27,178 |
+| Todas las anteriores salvo SHR | 231,240 | 245,943 |
+
+RSS máximo de las tres ejecuciones: 2,0–2,9 MiB. El coste de smaps procede de
+recorrer las tablas de memoria del kernel y confirma que debe pedirse solo
+cuando hace falta. `make bench-data` añade estas pasadas en un ejecutable
+independiente de `--bench`: `main.c` pertenece a la parte de UI durante esta
+fase y no se modifica aquí.
+
+Validación: `make test`, `make debug` y `make test BIN=./mtop-debug` con
+ASan/UBSan; regresión batch de todas las columnas nuevas; detalle con
+archivos ausentes, doce variantes de cgroups, entorno de uid ajeno,
+reutilización de PID, smaps por bloques y tasas por TID. `make static`
+compila con musl y `-Werror`, y el binario arranca en Alpine 3.20 y Debian 12.
+
 ## Fase 6 — Más paneles del sistema (v0.8)
 
 Cada uno es un panel que se puede poner en cualquier hueco de la distribución:

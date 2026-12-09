@@ -341,6 +341,12 @@ separadas por espacios o comas:
 | `cpu` | `%CPU` | uso de CPU desde el último refresco; **100% = un núcleo saturado** |
 | `mem` | `%MEM` | `RES / MemTotal` |
 | `time` | `TIME+` | tiempo de CPU acumulado (user + system) |
+| `threads` | `THR` | número de hilos del proceso |
+| `tgid` | `TGID` | proceso dueño del hilo; coincide con PID en modo proceso |
+| `io_r` / `io_w` | `IO_R/s` / `IO_W/s` | bytes leídos/escritos por segundo; lee `io`, primera muestra o sin permiso: `-` |
+| `fds` | `FDS` | descriptores abiertos; recorre `fd` solo si se pide |
+| `pss` / `swap` | `PSS` / `SWAP` | memoria proporcional y swap; lee `smaps_rollup` o suma `smaps`, desconocido: `-` |
+| `cgroup` | `CGROUP` | últimos dos componentes de la ruta del cgroup, con caché por PID y `starttime` |
 | `command` | `COMMAND` | nombre del proceso; ocupa el ancho que sobra |
 
 Por defecto: `pid user pri ni virt res state cpu mem time command`. Sin
@@ -728,12 +734,14 @@ datos y dibujo:
 | `src/sigtab.c/.h` | tabla de señales en orden de menú con nombre y descripción, y `sig_from_name()` para aceptar `TERM`, `SIGTERM`, `term` o un número. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
+| `src/procinfo.c/.h`, `src/procdata.h` | detalle de un proceso con tasas de E/S y CPU por hilo, memoria proporcional, cgroup/contenedor y entorno limitado al uid real del usuario; lectores privados compartidos con el recolector. |
+| `src/cgroup.c` | caché de cgroups por `(pid, starttime)`, hash y arenas fijas, sin asignaciones por refresco. |
 | `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
 | `src/canvas.c/.h` | rejilla de celdas, texto recortado, líneas, barras y redibujado por diferencias. |
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `bench_data.c` mide los flags opcionales con `make bench-data`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 

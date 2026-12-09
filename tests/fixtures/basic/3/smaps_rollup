@@ -1,0 +1,8 @@
+00400000-00500000 ---p 00000000 00:00 0 [rollup]
+Rss: 100 kB
+Pss: 80 kB
+Pss_Anon: 60 kB
+Pss_File: 15 kB
+Pss_Shmem: 5 kB
+Swap: 7 kB
+Anonymous: 70 kB
