@@ -106,4 +106,8 @@ void ui_set_filter(const snapshot_t *s, const char *text, int cmdline);
  * --bench-draw). */
 void ui_set_tree(const snapshot_t *s, int on);
 
+/* Open the detail of pid as Enter would, or close it with pid 0 (for
+ * --bench-draw). */
+void ui_set_detail(const snapshot_t *s, int pid);
+
 #endif /* MTOP_UI_H */

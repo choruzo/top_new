@@ -780,6 +780,106 @@ por su cuenta).
 Además: vista de hilos global (`H`) y nuevas columnas (`IO_R/s`, `IO_W/s`,
 `FDS`, `THR`, `PSS`, `SWAP`, `CGROUP`).
 
+### Estado de la fase 5: interfaz
+
+Hecho en la rama de interfaz contra el contrato de `src/procinfo.h` y los
+campos nuevos de `proc_t`, probado con el *stub* (solo identidad y `stat`)
+y con un `procinfo` falso local que lee `/proc` de verdad (línea de
+comandos, rutas, `io`, `smaps_rollup`, descriptores, entorno e hilos), para
+ver todas las secciones y los permisos denegados. Con la parte de datos
+real todo se enciende sin tocar la interfaz.
+
+- **Panel `detail`** (`src/panel_detail.c`, `PANEL_DETAIL`, nombre `detail`
+  en la distribución). Un solo detalle abierto a la vez: `detail_show()`
+  abre `(pid, starttime)` con `procinfo_open()`, `detail_refresh()` lo
+  relee en `ui_snapshot_ready()` (mismo ritmo que la lista, con `mono()`) y
+  ordena los hilos por %CPU solo entonces, no en cada dibujo. El contenido
+  se dibuja con un «emisor» que cuenta filas virtuales y solo pinta las que
+  caen en la ventana desplazada: sin búfer de líneas ni reservas por frame
+  (el array de orden de hilos solo crece). Secciones *Summary*, *Command*,
+  *Paths*, *Memory* (barras respecto a RAM, swap o RSS), *I/O*, *Files and
+  cgroup*, *Threads* (los más ocupados que caben en una pantalla, el total y
+  cuántos corren; en modo hilos se resalta el hilo desde el que se abrió) y
+  *Environment* (plegado, `e`). Dos columnas de secciones desde 100
+  columnas de ancho. Cada `have_*` distinto de `PI_YES` sale como `-` o
+  `permission denied`; con `alive = 0`, franja `process exited`, título
+  `(exited)` y los últimos datos. Recortes con `…` (`~` en ASCII,
+  `glyph_ellipsis()` nuevo); las rutas y la línea de comandos se parten en
+  varias filas (16 como mucho para el comando, 4 por ruta).
+- **Dónde se muestra**: si la distribución tiene `detail`, ahí (el foco se
+  queda en la lista). Si no, `layout.c` añade al analizar un panel extra, la
+  *superposición*, fuera del árbol de divisiones: mientras está abierta
+  toma el rectángulo de la lista (el *host*). Con la lista de 140 columnas o
+  más se pone a la derecha en la mitad (separador en la misma columna que el
+  `hsplit(50%)` de arriba, para que se unan en `┼`); más estrecha, la tapa
+  entera. Elegido frente a partir en vertical porque a 80×24 la lista solo
+  tiene ~12 filas y dos mitades de 6 no se leen, y a 160×45 el lado a lado
+  deja ver ~30 filas de cada cosa. La superposición es un panel normal para
+  el foco, el ratón y `Tab`; la lista tapada queda plegada pero conserva su
+  estado. `fix_focus()` mira ahora también el ancho, así que al
+  redimensionar de 160 a 80 columnas el foco pasa al detalle en vez de
+  quedarse en la lista oculta.
+- **Teclas**: `Enter` abre el detalle desde la lista o desde un bloque del
+  panel `watch` (doble clic también); con el foco en el detalle hay un
+  contexto propio `KCTX_DETAIL` (y su barra inferior): `Esc`, `q` y `Enter`
+  lo cierran (decidido: ahí `q` no sale, como en un paginador; `F10` y
+  `Ctrl-C` sí), flechas, `PgUp`/`PgDn`, `g`/`G`, `Home`/`End` y la rueda
+  desplazan, `e` pliega el entorno (también desde la lista si el detalle
+  está en un panel propio). `x`, `F9`, `[`, `]`, `w`, `f`, `R` y `espacio`
+  actúan sobre el proceso del detalle **y solo sobre él**, aunque haya
+  marcas: `ui_act_single()` hace que esas acciones ignoren las marcas, y la
+  confirmación, el menú de señales y el formulario de reglas guardan si
+  eran para las marcas en el momento de abrirse (antes se volvía a mirar
+  `marks_count()` al aceptar).
+- **`H`** (y `-H`/`threads = on` al arrancar): `ui_needs()` añade
+  `PROC_NEED_THREADS` (también en batch), el título de la lista pasa a
+  `Threads` (gancho nuevo `dyn_title` en `panel_ops_t`) y la columna de
+  comando muestra el `comm` de cada hilo. El árbol se desactiva mientras se
+  ven hilos (`t` lo explica en la línea de estado; `--tree -H` en batch sale
+  plano): `tree.c` cuelga cada fila de su `ppid` y agrupar hilos bajo su
+  `tgid` exige cambiarlo. Al salir del modo hilos, un hilo seleccionado pasa
+  a ser su proceso. `Enter` sobre un hilo abre el detalle de su proceso.
+- **Ayuda, barra y README** desde la tabla de teclas: desaparecen las
+  entradas reservadas de `Enter` y `H`; nueva sección *Process detail*.
+- **Pruebas**: casos `basic-H` (`-H`) y `tree-H-tree` (`-H --tree`, sale
+  plano). Con el *stub* coinciden con `basic` y con la lista plana de
+  `tree`; hay que regenerarlos (`UPDATE=1 tests/run.sh`) cuando la parte de
+  datos lea `task/` y las fixtures tengan hilos. El enlace de `test_guard`
+  no incluía `sigtab.c` (fallaba ya antes de esta rama): arreglado en el
+  `Makefile`.
+
+Mediciones de `--bench-draw 300` a 200×60 (~490 procesos, 3 ejecuciones
+intercaladas con el binario anterior, 2026-12-09):
+
+| Medida | Antes | Después |
+|---|---|---|
+| frame completo | 0.130–0.135 ms | 0.130–0.139 ms |
+| frame por diferencias | 0.132–0.134 ms | 0.131–0.135 ms |
+| detalle abierto (de mtop), por diferencias, *stub* | — | 0.152–0.159 ms |
+| ídem con el `procinfo` falso (datos reales) | — | 0.171–0.174 ms |
+
+La relectura de `procinfo_refresh()` va dentro de la recolección y no entra
+en esa medida.
+
+Pendiente o a revisar con la parte de datos:
+
+- El contrato no tiene `have_*` para uid/gid, cambios de contexto, picos
+  de memoria ni hilos: el *stub* deja `gid 0/0` (se muestra tal cual), y la
+  interfaz trata `vol_ctxt = invol_ctxt = 0`, `vm_peak`/`vm_hwm = 0` y
+  `threads = NULL` como «no se sabe» (`-`).
+- `pcpu` del *stub* es 0, no -1 (calloc): la interfaz usa `procinfo.pcpu`
+  y, si es negativo (primera lectura), el %CPU de la lista salvo en modo
+  hilos. Conviene que la parte de datos lo deje en -1 hasta tener dos
+  lecturas, como `read_rate`.
+- Columnas `io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup` y `tgid`: aún no
+  existen en `columns.c` (`--columns` las rechaza). La lista dibuja
+  cualquier ancho fijo y el texto que devuelva el formateador; para que
+  queden bien, los valores desconocidos deberían ser `-` alineado como los
+  números y `cgroup` debería ser de ancho fijo (~16) con prioridad alta de
+  ocultación, porque solo puede haber una columna flexible (`command`).
+- Con `c` (línea de comandos) en modo hilos, `view_command()` muestra la del
+  proceso en cada hilo, que tapa el nombre del hilo.
+
 ## Fase 6 — Más paneles del sistema (v0.8)
 
 Cada uno es un panel que se puede poner en cualquier hueco de la distribución:

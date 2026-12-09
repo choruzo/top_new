@@ -29,6 +29,7 @@
 #include "layout.h"
 #include "marks.h"
 #include "panel.h"
+#include "procinfo.h"
 #include "sigtab.h"
 #include "theme.h"
 #include "tree.h"
@@ -63,6 +64,9 @@ static struct {
 } g_confirm;
 
 static int g_tree;              /* tree view (t) */
+static int g_threads;           /* one row per thread (H) */
+static int g_single;            /* actions ignore the marks (detail) */
+static int g_detail_prev = -1;  /* focus before the detail overlay opened */
 
 /* followed process (f) */
 static struct {
@@ -73,6 +77,7 @@ static struct {
 
 /* target of the open signals menu (no marks: one process) */
 static struct {
+    int multi;                  /* to every mark */
     int pid;
     unsigned long long starttime;
     char comm[64];
@@ -91,6 +96,7 @@ enum { FORM_RULE, FORM_TTL };
 static struct {
     int kind;
     int pid;                    /* R: the process; 0 = typed from scratch */
+    int multi;                  /* one rule per mark                      */
     unsigned long long rss;
     int tmpl;                   /* last template shown, -1 = none         */
     int ok;                     /* the text parses                        */
@@ -171,7 +177,24 @@ void ui_message(const char *fmt, ...)
 
 int ui_tree_mode(void)
 {
-    return g_tree;
+    /* tree.c links a row to its ppid; threads would need their tgid */
+    return g_tree && !g_threads;
+}
+
+int ui_threads_mode(void)
+{
+    return g_threads;
+}
+
+void ui_act_single(int on)
+{
+    g_single = on != 0;
+}
+
+/* Marks the process actions apply to (none while acting on one alone). */
+static int act_marks(void)
+{
+    return g_single ? 0 : marks_count();
 }
 
 /* "SIGTERM", or "signal 34" for one the table does not name. */
@@ -196,14 +219,14 @@ static const char *err_text(int e)
     }
 }
 
-/* Send sig now: to every mark when there are marks, else to pid. */
-static void send_signal(int sig, int pid, unsigned long long starttime,
-                        const char *comm)
+/* Send sig now: to every mark (multi), else to pid. */
+static void send_signal(int sig, int multi, int pid,
+                        unsigned long long starttime, const char *comm)
 {
     char name[32];
 
     sig_label(sig, name, sizeof name);
-    if (marks_count() > 0) {
+    if (multi && marks_count() > 0) {
         int i, n = marks_count(), ok = 0, err = 0;
 
         for (i = 0; i < n; i++) {
@@ -229,13 +252,13 @@ static void send_signal(int sig, int pid, unsigned long long starttime,
                    err_text(errno));
 }
 
-static void ask_signal(int sig, const proc_t *q)
+static void ask_signal(int sig, int multi, const proc_t *q)
 {
-    if (marks_count() == 0 && !q)
+    if (!multi && !q)
         return;
     g_confirm.active = 1;
     g_confirm.sig = sig;
-    g_confirm.multi = marks_count() > 0;
+    g_confirm.multi = multi;
     g_confirm.pid = q ? q->pid : -1;
     g_confirm.starttime = q ? q->starttime : 0;
     snprintf(g_confirm.comm, sizeof g_confirm.comm, "%s", q ? q->comm : "");
@@ -243,12 +266,12 @@ static void ask_signal(int sig, const proc_t *q)
 
 void ui_ask_kill(const proc_t *q)
 {
-    ask_signal(SIGTERM, q);
+    ask_signal(SIGTERM, act_marks() > 0, q);
 }
 
 int ui_renice(const snapshot_t *s, const proc_t *q, int delta)
 {
-    int n = marks_count(), i, ok = 0, fail = 0, err = 0;
+    int n = act_marks(), i, ok = 0, fail = 0, err = 0;
 
     if (n == 0) {
         long nv;
@@ -396,6 +419,7 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
         }
         view_set_user(1, uid);
     }
+    g_threads = cfg->threads == CONFIG_ON;
     term_set_mouse(!batch && term_mouse_wanted(cfg->mouse));
 
     /* procs gets the focus at start, else the first focusable panel */
@@ -425,6 +449,7 @@ void ui_init(int batch, int cols, int rows)
 
 void ui_free(void)
 {
+    detail_hide();
     cv_free();
     term_buf_free(&g_out);
     tree_free();
@@ -470,8 +495,10 @@ unsigned ui_needs(void)
     unsigned need = 0;
     int i;
 
+    if (g_threads)
+        need |= PROC_NEED_THREADS;
     if (g_batch)
-        return columns_need_all();
+        return need | columns_need_all();
     layout_auto_watch(watch_count() > 0);
     layout_auto_guard(guard_count() > 0 || g_child_pid > 0);
     /* what is visible depends on the rectangles of the current size */
@@ -519,7 +546,7 @@ static void refilter(const snapshot_t *s)
     int i;
 
     view_build(s);
-    if (g_tree) {
+    if (ui_tree_mode()) {
         tree_build(s);
         /* a followed process stays visible: expand what hides it */
         if (g_follow.pid > 0 && tree_find_pid(s, g_follow.pid) < 0 &&
@@ -581,6 +608,9 @@ void ui_snapshot_ready(snapshot_t *s)
 {
     g_last = s;
     housekeeping(s);
+    /* the detail is re-read at the same pace as the list (before the
+     * sort: the pid lookups do not care about the order) */
+    detail_refresh(s);
     ui_resort(s);
 }
 
@@ -728,7 +758,7 @@ static void draw_batch(const snapshot_t *s)
             const column_t *c = columns_get(k);
             char cell[BATCH_LINE];
 
-            if (g_tree && strcmp(c->id, "command") == 0) {
+            if (ui_tree_mode() && strcmp(c->id, "command") == 0) {
                 char pre[TREE_DEPTH_MAX * 9 + 8];
                 size_t pl;
 
@@ -911,6 +941,14 @@ static void draw_filter_line(int y, int right)
     draw_field(x, y, fw, theme_style(ROLE_STATUS));
 }
 
+/* The focused panel is a detail with a process in it. */
+static int detail_focused(void)
+{
+    panel_t *fp = layout_panel(g_focus);
+
+    return fp && fp->ops == &PANEL_DETAIL && detail_pid() > 0;
+}
+
 static void draw_status(void)
 {
     int y = g_rows - 1, x = 1, right;
@@ -959,7 +997,8 @@ static void draw_status(void)
         cv_text(x, y, right - x - 1, g_msg, st);
     else
         put_hints(g_mode == MODE_MENU ? KCTX_MENU
-                  : g_mode == MODE_HELP ? KCTX_HELP : KCTX_LIST,
+                  : g_mode == MODE_HELP ? KCTX_HELP
+                  : detail_focused() ? KCTX_DETAIL : KCTX_LIST,
                   x, y, right - 1);
     if (right > x)
         cv_text(right, y, g_cols - right, side,
@@ -1065,10 +1104,11 @@ static void menu_signals(void)
 
 void ui_signal_menu(const proc_t *q)
 {
-    int nm = marks_count();
+    int nm = act_marks();
 
     if (nm == 0 && !q)
         return;
+    g_sigtarget.multi = nm > 0;
     g_sigtarget.pid = q ? q->pid : -1;
     g_sigtarget.starttime = q ? q->starttime : 0;
     snprintf(g_sigtarget.comm, sizeof g_sigtarget.comm, "%s", q ? q->comm : "");
@@ -1121,10 +1161,10 @@ static int menu_accept(const snapshot_t *s)
     if (g_menu.kind == MENU_SIGNAL) {
         int sig = (int)it->value;
 
-        if (marks_count() > 0) {
-            ask_signal(sig, NULL);      /* several processes: ask first */
+        if (g_sigtarget.multi) {
+            ask_signal(sig, 1, NULL);   /* several processes: ask first */
         } else if (g_sigtarget.pid > 0) {
-            send_signal(sig, g_sigtarget.pid, g_sigtarget.starttime,
+            send_signal(sig, 0, g_sigtarget.pid, g_sigtarget.starttime,
                         g_sigtarget.comm);
             return UI_REQ_REFRESH;
         }
@@ -1348,8 +1388,8 @@ static int help_build(void)
     n = help_add(HL_HEAD, NULL, "Mouse", n);
     if (term_mouse_on()) {
         n = help_add(HL_ENTRY, "click", "Select a row, focus a panel", n);
-        n = help_add(HL_ENTRY, "double click", "Process details (phase 5)", n);
-        n = help_add(HL_ENTRY, "wheel", "Scroll the panel under the pointer", n);
+        n = help_add(HL_ENTRY, "double click", "Detail of the process", n);
+        n = help_add(HL_ENTRY, "wheel", "Scroll the panel under the pointer (detail too)", n);
         n = help_add(HL_ENTRY, "header click", "Sort by that column (again: invert)", n);
         n = help_add(HL_ENTRY, "left edge", "Mark / unmark (while the mark column shows)", n);
         n = help_add(HL_ENTRY, "watch block", "Select that process in the list", n);
@@ -1638,10 +1678,11 @@ static void form_template(int dir)
 
 void ui_rule_form(const proc_t *q)
 {
-    int nm = marks_count();
+    int nm = act_marks();
 
     memset(&g_form, 0, sizeof g_form);
     g_form.kind = FORM_RULE;
+    g_form.multi = q && nm > 0;
     g_form.tmpl = -1;
     g_ecap = GUARD_TEXT_MAX;
     if (q) {
@@ -1691,7 +1732,7 @@ static void form_add_rules(void)
 {
     char sel[32], rule[GUARD_TEXT_MAX], err[160];
     size_t sl;
-    int nm = marks_count(), i, last = -1, ok = 0;
+    int nm = g_form.multi ? marks_count() : 0, i, last = -1, ok = 0;
 
     snprintf(sel, sizeof sel, "pid:%d ", g_form.pid);
     sl = strlen(sel);
@@ -1790,7 +1831,7 @@ static void draw_form(void)
     else if (g_form.ok)
         cv_text(box.x + 2, box.y + 2, fw,
                 g_form.kind == FORM_TTL ? "ok: Enter leaves the rules running"
-                : marks_count() > 0 && g_form.pid > 0
+                : g_form.multi && marks_count() > 0 && g_form.pid > 0
                     ? "ok: Enter adds it for every marked process"
                     : "ok: Enter adds it", theme_style(ROLE_STATE_RUN));
     else
@@ -2001,21 +2042,32 @@ int ui_guard_tick(double now)
     return redraw;
 }
 
-/* The focused panel lost its area (the guard strip closed): move on. */
+static int has_area(int i)
+{
+    panel_t *p = layout_panel(i);
+
+    return p && p->rect.w > 0 && p->rect.h > 0;
+}
+
+/* The focused panel lost its area (the guard strip closed, the detail
+ * covered the list on a resize): move on, to the detail first. */
 static void fix_focus(void)
 {
-    panel_t *fp = layout_panel(g_focus);
     int i;
 
-    if (!fp || fp->rect.h > 0)
+    if (g_focus < 0 || has_area(g_focus))
         return;
+    if (layout_detail_hosted() >= 0 && has_area(layout_detail_panel())) {
+        g_focus = layout_detail_panel();
+        return;
+    }
     for (i = 0; i < layout_npanels(); i++)
-        if (layout_panel(i)->ops == &PANEL_PROCS && layout_panel(i)->rect.h > 0) {
+        if (layout_panel(i)->ops == &PANEL_PROCS && has_area(i)) {
             g_focus = i;
             return;
         }
     for (i = 0; i < layout_npanels(); i++)
-        if (focusable(i) && layout_panel(i)->rect.h > 0) {
+        if (focusable(i) && has_area(i)) {
             g_focus = i;
             return;
         }
@@ -2166,6 +2218,184 @@ static void set_delay(double *delay, double d)
     ui_message("delay %.1fs", d);
 }
 
+/* ------------------------------------------------------------------ */
+/* process detail and threads                                          */
+/* ------------------------------------------------------------------ */
+
+/* Panel the overlay covers: the focused process list, else the first
+ * one, else the focused panel. */
+static int detail_host(void)
+{
+    panel_t *fp = layout_panel(g_focus);
+    int i;
+
+    if (fp && fp->ops == &PANEL_PROCS)
+        return g_focus;
+    for (i = 0; i < layout_npanels(); i++)
+        if (layout_panel(i)->ops == &PANEL_PROCS)
+            return i;
+    if (fp && fp->ops != &PANEL_DETAIL && focusable(g_focus))
+        return g_focus;
+    return -1;
+}
+
+void ui_detail_open(const snapshot_t *s, const proc_t *q)
+{
+    int di = layout_detail_panel(), pid, tid = 0, r;
+    unsigned long long st;
+
+    if (!q) {
+        ui_message("no process selected");
+        return;
+    }
+    if (di < 0) {
+        ui_message("this layout has no room for the detail (too many panels)");
+        return;
+    }
+    pid = q->pid;
+    st = q->starttime;
+    if (g_threads) {
+        /* a thread row: the detail of its process, the thread lit up */
+        tid = q->pid;
+        if (q->tgid > 0 && q->tgid != q->pid) {
+            const proc_t *o = snap_find(s, q->tgid, 0, 0);
+
+            pid = q->tgid;
+            st = o ? o->starttime : proc_starttime(pid);
+        }
+    }
+    r = detail_show(s, pid, st, tid);
+    if (r == -1) {
+        ui_message("out of memory for the detail");
+        return;
+    }
+    if (r == -2) {
+        ui_message("process %d (%s) exited", pid, q->comm);
+        return;
+    }
+    if (layout_detail_is_overlay()) {
+        if (layout_detail_hosted() < 0) {
+            int host = detail_host();
+
+            if (host < 0) {
+                detail_hide();
+                ui_message("no panel to show the detail in");
+                return;
+            }
+            g_detail_prev = g_focus;
+            layout_detail_host(host);
+        }
+        g_focus = di;
+    }
+}
+
+void ui_detail_close(void)
+{
+    int host = layout_detail_hosted(), i;
+    panel_t *fp = layout_panel(g_focus);
+
+    detail_hide();
+    if (host >= 0)
+        layout_detail_host(-1);
+    if (fp && fp->ops == &PANEL_DETAIL) {
+        /* back where Enter was pressed, else to the list */
+        if (g_detail_prev >= 0 && g_detail_prev < layout_npanels() &&
+            layout_panel(g_detail_prev)->ops != &PANEL_DETAIL) {
+            g_focus = g_detail_prev;
+        } else {
+            for (i = 0; i < layout_npanels(); i++)
+                if (layout_panel(i)->ops == &PANEL_PROCS) {
+                    g_focus = i;
+                    break;
+                }
+        }
+    }
+    g_detail_prev = -1;
+}
+
+/* Enter: the selected process of the focused list or watch block. */
+static void detail_from_focus(const snapshot_t *s)
+{
+    panel_t *fp = layout_panel(g_focus), *pp = NULL;
+    const proc_t *q = NULL;
+    int i;
+
+    if (fp && fp->ops == &PANEL_DETAIL) {
+        ui_detail_close();
+        return;
+    }
+    if (fp && fp->ops == &PANEL_WATCH) {
+        const watch_t *w = NULL;
+
+        for (i = 0; i < watch_count(); i++)
+            if (watch_get(i)->pid == fp->sel_pid)
+                w = watch_get(i);
+        if (!w && watch_count() > 0)
+            w = watch_get(0);
+        if (!w) {
+            ui_message("nothing is watched (w on a process)");
+            return;
+        }
+        q = w->alive ? snap_find(s, w->pid, w->starttime, 0) : NULL;
+        if (!q) {
+            ui_message("watched process %d (%s) exited", w->pid, w->comm);
+            return;
+        }
+        ui_detail_open(s, q);
+        return;
+    }
+    if (fp && fp->ops == &PANEL_PROCS)
+        pp = fp;
+    for (i = 0; !pp && i < layout_npanels(); i++)
+        if (layout_panel(i)->ops == &PANEL_PROCS)
+            pp = layout_panel(i);
+    if (!pp) {
+        ui_message("there is no process list in this layout");
+        return;
+    }
+    i = procs_row_of(s, pp->sel_pid);
+    if (i >= 0)
+        q = procs_row(s, (size_t)i);
+    ui_detail_open(s, q);
+}
+
+/* H: threads on / off. Leaving thread mode, a selected thread becomes its
+ * process. A new collection is needed either way. */
+static int toggle_threads(const snapshot_t *s)
+{
+    int i;
+
+    if (g_threads)
+        for (i = 0; i < layout_npanels(); i++) {
+            panel_t *p = layout_panel(i);
+            const proc_t *q;
+
+            if (p->ops != &PANEL_PROCS || p->sel_pid <= 0)
+                continue;
+            q = snap_find(s, p->sel_pid, 0, 0);
+            if (q && q->tgid > 0)
+                p->sel_pid = q->tgid;
+        }
+    g_threads = !g_threads;
+    if (g_threads)
+        ui_message(g_tree ? "one row per thread (no tree view with threads)"
+                          : "one row per thread");
+    else
+        ui_message(g_tree ? "one row per process (tree view again)"
+                          : "one row per process");
+    return UI_REQ_REFRESH;
+}
+
+void ui_set_detail(const snapshot_t *s, int pid)
+{
+    const proc_t *q = pid > 0 ? snap_find(s, pid, 0, 0) : NULL;
+
+    if (q)
+        ui_detail_open(s, q);
+    else
+        ui_detail_close();
+}
+
 static int list_action(const snapshot_t *s, const keybind_t *b, int key,
                        double *delay)
 {
@@ -2177,13 +2407,29 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
     case A_PANEL:       return panel_key(s, key);
     case A_PROC:        return proc_action(s, key);
     case A_TREE:
+        if (g_threads) {
+            ui_message("no tree view while threads are shown (H shows "
+                       "processes again)");
+            break;
+        }
         g_tree = !g_tree;
         refilter(s);
         ui_message(g_tree ? "tree view (Left / Right collapse and expand)"
                           : "flat list");
         break;
+    case A_THREADS:
+        return toggle_threads(s);
+    case A_DETAIL:
+        detail_from_focus(s);
+        break;
+    case A_DETAIL_ENV:
+        detail_toggle_env();
+        break;
+    case A_DETAIL_CLOSE:
+        ui_detail_close();
+        break;
     case A_TREE_EXPAND:
-        if (!g_tree) {
+        if (!ui_tree_mode()) {
             ui_message("the tree view is off (t)");
             break;
         }
@@ -2445,7 +2691,8 @@ static int bar_click(const snapshot_t *s, int x, double *delay)
         if (x < g_hits[i].x0 || x >= g_hits[i].x1)
             continue;
         switch (b->ctx) {
-        case KCTX_LIST:   return list_action(s, b, b->keys[0], delay);
+        case KCTX_LIST:
+        case KCTX_DETAIL: return list_action(s, b, b->keys[0], delay);
         case KCTX_FILTER: return filter_action(s, b->action, b->keys[0]);
         case KCTX_FORM:   return b->action == A_NONE
                                  ? form_action(A_NONE, 0x15)    /* ^U */
@@ -2560,8 +2807,8 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
             if (g_confirm.multi && marks_count() == 0)
                 ui_message("the marked processes are gone, cancelled");
             else
-                send_signal(g_confirm.sig, g_confirm.pid, g_confirm.starttime,
-                            g_confirm.comm);
+                send_signal(g_confirm.sig, g_confirm.multi, g_confirm.pid,
+                            g_confirm.starttime, g_confirm.comm);
             return UI_REQ_REFRESH;
         }
         ui_message("signal cancelled");
@@ -2609,7 +2856,9 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
     case MODE_FORM:
         return form_key(key);
     default:
-        b = keys_lookup(KCTX_LIST, key);
+        b = detail_focused() ? keys_lookup(KCTX_DETAIL, key) : NULL;
+        if (!b)
+            b = keys_lookup(KCTX_LIST, key);
         return b ? list_action(s, b, key, delay) : UI_REQ_NONE;
     }
 }

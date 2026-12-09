@@ -487,5 +487,5 @@ void guard_panel_select(int i)
 const panel_ops_t PANEL_GUARD = {
     "guard", "Guard", 1, 1, 30, 2,
     guard_pref_h, NULL, guard_draw, guard_info_text, guard_key, NULL,
-    guard_mouse,
+    guard_mouse, NULL,
 };

@@ -30,6 +30,9 @@ static int g_npanels;
 static int g_slot = -1;     /* built-in layout: the topmem/watch panel */
 static int g_strip = -1;    /* built-in layout: the procs/guard split node */
 static int g_strip_on;      /* ... shows its guard strip                   */
+static int g_overlay = -1;  /* the detail overlay panel (no 'detail' leaf) */
+static int g_host = -1;     /* ... the panel it covers while open          */
+static rect_t g_sep;        /* ... separator when side by side (w = 0: none) */
 
 /*
  * The guard strip is part of the built-in layout from the start, so its
@@ -97,6 +100,39 @@ int layout_shows_watch(void)
         if (g_panels[i].ops == &PANEL_WATCH)
             return 1;
     return 0;
+}
+
+int layout_detail_panel(void)
+{
+    int i;
+
+    if (g_overlay >= 0)
+        return g_overlay;
+    for (i = 0; i < g_npanels; i++)
+        if (g_panels[i].ops == &PANEL_DETAIL)
+            return i;
+    return -1;
+}
+
+int layout_detail_is_overlay(void)
+{
+    return g_overlay >= 0;
+}
+
+void layout_detail_host(int host)
+{
+    if (g_overlay < 0 || host == g_overlay || host >= g_npanels)
+        return;
+    g_host = host;
+    if (host < 0) {
+        g_panels[g_overlay].rect = (rect_t){ 0, 0, 0, 0 };
+        g_panels[g_overlay].folded = 1;
+    }
+}
+
+int layout_detail_hosted(void)
+{
+    return g_overlay >= 0 ? g_host : -1;
 }
 
 int layout_npanels(void)
@@ -295,6 +331,8 @@ int layout_parse(const char *expr, char *err, size_t errcap)
     g_slot = -1;
     g_strip = -1;
     g_strip_on = 0;
+    g_overlay = -1;
+    g_host = -1;
     if (builtin)
         expr = DEFAULT_LAYOUT;
     ps.src = expr;
@@ -319,6 +357,14 @@ int layout_parse(const char *expr, char *err, size_t errcap)
         return -1;
     }
     g_root = root;
+    /* no detail panel of its own: add the overlay (not in the tree) */
+    if (layout_detail_panel() < 0 && g_npanels < LAYOUT_MAX_PANELS) {
+        memset(&g_panels[g_npanels], 0, sizeof g_panels[0]);
+        g_panels[g_npanels].ops = &PANEL_DETAIL;
+        g_panels[g_npanels].sel_pid = -1;
+        g_panels[g_npanels].folded = 1;
+        g_overlay = g_npanels++;
+    }
     if (builtin) {
         int i;
 
@@ -382,6 +428,30 @@ static int node_pref_h(int i, const snapshot_t *s, int w)
     }
 }
 
+/*
+ * The open overlay takes the host's rectangle r: the right half of it
+ * (with a separator) when wide, else all of it. Side by side keeps the
+ * list usable next to the detail on big screens; on a small one both
+ * would be too cramped to read, so the detail covers the list.
+ */
+static void place_overlay(rect_t r)
+{
+    panel_t *o = &g_panels[g_overlay], *h = &g_panels[g_host];
+
+    if (r.w >= LAYOUT_SIDE_W) {
+        /* the same column as an hsplit(50%) above, so the separators
+         * meet in one junction */
+        int lw = ((r.w - 1) * 50 + 50) / 100;
+
+        h->rect = (rect_t){ r.x, r.y, lw, r.h };
+        o->rect = (rect_t){ r.x + lw + 1, r.y, r.w - lw - 1, r.h };
+        g_sep = (rect_t){ r.x + lw, r.y, 1, r.h };
+    } else {
+        h->rect = (rect_t){ r.x, r.y, 0, r.h };
+        o->rect = r;
+    }
+}
+
 static void compute(int i, rect_t r, const snapshot_t *s)
 {
     node_t *n = &g_nodes[i];
@@ -390,6 +460,8 @@ static void compute(int i, rect_t r, const snapshot_t *s)
     n->rect = r;
     if (n->kind == N_LEAF) {
         g_panels[n->panel].rect = r;
+        if (n->panel == g_host && g_overlay >= 0)
+            place_overlay(r);
         return;
     }
     vertical = n->kind == N_VSPLIT;
@@ -449,6 +521,9 @@ static void compute(int i, rect_t r, const snapshot_t *s)
 
 void layout_compute(rect_t area, const snapshot_t *s)
 {
+    g_sep = (rect_t){ 0, 0, 0, 0 };
+    if (g_overlay >= 0)
+        g_panels[g_overlay].rect = (rect_t){ 0, 0, 0, 0 };
     if (g_root >= 0)
         compute(g_root, area, s);
 }
@@ -468,7 +543,11 @@ static void draw_title(panel_t *p, const snapshot_t *s, int focused)
     cv_hline(r.x, r.y, r.w, rule);
     if (r.w < 4)
         return;
-    snprintf(t, sizeof t, " %s ", p->ops->title);
+    {
+        const char *title = p->ops->dyn_title ? p->ops->dyn_title(p) : NULL;
+
+        snprintf(t, sizeof t, " %s ", title ? title : p->ops->title);
+    }
     tw = cv_text(r.x + 1, r.y, r.w - 2, t, ts);
 
     info[0] = '\0';
@@ -495,6 +574,28 @@ static void draw_title(panel_t *p, const snapshot_t *s, int focused)
     }
 }
 
+static void draw_leaf(int idx, const snapshot_t *s, int focus)
+{
+    panel_t *p = &g_panels[idx];
+    const panel_ops_t *o = p->ops;
+    rect_t r = p->rect, c = r;
+    int focused = idx == focus;
+
+    if (r.w <= 0 || r.h <= 0) {
+        p->folded = 1;
+        return;
+    }
+    p->folded = r.w < o->min_w || r.h < o->min_h;
+    if (o->titled) {
+        c.y++;
+        c.h--;
+    }
+    if (!p->folded && c.h > 0)
+        o->draw(p, s, c, focused);
+    if (o->titled)
+        draw_title(p, s, focused);
+}
+
 static void draw_node(int i, const snapshot_t *s, int focus)
 {
     const node_t *n = &g_nodes[i];
@@ -512,32 +613,22 @@ static void draw_node(int i, const snapshot_t *s, int focus)
         return;
     }
 
-    {
-        panel_t *p = &g_panels[n->panel];
-        const panel_ops_t *o = p->ops;
-        rect_t r = p->rect, c = r;
-        int focused = n->panel == focus;
-
-        if (r.w <= 0 || r.h <= 0) {
-            p->folded = 1;
-            return;
-        }
-        p->folded = r.w < o->min_w || r.h < o->min_h;
-        if (o->titled) {
-            c.y++;
-            c.h--;
-        }
-        if (!p->folded && c.h > 0)
-            o->draw(p, s, c, focused);
-        if (o->titled)
-            draw_title(p, s, focused);
-    }
+    draw_leaf(n->panel, s, focus);
 }
 
 void layout_draw(const snapshot_t *s, int focus)
 {
     if (g_root >= 0)
         draw_node(g_root, s, focus);
+    if (g_overlay >= 0) {
+        if (g_host < 0) {
+            g_panels[g_overlay].folded = 1;
+            return;
+        }
+        if (g_sep.w > 0 && g_sep.h > 0)
+            cv_vline(g_sep.x, g_sep.y, g_sep.h, theme_style(ROLE_BORDER));
+        draw_leaf(g_overlay, s, focus);
+    }
 }
 
 int layout_panel_at(int x, int y)

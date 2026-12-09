@@ -363,4 +363,5 @@ static int watch_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
 const panel_ops_t PANEL_WATCH = {
     "watch", "Watched", 1, 1, 20, 2,
     NULL, NULL, watch_draw, watch_info, watch_key, NULL, watch_mouse,
+    NULL,
 };

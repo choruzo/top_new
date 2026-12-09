@@ -348,6 +348,11 @@ static int run_bench_draw(long frames)
         guard_clear();
         guard_free();
     }
+    /* the detail of mtop itself over the list (its procinfo refresh is
+     * part of collect(), outside the timed draw) */
+    ui_set_detail(&snap, (int)getpid());
+    bench_draw_mode(&snap, frames, "detail open", "", 0, 0);
+    ui_set_detail(&snap, 0);
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     ui_free();
