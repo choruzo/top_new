@@ -128,7 +128,8 @@ static int edit_distance(const char *a, const char *b)
     int prev[64], cur[64];
     size_t i, j, la = strlen(a), lb = strlen(b);
 
-    if (la >= sizeof prev || lb >= sizeof cur)
+    if (la >= sizeof prev / sizeof prev[0] ||
+        lb >= sizeof cur / sizeof cur[0])
         return 1000;
     for (j = 0; j <= lb; j++)
         prev[j] = (int)j;

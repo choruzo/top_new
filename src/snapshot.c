@@ -212,7 +212,10 @@ static int sort_by_thunk(const void *a, const void *b)
 
     if (r == 0)
         return (x->pid > b_->pid) - (x->pid < b_->pid);
-    return g_sort_desc ? -r : r;
+    /* Normalise so negating INT_MIN in the descending path cannot overflow. */
+    if (g_sort_desc)
+        return r > 0 ? -1 : 1;
+    return r < 0 ? -1 : 1;
 }
 
 void snapshot_sort_by(snapshot_t *s, proc_cmp_fn cmp, int descending)

@@ -153,6 +153,15 @@ int main(void)
               "overlong layout rejected");
     }
 
+    {
+        char long_key[200];
+
+        memset(long_key, 'x', sizeof long_key - 1);
+        long_key[sizeof long_key - 1] = '\0';
+        check(config_set(&c, long_key, "1", err, sizeof err) != 0,
+              "very long unknown key rejected");
+    }
+
     /* Default file: missing is not an error. */
     setenv("XDG_CONFIG_HOME", dir, 1);
     config_defaults(&c);
