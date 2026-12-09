@@ -486,13 +486,16 @@ datos y dibujo:
 |---|---|
 | `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`, `user_lookup()` para resolver `config_t.user`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
 | `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
-| `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `ppid` y `flags`/`PROC_F_KTHREAD` del mismo `stat`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
+| `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `ppid`, `flags`/`PROC_F_KTHREAD`, `nthreads` y `starttime` del mismo `stat`, `prev_t`, cálculo de `%CPU` y `%MEM`, comprobación de `starttime` para señales y renice (`proc_signal_checked()`, `proc_renice_checked()`), recuento de descriptores (`proc_count_fds()`) y ordenación (`cmp_proc` con el criterio explícito). |
 | `src/cmdline.c/.h` | línea de comandos completa (`/proc/<pid>/cmdline`) con caché acotada por `(pid, starttime)`, tabla hash abierta, arena compactable y `cmdline_gc()` una vez por frame. |
 | `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, limpia la caché de cmdlines, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
-| `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
+| `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos, solo vigilados) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
+| `src/tree.c/.h` | orden en profundidad sobre la vista para la vista de árbol: raíces cuando falta el padre (o `ppid` 0), orden de hermanos de la vista, plegado por `(pid, starttime)`, profundidad, marca de último hijo y bits de continuación. Sin acceso a `/proc`. |
+| `src/watch.c/.h` | lista fija de procesos vigilados, identificados por `(pid, starttime)`, con historial circular de CPU, RSS, hilos y descriptores, detección de muerte con aviso, regla por nombre y lista de ignorados. |
+| `src/sigtab.c/.h` | tabla de señales en orden de menú con nombre y descripción, y `sig_from_name()` para aceptar `TERM`, `SIGTERM`, `term` o un número. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
 | `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
@@ -500,7 +503,7 @@ datos y dibujo:
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines y `user_lookup`). |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados y tabla de señales). |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 

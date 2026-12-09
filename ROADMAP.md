@@ -413,6 +413,47 @@ temporal que usa el `qsort()` de glibc al ordenar (ya estaban en v0.3).
 
 ## Fase 3 — Árbol, control y seguimiento de PIDs (v0.5)
 
+### Estado de la fase 3 (parte de datos)
+
+La parte de datos ya está separada de la interfaz y cubierta por pruebas:
+
+- **Árbol** (`src/tree.c`): orden en profundidad sobre la vista ya filtrada y
+  ordenada. Los hermanos conservan el orden de la vista; un proceso cuyo padre
+  no está en la vista (o tiene `ppid` 0, o es su propio padre) es raíz, y el
+  plegado se guarda por `(pid, starttime)` para que un PID reciclado empiece
+  abierto. Las entradas de plegado de procesos que ya no existen se olvidan en
+  cada construcción. Un `ppid` cíclico se rompe: cada proceso aparece como
+  mucho una vez y los nodos que ningún árbol alcanza se emiten como raíces de
+  respaldo. Los arrays solo crecen; en régimen estable no hay `malloc` por
+  frame.
+- **Vigilados** (`src/watch.c`): tabla fija de 16 entradas identificadas por
+  `(pid, starttime)`, con 120 muestras circulares de CPU, RSS, hilos y
+  descriptores. La muerte se detecta por `starttime` (un PID reciclado no
+  resucita la entrada), se guarda la hora y se encola el aviso
+  `watched process ... exited at HH:MM:SS`. La regla por nombre es una
+  subcadena ASCII sin distinguir mayúsculas, añade coincidencias nuevas
+  mientras queden huecos y respeta una lista de ignorados para no volver a
+  añadir lo que se quitó a mano.
+- **Señales** (`src/sigtab.c`): tabla completa en orden de menú (TERM, KILL,
+  HUP, INT, QUIT, STOP, CONT, TSTP, USR1, USR2 y el resto de señales de
+  Linux) y `sig_from_name()` acepta `TERM`, `SIGTERM`, `term` y números
+  `1..64`.
+- **Control y columnas**: `proc_renice_checked()` comprueba `starttime` antes
+  de llamar a `setpriority()` y limita el valor a `-20..19`;
+  `proc_count_fds()` cuenta `<proc-root>/<pid>/fd` con `getdents64()`;
+  `proc_t.nthreads` sale del campo 20 de `stat` sin lecturas extra; la
+  columna `threads` (`THR`) no está en la lista por defecto y se oculta
+  pronto. La vista gana el filtro `only_watched` (`mtop -p`).
+
+Mediciones en esta máquina (gcc `-O2`, 5000 procesos, 20 000 construcciones
+seguidas sin reasignar): entre 0,072 ms (todos raíz) y 0,108 ms (cadena de
+5000 niveles); el caso intermedio de 5000 procesos repartidos en un árbol
+queda en torno a 0,108 ms. Muy por debajo de 1 ms.
+
+Pruebas: `tests/unit/test_tree.c`, `test_watch.c` y `test_sigtab.c`, más los
+casos batch `basic-watch` y `basic-threads`. Pasan con `make test` y con
+`make test BIN=./mtop-debug` (ASan/UBSan).
+
 - **Vista de árbol** (`t`) con el `ppid` que ya se lee. Se pliega y despliega
   con `←`/`→`.
 - **Menú de señales** (`F9`, como htop; `k` sigue siendo «subir»), manteniendo
