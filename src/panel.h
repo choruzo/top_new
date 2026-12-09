@@ -58,6 +58,10 @@ struct panel {
     int gutter;             /* procs: mark/watch column shown (0 or 1)   */
     /* watch: blocks of the last draw, for clicks */
     int blk_first, blk_count, blk_h, blk_y;
+    /* guard: selected rule, log scrolled up by log_off lines from the
+     * newest, and where the last draw put the rule rows */
+    int sel_rule, log_off, log_rows;
+    int rule_first, rule_rows, rule_y;
 };
 
 /* Look up a panel kind by name (len bytes). NULL if unknown. */
@@ -68,7 +72,7 @@ const char *panel_names(void);
 
 /* Panel kinds (panel_*.c). */
 extern const panel_ops_t PANEL_HEADER, PANEL_CPU, PANEL_MEM, PANEL_TOPMEM,
-                         PANEL_PROCS, PANEL_WATCH;
+                         PANEL_PROCS, PANEL_WATCH, PANEL_GUARD;
 
 /* Services the UI gives panels (ui.c). */
 void ui_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -94,6 +98,26 @@ void ui_follow_release(const char *why);
 /* Select pid in every process list (watch panel clicks). Returns 1 if it
  * is in a list, 0 if hidden (filter, collapsed). */
 int ui_select_pid(const snapshot_t *s, int pid);
+
+/*
+ * Guard services (ui.c). The rule form: for q (prefilled "pid:N rss > ...",
+ * one rule per mark when there are marks) or empty with q NULL. Removing
+ * a rule asks first. D (detach) asks for the ttl; g opens the list of
+ * background guards.
+ */
+void ui_rule_form(const proc_t *q);
+void ui_guard_ask_remove(int i);
+void ui_guard_detach_prompt(void);
+void ui_guard_remote_menu(void);
+/* Launched test (mtop ... -- CMD): its pid (0 = none), whether it is still
+ * running, and the exit summary once it has ended ("" before). */
+int ui_guard_child(int *running, const char **summary);
+
+/* Guard panel helpers (panel_guard.c). A hash of everything the guard
+ * panel would show at time now, so the loop only redraws on a change. */
+unsigned long guard_panel_signature(double now);
+/* Select rule i in every guard panel (after adding one). */
+void guard_panel_select(int i);
 
 /* procs panel helpers shared with the batch output (panel_procs.c). */
 size_t procs_rows(void);                         /* tree or view rows */

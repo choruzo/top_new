@@ -326,6 +326,25 @@ static int run_bench_draw(long frames)
     bench_draw_mode(&snap, frames, "tree view", "", 0, 1);
     ui_set_tree(NULL, 0);
     ui_set_filter(&snap, "", 0);
+    {
+        /* the guard strip with three rules (what a guard tick redraws) */
+        static const char *const rules[] = {
+            "name:mtop-bench-none rss > 1G for 5s -> notify",
+            "user:root cpu > 400% for 30s -> notify",
+            "system memavail < 1M for 2s -> notify",
+        };
+        char e[256];
+        size_t k;
+
+        guard_init();
+        guard_set_dry_run(1);
+        for (k = 0; k < sizeof rules / sizeof rules[0]; k++)
+            if (guard_add(rules[k], e, sizeof e) < 0)
+                printf("  guard rule '%s': %s\n", rules[k], e);
+        bench_draw_mode(&snap, frames, "guard strip, 3 rules", "", 0, 0);
+        guard_clear();
+        guard_free();
+    }
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     ui_free();
@@ -620,6 +639,12 @@ int main(int argc, char **argv)
                 if (due > last_draw && due - now < wait)
                     wait = due > now ? due - now : 0.0;
             }
+            {
+                double due = ui_guard_due();        /* guard tick */
+
+                if (due > 0.0 && due - now < wait)
+                    wait = due > now ? due - now : 0.0;
+            }
             if (dirty)
                 wait = 0.0;             /* first frame: draw right away */
             /* round up so a sub-millisecond wait does not spin */
@@ -704,6 +729,13 @@ int main(int argc, char **argv)
                 double due = ui_redraw_due();
 
                 if (due > last_draw && now >= due)
+                    dirty = 1;
+            }
+            /* the guard runs at its own pace, paused or not */
+            {
+                double due = ui_guard_due();
+
+                if (due > 0.0 && now >= due && ui_guard_tick(now))
                     dirty = 1;
             }
             if (!ui_is_paused() && now >= next_refresh) {

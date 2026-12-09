@@ -7,6 +7,7 @@
  *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
  *   size  := INT "%" | INT | "auto"
  *   panel := "header" | "cpu" | "mem" | "topmem" | "procs" | "watch"
+ *          | "guard"
  *
  * vsplit stacks its two children top and bottom, hsplit puts them side by
  * side (with a one-column separator). The size is that of the first child
@@ -40,6 +41,18 @@ int layout_auto_watch(int on);
 
 /* A watch panel is in the layout or can appear in the switchable slot. */
 int layout_shows_watch(void);
+
+/*
+ * The built-in layout also has a guard strip under the process list: no
+ * rows while on is 0, its comfortable height (at most 40% of the area)
+ * otherwise. ui.c turns it on while there are rules or a launched test.
+ * Nothing for a layout the user wrote. Returns 1 if it switched.
+ */
+int layout_auto_guard(int on);
+
+/* A guard panel is in the layout (the strip counts: it appears with the
+ * first rule). */
+int layout_shows_guard(void);
 
 /*
  * Parse expr ("" or NULL = default) and create its panels. On a syntax

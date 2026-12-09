@@ -24,6 +24,7 @@
 #include "columns.h"
 #include "format.h"
 #include "glyphs.h"
+#include "guard.h"
 #include "keys.h"
 #include "layout.h"
 #include "marks.h"
@@ -77,16 +78,50 @@ static struct {
     char comm[64];
 } g_sigtarget;
 
-enum { MODE_LIST, MODE_FILTER, MODE_MENU, MODE_HELP };
+enum { MODE_LIST, MODE_FILTER, MODE_MENU, MODE_HELP, MODE_FORM };
 static int g_mode;
 
-/* the / line: UTF-8 bytes, cursor as a byte offset */
-static char g_edit[VIEW_TEXT_MAX];
-static int g_elen, g_ecur;
+/* the line being edited (the / filter, a rule, a ttl): UTF-8 bytes,
+ * cursor as a byte offset, at most g_ecap - 1 bytes */
+static char g_edit[GUARD_TEXT_MAX];
+static int g_elen, g_ecur, g_ecap = VIEW_TEXT_MAX;
+
+/* the rule form (R, a) and the ttl prompt (D) */
+enum { FORM_RULE, FORM_TTL };
+static struct {
+    int kind;
+    int pid;                    /* R: the process; 0 = typed from scratch */
+    unsigned long long rss;
+    int tmpl;                   /* last template shown, -1 = none         */
+    int ok;                     /* the text parses                        */
+    char title[96];
+    char err[160];
+} g_form;
+
+/* "Remove rule N?" waiting for y/N (the text guards against the rules
+ * having changed in between) */
+static struct {
+    int active;
+    int idx;
+    char text[GUARD_TEXT_MAX];
+} g_ask;
+
+/* guard ticks and the launched test (mtop ... -- CMD) */
+static double g_guard_next;     /* mono() of the next tick, 0 = none yet  */
+static unsigned long g_guard_sig; /* what the guard panel showed           */
+static int g_guard_hinted;
+static double g_guard_ttl = GUARD_TTL_DEFAULT;
+static int g_child_pid, g_child_running;
+static char g_child_sum[256];
+
+/* background guards (g) */
+#define REMOTE_MAX 16
+static guard_remote_t g_remote[REMOTE_MAX];
+static int g_remote_pid;        /* the one picked in the list            */
 
 /* pop-up menus */
 #define MENU_MAX 256
-enum { MENU_USER, MENU_SORT, MENU_SIGNAL };
+enum { MENU_USER, MENU_SORT, MENU_SIGNAL, MENU_GUARDS, MENU_GUARD_ACT };
 
 typedef struct {
     char label[64];
@@ -374,6 +409,7 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
         if (focusable(i))
             g_focus = i;
     g_delay_shown = cfg->delay;
+    g_guard_ttl = cfg->guard_ttl > 0 ? cfg->guard_ttl : GUARD_TTL_DEFAULT;
     return 0;
 }
 
@@ -437,6 +473,7 @@ unsigned ui_needs(void)
     if (g_batch)
         return columns_need_all();
     layout_auto_watch(watch_count() > 0);
+    layout_auto_guard(guard_count() > 0 || g_child_pid > 0);
     /* what is visible depends on the rectangles of the current size */
     if (g_last && g_cols >= UI_MIN_COLS && g_rows >= UI_MIN_ROWS)
         layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, g_last);
@@ -450,13 +487,46 @@ unsigned ui_needs(void)
 
 /* The view changed (filter, user, kthreads, tree): rebuild it (and the
  * tree order over it) and let the panels fix their selections. */
+/*
+ * Open every collapsed ancestor of pid so it gets a row in the tree.
+ * Returns 1 if something was expanded. Linear lookups: only runs when a
+ * followed process is hidden by a collapse.
+ */
+static int expand_ancestors(const snapshot_t *s, int pid)
+{
+    const proc_t *p = snap_find(s, pid, 0, 0);
+    int steps, changed = 0;
+
+    for (steps = 0; p && steps < 4 * TREE_DEPTH_MAX; steps++) {
+        const proc_t *pp;
+
+        if (p->ppid <= 0 || p->ppid == p->pid)
+            break;
+        pp = snap_find(s, p->ppid, 0, 0);
+        if (!pp)
+            break;
+        if (tree_is_collapsed(pp->pid, pp->starttime)) {
+            tree_set_collapsed(pp->pid, pp->starttime, 0);
+            changed = 1;
+        }
+        p = pp;
+    }
+    return changed;
+}
+
 static void refilter(const snapshot_t *s)
 {
     int i;
 
     view_build(s);
-    if (g_tree)
+    if (g_tree) {
         tree_build(s);
+        /* a followed process stays visible: expand what hides it */
+        if (g_follow.pid > 0 && tree_find_pid(s, g_follow.pid) < 0 &&
+            view_find_pid(s, g_follow.pid) >= 0 &&
+            expand_ancestors(s, g_follow.pid))
+            tree_build(s);
+    }
     for (i = 0; i < layout_npanels(); i++) {
         panel_t *p = layout_panel(i);
         if (p->ops->refreshed)
@@ -465,6 +535,8 @@ static void refilter(const snapshot_t *s)
 }
 
 static void menu_users(const snapshot_t *s);
+static void remote_actions(int pid);
+static void remote_act(int what);
 
 void ui_resort(snapshot_t *s)
 {
@@ -788,25 +860,15 @@ static int width_n(const char *s, int n)
     return cv_text_width(tmp);
 }
 
-/* The / line: label, the text scrolled so the cursor shows, a block
- * cursor, and the editing hints on the right. */
-static void draw_filter_line(int y, int right)
+/* The edited text in [x, x+fw): scrolled so the cursor shows, with a
+ * block cursor. */
+static void draw_field(int x, int y, int fw, style_t st)
 {
-    style_t st = theme_style(ROLE_STATUS), ks = theme_style(ROLE_STATUS_KEY);
     style_t cur = theme_style(ROLE_SELECTION);
-    int x = 1, used, start = 0, fw, cx;
+    int start = 0, cx;
 
-    x += cv_text(x, y, right - x, "Filter:", ks);
-    x++;
-    /* hints get what is left after a reasonable input field */
-    hints_level(KCTX_FILTER, right - x - 24, &used);
-    fw = right - x - used - 1;
-    if (fw < 4)
-        fw = right - x - 1;
     if (fw < 2)
         return;
-    put_hints(KCTX_FILTER, x + fw + 1, y, right);
-
     /* scroll the text so the cursor cell fits */
     while (start < g_ecur && width_n(g_edit + start, g_ecur - start) > fw - 1) {
         start++;
@@ -828,6 +890,25 @@ static void draw_filter_line(int y, int right)
         }
         cv_text(cx, y, 2, under, cur);
     }
+}
+
+/* The / line: label, the field, and the editing hints on the right. */
+static void draw_filter_line(int y, int right)
+{
+    style_t ks = theme_style(ROLE_STATUS_KEY);
+    int x = 1, used, fw;
+
+    x += cv_text(x, y, right - x, "Filter:", ks);
+    x++;
+    /* hints get what is left after a reasonable input field */
+    hints_level(KCTX_FILTER, right - x - 24, &used);
+    fw = right - x - used - 1;
+    if (fw < 4)
+        fw = right - x - 1;
+    if (fw < 2)
+        return;
+    put_hints(KCTX_FILTER, x + fw + 1, y, right);
+    draw_field(x, y, fw, theme_style(ROLE_STATUS));
 }
 
 static void draw_status(void)
@@ -861,8 +942,19 @@ static void draw_status(void)
         cv_text(0, y, g_cols, buf, a);
         return;
     }
+    if (g_ask.active) {
+        style_t a = theme_style(ROLE_ALERT);
+
+        snprintf(buf, sizeof buf, " Remove rule %d (%.200s)? [y/N] ",
+                 g_ask.idx + 1, g_ask.text);
+        cv_fill((rect_t){ 0, y, g_cols, 1 }, ' ', a);
+        cv_text(0, y, g_cols, buf, a);
+        return;
+    }
     if (g_mode == MODE_FILTER)
         draw_filter_line(y, right - 1);
+    else if (g_mode == MODE_FORM)
+        put_hints(KCTX_FORM, x, y, right - 1);
     else if (g_mode == MODE_LIST && g_msg[0] && mono() - g_msg_time < MSG_SECONDS)
         cv_text(x, y, right - x - 1, g_msg, st);
     else
@@ -1018,6 +1110,14 @@ static int menu_accept(const snapshot_t *s)
     g_mode = MODE_LIST;
     if (g_menu.n == 0)
         return UI_REQ_NONE;
+    if (g_menu.kind == MENU_GUARDS) {
+        remote_actions((int)it->value);
+        return UI_REQ_NONE;
+    }
+    if (g_menu.kind == MENU_GUARD_ACT) {
+        remote_act((int)it->value);
+        return UI_REQ_NONE;
+    }
     if (g_menu.kind == MENU_SIGNAL) {
         int sig = (int)it->value;
 
@@ -1253,6 +1353,7 @@ static int help_build(void)
         n = help_add(HL_ENTRY, "header click", "Sort by that column (again: invert)", n);
         n = help_add(HL_ENTRY, "left edge", "Mark / unmark (while the mark column shows)", n);
         n = help_add(HL_ENTRY, "watch block", "Select that process in the list", n);
+        n = help_add(HL_ENTRY, "guard panel", "Click selects a rule; wheel scrolls the log", n);
         n = help_add(HL_ENTRY, "bar / menus", "Click an item to run or choose it", n);
         n = help_add(HL_ENTRY, "Shift+drag", "Select text (most terminals)", n);
     } else {
@@ -1317,24 +1418,22 @@ static void draw_help(void)
     if (cw > iw)
         cw = iw;
 
-    /* fewest columns that show everything; else one scrolling column */
+    /* fewest columns that show everything; else as many columns as fit,
+     * scrolling together */
     rows = n;
     if (ncols > 1) {
-        int c, ok = 0;
+        int c, ok = 0, r = n;
 
         for (c = 2; c <= ncols && !ok; c++) {
-            int r = (n + c - 1) / c;
-
+            r = (n + c - 1) / c;
             while (help_place(n, r) > c)
                 r++;
             if (r <= maxrows) {
-                rows = r;
                 ncols = c;
                 ok = 1;
             }
         }
-        if (!ok)
-            ncols = 1;
+        rows = r;
     }
     if (ncols == 1)
         rows = n;
@@ -1399,6 +1498,529 @@ static void help_scroll(int delta)
         g_help_scroll = 0;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* guard: rule form, ttl prompt, remove, background guards, ticks      */
+/* ------------------------------------------------------------------ */
+
+/* Rule templates (Tab in the form). With a process: its pid and twice its
+ * RSS; without one, placeholders the user replaces. */
+static const char *const TMPL_PID[] = {
+    "pid:%d rss > %s for 5s -> term",
+    "pid:%d rss > %s for 5s -> notify",
+    "pid:%d cpu > 90%% for 10s -> notify",
+    "pid:%d cpu > 90%% for 30s -> stop",
+    "pid:%d mem > 50%% for 3s -> term, kill after 5s",
+};
+static const char *const TMPL_ANY[] = {
+    "name:NAME rss > 1G for 5s -> term",
+    "name:NAME cpu > 90% for 30s -> notify",
+    "user:USER rss > 50% for 3s -> term, kill after 5s",
+    "system memavail < 300M for 2s -> notify",
+    "system memavail < 300M for 2s -> kill largest rss",
+};
+#define NTMPL 5
+
+/* Twice rss, rounded up to a round figure: "600M", "2700M", "24G". */
+static void rss_threshold(unsigned long long rss, char *b, size_t n)
+{
+    const unsigned long long M = 1ULL << 20, G = 1ULL << 30;
+    unsigned long long t = rss * 2, step;
+
+    if (t < M)
+        t = M;
+    if (t >= 10 * G) {
+        snprintf(b, n, "%lluG", (t + G - 1) / G);
+        return;
+    }
+    step = t >= G ? 100 * M : t >= 100 * M ? 10 * M : M;
+    snprintf(b, n, "%lluM", (t + step - 1) / step * step / M);
+}
+
+/* "1h", "30m", "90s", "1.5s". */
+static void fmt_ttl(char *b, size_t n, double secs)
+{
+    long v = (long)secs;
+
+    if ((double)v != secs)
+        snprintf(b, n, "%gs", secs);
+    else if (v % 86400 == 0)
+        snprintf(b, n, "%ldd", v / 86400);
+    else if (v % 3600 == 0)
+        snprintf(b, n, "%ldh", v / 3600);
+    else if (v % 60 == 0)
+        snprintf(b, n, "%ldm", v / 60);
+    else
+        snprintf(b, n, "%lds", v);
+}
+
+/* "3600", "90s", "30m", "2h", "1d"; 1 s to 7 days (as guard_ttl). */
+static int parse_ttl(const char *t, double *out, char *err, size_t n)
+{
+    char *end;
+    double v, mul = 1.0;
+
+    while (*t == ' ')
+        t++;
+    if (!*t) {
+        snprintf(err, n, "type a time: 3600, 90s, 30m, 2h or 1d");
+        return -1;
+    }
+    v = strtod(t, &end);
+    if (end == t || v != v) {
+        snprintf(err, n, "not a number: '%.20s'", t);
+        return -1;
+    }
+    switch (*end) {
+    case 's': mul = 1.0; end++; break;
+    case 'm': mul = 60.0; end++; break;
+    case 'h': mul = 3600.0; end++; break;
+    case 'd': mul = 86400.0; end++; break;
+    default: break;
+    }
+    while (*end == ' ')
+        end++;
+    if (*end) {
+        snprintf(err, n, "unexpected '%.20s' (units: s m h d)", end);
+        return -1;
+    }
+    v *= mul;
+    if (v < 1.0 || v > 604800.0) {
+        snprintf(err, n, "the ttl must be between 1s and 7d");
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+static void edit_set(const char *text)
+{
+    snprintf(g_edit, sizeof g_edit, "%s", text);
+    if ((int)strlen(g_edit) > g_ecap - 1)
+        g_edit[g_ecap - 1] = '\0';
+    g_elen = g_ecur = (int)strlen(g_edit);
+}
+
+/* Check the text as it is typed. */
+static void form_validate(void)
+{
+    g_form.err[0] = '\0';
+    if (g_form.kind == FORM_TTL) {
+        double v;
+
+        g_form.ok = parse_ttl(g_edit, &v, g_form.err, sizeof g_form.err) == 0;
+        return;
+    }
+    if (!g_edit[0]) {
+        g_form.ok = 0;              /* not an error yet: shown as a hint */
+        return;
+    }
+    g_form.ok = guard_check(g_edit, g_form.err, sizeof g_form.err) == 0;
+    if (!g_form.ok && !g_form.err[0])
+        snprintf(g_form.err, sizeof g_form.err, "not a valid rule");
+}
+
+static void form_template(int dir)
+{
+    char thr[32], buf[GUARD_TEXT_MAX];
+
+    g_form.tmpl = ((g_form.tmpl < 0 ? (dir > 0 ? -1 : 0) : g_form.tmpl) + dir
+                   + NTMPL) % NTMPL;
+    if (g_form.pid > 0) {
+        rss_threshold(g_form.rss, thr, sizeof thr);
+        snprintf(buf, sizeof buf, TMPL_PID[g_form.tmpl], g_form.pid, thr);
+    } else {
+        snprintf(buf, sizeof buf, "%s", TMPL_ANY[g_form.tmpl]);
+    }
+    edit_set(buf);
+    form_validate();
+}
+
+void ui_rule_form(const proc_t *q)
+{
+    int nm = marks_count();
+
+    memset(&g_form, 0, sizeof g_form);
+    g_form.kind = FORM_RULE;
+    g_form.tmpl = -1;
+    g_ecap = GUARD_TEXT_MAX;
+    if (q) {
+        g_form.pid = q->pid;
+        g_form.rss = q->rss;
+        if (nm > 0)
+            snprintf(g_form.title, sizeof g_form.title,
+                     "New rule for each of the %d marked processes", nm);
+        else
+            snprintf(g_form.title, sizeof g_form.title,
+                     "New rule for %d (%.40s)", q->pid, q->comm);
+        g_form.tmpl = NTMPL - 1;
+        form_template(1);           /* the first template: rss -> term */
+    } else {
+        snprintf(g_form.title, sizeof g_form.title, "New guard rule");
+        edit_set("");
+        form_validate();
+    }
+    g_mode = MODE_FORM;
+}
+
+void ui_guard_detach_prompt(void)
+{
+    char t[32];
+    int n = guard_count();
+
+    if (n == 0) {
+        ui_message("no rules to leave running (R on a process or a adds one)");
+        return;
+    }
+    memset(&g_form, 0, sizeof g_form);
+    g_form.kind = FORM_TTL;
+    g_form.tmpl = -1;
+    snprintf(g_form.title, sizeof g_form.title,
+             "Leave %d rule%s running in the background for", n,
+             n == 1 ? "" : "s");
+    g_ecap = 32;
+    fmt_ttl(t, sizeof t, g_guard_ttl);
+    edit_set(t);
+    form_validate();
+    g_mode = MODE_FORM;
+}
+
+/* Enter in the rule form: one rule, or one per mark when the text still
+ * starts with the "pid:N " it was opened with. */
+static void form_add_rules(void)
+{
+    char sel[32], rule[GUARD_TEXT_MAX], err[160];
+    size_t sl;
+    int nm = marks_count(), i, last = -1, ok = 0;
+
+    snprintf(sel, sizeof sel, "pid:%d ", g_form.pid);
+    sl = strlen(sel);
+    if (g_form.pid > 0 && nm > 0 && strncmp(g_edit, sel, sl) == 0) {
+        err[0] = '\0';
+        for (i = 0; i < nm; i++) {
+            const mark_t *m = marks_get(i);
+            int idx;
+
+            snprintf(rule, sizeof rule, "pid:%d %s", m->pid, g_edit + sl);
+            idx = guard_add(rule, err, sizeof err);
+            if (idx >= 0) {
+                last = idx;
+                ok++;
+            } else {
+                break;
+            }
+        }
+        if (ok == 0) {
+            snprintf(g_form.err, sizeof g_form.err, "%s", err);
+            g_form.ok = 0;
+            return;
+        }
+        if (ok < nm)
+            ui_message("%d of %d rules added: %s", ok, nm, err);
+        else
+            ui_message("%d rules added, one per marked process%s", ok,
+                       layout_shows_guard() ? ""
+                       : " (add 'guard' to the layout to see them)");
+    } else {
+        last = guard_add(g_edit, err, sizeof err);
+        if (last < 0) {
+            snprintf(g_form.err, sizeof g_form.err, "%s", err);
+            g_form.ok = 0;
+            return;
+        }
+        ui_message("rule %d added%s%s", last + 1,
+                   guard_dry_run() ? " (dry run: it only logs)" : "",
+                   layout_shows_guard() ? ""
+                   : "; add 'guard' to the layout to see it");
+    }
+    guard_panel_select(last);
+    g_mode = MODE_LIST;
+}
+
+static void form_accept(void)
+{
+    if (g_form.kind == FORM_RULE) {
+        form_validate();
+        if (!g_form.ok) {
+            if (!g_form.err[0])
+                snprintf(g_form.err, sizeof g_form.err, "the rule is empty");
+            return;
+        }
+        form_add_rules();
+        return;
+    }
+    {
+        double ttl;
+        char err[160], t[32];
+        int pid;
+
+        if (parse_ttl(g_edit, &ttl, g_form.err, sizeof g_form.err) != 0) {
+            g_form.ok = 0;
+            return;
+        }
+        g_mode = MODE_LIST;
+        fmt_ttl(t, sizeof t, ttl);
+        pid = guard_detach(ttl, err, sizeof err);
+        if (pid < 0)
+            ui_message("could not leave the rules running: %s", err);
+        else
+            ui_message("rules left to background guard %d for at most %s; "
+                       "g in the guard panel lists it", pid, t);
+    }
+}
+
+static void draw_form(void)
+{
+    int w = g_cols - 2, h = 5, fw;
+    rect_t box;
+    const char *hint;
+
+    if (w > 120)
+        w = 120;
+    box = (rect_t){ (g_cols - w) / 2, g_rows - 1 - h, w, h };
+    draw_box(box, g_form.title);
+    fw = box.w - 4;
+    cv_fill((rect_t){ box.x + 2, box.y + 1, fw, 1 }, ' ',
+            theme_style(ROLE_SELECTION_DIM));
+    draw_field(box.x + 2, box.y + 1, fw, theme_style(ROLE_SELECTION_DIM));
+
+    if (g_form.err[0])
+        cv_text(box.x + 2, box.y + 2, fw, g_form.err,
+                theme_style(ROLE_STATE_BAD));
+    else if (g_form.ok)
+        cv_text(box.x + 2, box.y + 2, fw,
+                g_form.kind == FORM_TTL ? "ok: Enter leaves the rules running"
+                : marks_count() > 0 && g_form.pid > 0
+                    ? "ok: Enter adds it for every marked process"
+                    : "ok: Enter adds it", theme_style(ROLE_STATE_RUN));
+    else
+        cv_text(box.x + 2, box.y + 2, fw, "type a rule, or Tab for a template",
+                theme_style(ROLE_DIM));
+
+    if (g_form.kind == FORM_TTL) {
+        hint = "s m h d units; it also ends when every process it matched is "
+               "gone";
+    } else {
+        hint = "<selector> <metric> <op> <value> [for <time>] -> <action>"
+               "   (see the README)";
+    }
+    cv_text(box.x + 2, box.y + 3, fw, hint, theme_style(ROLE_DIM));
+}
+
+void ui_guard_ask_remove(int i)
+{
+    guard_info_t g;
+
+    if (guard_info(i, &g) != 0)
+        return;
+    g_ask.active = 1;
+    g_ask.idx = i;
+    snprintf(g_ask.text, sizeof g_ask.text, "%s", g.text);
+}
+
+static void ask_answer(int yes)
+{
+    guard_info_t g;
+
+    g_ask.active = 0;
+    if (!yes) {
+        ui_message("rule kept");
+        return;
+    }
+    if (guard_info(g_ask.idx, &g) != 0 || strcmp(g.text, g_ask.text) != 0) {
+        ui_message("the rules changed meanwhile; nothing removed");
+        return;
+    }
+    if (guard_remove(g_ask.idx) == 0)
+        ui_message("rule removed: %s", g_ask.text);
+    else
+        ui_message("could not remove rule %d", g_ask.idx + 1);
+}
+
+static void menu_add(const char *label, long long value, int mark);
+
+void ui_guard_remote_menu(void)
+{
+    int n = guard_remote_list(g_remote, REMOTE_MAX), i;
+    double now = (double)time(NULL);
+
+    if (n <= 0) {
+        const char *dir = guard_state_dir();
+
+        if (dir[0])
+            ui_message("no guards running in the background (%s)", dir);
+        else
+            ui_message("no guards running in the background");
+        return;
+    }
+    g_menu.kind = MENU_GUARDS;
+    g_menu.title = "Background guards";
+    g_menu.scroll = 0;
+    g_menu.jlen = 0;
+    g_menu.n = 0;
+    g_menu.sel = 0;
+    for (i = 0; i < n; i++) {
+        char label[128], left[16];
+        double rem = g_remote[i].started + g_remote[i].ttl - now;
+
+        fmt_ttl(left, sizeof left, rem > 0 ? (double)(long)rem : 0.0);
+        snprintf(label, sizeof label, "%-7d %2d rule%s  %s left  %.30s",
+                 g_remote[i].pid, g_remote[i].nrules,
+                 g_remote[i].nrules == 1 ? " " : "s", left,
+                 g_remote[i].nrules > 0 ? g_remote[i].rules[0] : "");
+        menu_add(label, g_remote[i].pid, 0);
+    }
+    g_mode = MODE_MENU;
+}
+
+static void remote_actions(int pid)
+{
+    g_remote_pid = pid;
+    snprintf(g_menu.title_buf, sizeof g_menu.title_buf, "Guard %d", pid);
+    g_menu.kind = MENU_GUARD_ACT;
+    g_menu.title = g_menu.title_buf;
+    g_menu.scroll = 0;
+    g_menu.jlen = 0;
+    g_menu.n = 0;
+    g_menu.sel = 0;
+    menu_add("Attach: stop it and bring its rules here", 1, 0);
+    menu_add("Stop it", 2, 0);
+    g_mode = MODE_MENU;
+}
+
+static void remote_act(int what)
+{
+    char err[160];
+    int before = guard_count();
+
+    if (what == 1) {
+        if (guard_remote_attach(g_remote_pid, err, sizeof err) == 0)
+            ui_message("guard %d attached: %d rule%s back here", g_remote_pid,
+                       guard_count() - before,
+                       guard_count() - before == 1 ? "" : "s");
+        else
+            ui_message("could not attach guard %d: %s", g_remote_pid, err);
+    } else if (what == 2) {
+        if (guard_remote_stop(g_remote_pid, err, sizeof err) == 0)
+            ui_message("guard %d stopped", g_remote_pid);
+        else
+            ui_message("could not stop guard %d: %s", g_remote_pid, err);
+    }
+}
+
+int ui_guard_child(int *running, const char **summary)
+{
+    if (running)
+        *running = g_child_running;
+    if (summary)
+        *summary = g_child_sum;
+    return g_child_pid;
+}
+
+/* Rules to run or a launched test to wait for. */
+static int guard_active(void)
+{
+    if (g_child_pid == 0 && guard_child_pid() > 0) {
+        g_child_pid = guard_child_pid();
+        g_child_running = 1;
+    }
+    return guard_count() > 0 || g_child_running;
+}
+
+double ui_guard_due(void)
+{
+    if (g_batch || !guard_active()) {
+        g_guard_next = 0.0;
+        return 0.0;
+    }
+    /* never ticked yet: due at once (any time in the past will do) */
+    return g_guard_next > 0.0 ? g_guard_next : 1e-9;
+}
+
+/* "HH:MM:SS text" -> "text" (the status line has no room for the time). */
+static const char *no_time(const char *line)
+{
+    if (strlen(line) > 9 && line[2] == ':' && line[5] == ':' && line[8] == ' ')
+        return line + 9;
+    return line;
+}
+
+int ui_guard_tick(double now)
+{
+    char ev[GUARD_LINE_MAX], last[GUARD_LINE_MAX];
+    int nev = 0, redraw = 0;
+    double next;
+
+    if (!guard_active()) {
+        g_guard_next = 0.0;
+        return 0;
+    }
+    /* also with no rules while a launched test runs: the engine may
+     * sample it there (peak RSS and CPU for its summary) */
+    next = guard_tick(now);
+    if (next <= now)                    /* no rules, or the engine is late */
+        next = now + guard_interval();
+    g_guard_next = next;
+
+    while (guard_take_event(ev, sizeof ev)) {
+        memcpy(last, ev, sizeof last);
+        nev++;
+    }
+    if (nev == 1)
+        ui_message("guard: %s", no_time(last));
+    else if (nev > 1)
+        ui_message("guard: %d events; last: %s", nev, no_time(last));
+    redraw |= nev > 0;
+
+    if (g_child_running &&
+        guard_child_reaped(g_child_sum, sizeof g_child_sum)) {
+        g_child_running = 0;
+        if (!g_child_sum[0])
+            snprintf(g_child_sum, sizeof g_child_sum, "exited");
+        ui_message("test %d: %s (q quits)", g_child_pid, g_child_sum);
+        redraw = 1;
+    }
+
+    if (!g_guard_hinted && guard_count() > 0) {
+        g_guard_hinted = 1;
+        if (!layout_shows_guard() && nev == 0) {
+            ui_message("%d guard rule%s running; add 'guard' to the layout "
+                       "to see them", guard_count(),
+                       guard_count() == 1 ? "" : "s");
+            redraw = 1;
+        }
+    }
+    if (layout_shows_guard()) {
+        unsigned long sig = guard_panel_signature(now);
+
+        if (sig != g_guard_sig) {
+            g_guard_sig = sig;
+            redraw = 1;
+        }
+    }
+    return redraw;
+}
+
+/* The focused panel lost its area (the guard strip closed): move on. */
+static void fix_focus(void)
+{
+    panel_t *fp = layout_panel(g_focus);
+    int i;
+
+    if (!fp || fp->rect.h > 0)
+        return;
+    for (i = 0; i < layout_npanels(); i++)
+        if (layout_panel(i)->ops == &PANEL_PROCS && layout_panel(i)->rect.h > 0) {
+            g_focus = i;
+            return;
+        }
+    for (i = 0; i < layout_npanels(); i++)
+        if (focusable(i) && layout_panel(i)->rect.h > 0) {
+            g_focus = i;
+            return;
+        }
+}
+
 /* ------------------------------------------------------------------ */
 /* the frame                                                           */
 /* ------------------------------------------------------------------ */
@@ -1420,7 +2042,9 @@ void ui_draw(const snapshot_t *s)
         draw_too_small();
     } else {
         layout_auto_watch(watch_count() > 0);
+        layout_auto_guard(guard_count() > 0 || g_child_pid > 0);
         layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, s);
+        fix_focus();
         layout_draw(s, g_focus);
         cv_junctions();
         draw_status();
@@ -1428,6 +2052,8 @@ void ui_draw(const snapshot_t *s)
             draw_menu();
         else if (g_mode == MODE_HELP)
             draw_help();
+        else if (g_mode == MODE_FORM)
+            draw_form();
     }
 
     /*
@@ -1576,7 +2202,12 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
         break;
     case A_FORGET_DEAD:
         {
+            panel_t *fp = layout_panel(g_focus);
             int i, dead = 0;
+
+            /* Del in the guard panel removes a rule */
+            if (fp && fp->ops == &PANEL_GUARD)
+                return panel_key(s, key);
 
             for (i = 0; i < watch_count(); i++)
                 if (!watch_get(i)->alive)
@@ -1590,8 +2221,8 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
         }
         break;
     case A_FILTER:
-        snprintf(g_edit, sizeof g_edit, "%s", view_text());
-        g_elen = g_ecur = (int)strlen(g_edit);
+        g_ecap = VIEW_TEXT_MAX;
+        edit_set(view_text());
         g_mode = MODE_FILTER;
         break;
     case A_CLEAR:
@@ -1637,6 +2268,14 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
         ui_invalidate();
         return UI_REQ_REFRESH;
     case A_SUSPEND:     term_request_suspend(); break;
+    case A_GUARD_ADD:   ui_rule_form(NULL); break;
+    case A_GUARD_DRY:
+        guard_set_dry_run(!guard_dry_run());
+        ui_message(guard_dry_run()
+                   ? "dry run on: rules are checked and logged, nothing is done"
+                   : "dry run off: rules act for real");
+        break;
+    case A_GUARD_DETACH: ui_guard_detach_prompt(); break;
     case A_RESERVED:
         ui_message("%s (%s): planned for a later version", b->help, b->keyname);
         break;
@@ -1677,19 +2316,13 @@ static void edit_delete(int from, int to)
     g_ecur = from;
 }
 
-static int filter_action(const snapshot_t *s, int action, int key)
+/* Editing keys shared by the filter line and the form: 1 if the text
+ * changed, 0 if only the cursor moved, -1 if not an editing action. */
+static int edit_action(int action)
 {
     int i;
 
     switch (action) {
-    case A_F_ACCEPT:
-        g_mode = MODE_LIST;
-        return UI_REQ_NONE;
-    case A_F_CANCEL:
-        g_elen = g_ecur = 0;
-        g_edit[0] = '\0';
-        g_mode = MODE_LIST;
-        break;
     case A_F_BACKSPACE: edit_delete(prev_char(g_ecur), g_ecur); break;
     case A_F_DELETE:    edit_delete(g_ecur, next_char(g_ecur)); break;
     case A_F_ERASE:     edit_delete(0, g_elen); break;
@@ -1701,12 +2334,44 @@ static int filter_action(const snapshot_t *s, int action, int key)
             i--;
         edit_delete(i, g_ecur);
         break;
-    case A_F_LEFT:      g_ecur = prev_char(g_ecur); return UI_REQ_NONE;
-    case A_F_RIGHT:     g_ecur = next_char(g_ecur); return UI_REQ_NONE;
-    case A_F_HOME:      g_ecur = 0; return UI_REQ_NONE;
-    case A_F_END:       g_ecur = g_elen; return UI_REQ_NONE;
-    case A_PANEL:       return panel_key(s, key);
-    default:            return UI_REQ_NONE;
+    case A_F_LEFT:      g_ecur = prev_char(g_ecur); return 0;
+    case A_F_RIGHT:     g_ecur = next_char(g_ecur); return 0;
+    case A_F_HOME:      g_ecur = 0; return 0;
+    case A_F_END:       g_ecur = g_elen; return 0;
+    default:            return -1;
+    }
+    return 1;
+}
+
+/* Printable ASCII and UTF-8 bytes go into the text. Returns 1 if added. */
+static int edit_insert(int key)
+{
+    if (key < 0x20 || key >= 0x100 || key == 0x7F || g_elen >= g_ecap - 1)
+        return 0;
+    memmove(g_edit + g_ecur + 1, g_edit + g_ecur,
+            (size_t)(g_elen - g_ecur + 1));
+    g_edit[g_ecur++] = (char)key;
+    g_elen++;
+    return 1;
+}
+
+static int filter_action(const snapshot_t *s, int action, int key)
+{
+    switch (action) {
+    case A_F_ACCEPT:
+        g_mode = MODE_LIST;
+        return UI_REQ_NONE;
+    case A_F_CANCEL:
+        g_elen = g_ecur = 0;
+        g_edit[0] = '\0';
+        g_mode = MODE_LIST;
+        break;
+    case A_PANEL:
+        return panel_key(s, key);
+    default:
+        if (edit_action(action) <= 0)
+            return UI_REQ_NONE;
+        break;
     }
     /* the text changed: filter as you type */
     view_set_text(g_edit);
@@ -1720,18 +2385,49 @@ static int filter_key(const snapshot_t *s, int key)
 
     if (b)
         return filter_action(s, b->action, key);
-    /* printable ASCII and UTF-8 bytes go into the text */
-    if (key >= 0x20 && key < 0x100 && key != 0x7F) {
-        if (g_elen < (int)sizeof g_edit - 1) {
-            memmove(g_edit + g_ecur + 1, g_edit + g_ecur,
-                    (size_t)(g_elen - g_ecur + 1));
-            g_edit[g_ecur++] = (char)key;
-            g_elen++;
-            view_set_text(g_edit);
-            refilter(s);
-        }
+    if (edit_insert(key)) {
+        view_set_text(g_edit);
+        refilter(s);
     }
     return UI_REQ_NONE;
+}
+
+/* The rule form and the ttl prompt: their own Enter / Esc / Tab, the
+ * filter line's editing keys, validation after every change. */
+static int form_action(int action, int key)
+{
+    const keybind_t *b;
+
+    switch (action) {
+    case A_E_ACCEPT: form_accept(); return UI_REQ_NONE;
+    case A_E_CANCEL:
+        g_mode = MODE_LIST;
+        ui_message(g_form.kind == FORM_TTL ? "rules kept here" : "no rule added");
+        return UI_REQ_NONE;
+    case A_E_NEXT: case A_E_PREV:
+        if (g_form.kind == FORM_RULE)
+            form_template(action == A_E_NEXT ? 1 : -1);
+        return UI_REQ_NONE;
+    default:
+        break;
+    }
+    b = keys_lookup(KCTX_FILTER, key);
+    if (b && b->action != A_F_ACCEPT && b->action != A_F_CANCEL &&
+        b->action != A_PANEL) {
+        if (edit_action(b->action) > 0)
+            form_validate();
+        return UI_REQ_NONE;
+    }
+    if (edit_insert(key))
+        form_validate();
+    return UI_REQ_NONE;
+}
+
+static int form_key(int key)
+{
+    const keybind_t *b = keys_lookup(KCTX_FORM, key);
+
+    return form_action(b ? b->action : A_NONE, key);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1751,6 +2447,9 @@ static int bar_click(const snapshot_t *s, int x, double *delay)
         switch (b->ctx) {
         case KCTX_LIST:   return list_action(s, b, b->keys[0], delay);
         case KCTX_FILTER: return filter_action(s, b->action, b->keys[0]);
+        case KCTX_FORM:   return b->action == A_NONE
+                                 ? form_action(A_NONE, 0x15)    /* ^U */
+                                 : form_action(b->action, b->keys[0]);
         case KCTX_MENU:   return b->action == A_NONE ? UI_REQ_NONE
                                                      : menu_key(s, b->keys[0]);
         case KCTX_HELP:
@@ -1779,6 +2478,11 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
             g_confirm.active = 0;
             ui_message("signal cancelled");
         }
+        return UI_REQ_NONE;
+    }
+    if (g_ask.active) {
+        if (!wheel)
+            ask_answer(0);
         return UI_REQ_NONE;
     }
     if (!wheel && m->y == g_rows - 1)
@@ -1816,6 +2520,8 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
         if (!wheel)
             g_mode = MODE_LIST;         /* clicking elsewhere keeps it */
         break;
+    case MODE_FORM:
+        return UI_REQ_NONE;             /* Enter or Esc close it */
     default:
         break;
     }
@@ -1861,6 +2567,10 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
         ui_message("signal cancelled");
         return UI_REQ_NONE;
     }
+    if (g_ask.active) {
+        ask_answer(key == 'y' || key == 'Y');
+        return UI_REQ_NONE;
+    }
 
     /* these work everywhere, even while typing a filter */
     switch (key) {
@@ -1896,6 +2606,8 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
         return menu_key(s, key);
     case MODE_FILTER:
         return filter_key(s, key);
+    case MODE_FORM:
+        return form_key(key);
     default:
         b = keys_lookup(KCTX_LIST, key);
         return b ? list_action(s, b, key, delay) : UI_REQ_NONE;

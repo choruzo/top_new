@@ -14,7 +14,9 @@ enum {
     KCTX_LIST,      /* normal screen (panels)            */
     KCTX_FILTER,    /* editing the / filter line         */
     KCTX_MENU,      /* a pop-up menu (user, sort)        */
-    KCTX_HELP       /* the help window                   */
+    KCTX_HELP,      /* the help window                   */
+    KCTX_FORM       /* the rule form and the ttl prompt;
+                       editing keys come from KCTX_FILTER  */
 };
 
 enum {
@@ -29,6 +31,7 @@ enum {
     A_SORT_MENU, A_SORT_PREV, A_SORT_NEXT, A_SORT_INVERT,
     A_SORT_CPU, A_SORT_MEM, A_SORT_TIME, A_SORT_PID,
     A_PAUSE, A_DELAY_UP, A_DELAY_DOWN, A_REDRAW, A_SUSPEND,
+    A_GUARD_ADD, A_GUARD_DRY, A_GUARD_DETACH,
     A_RESERVED,                 /* planned key: only a message */
     /* filter line */
     A_F_ACCEPT, A_F_CANCEL, A_F_BACKSPACE, A_F_DELETE, A_F_ERASE,
@@ -36,6 +39,8 @@ enum {
     /* menus */
     A_M_UP, A_M_DOWN, A_M_PGUP, A_M_PGDN, A_M_FIRST, A_M_LAST,
     A_M_ACCEPT, A_M_CLOSE,
+    /* rule form / ttl prompt */
+    A_E_ACCEPT, A_E_CANCEL, A_E_NEXT, A_E_PREV,
     /* help */
     A_H_UP, A_H_DOWN, A_H_PGUP, A_H_PGDN, A_H_FIRST, A_H_LAST
 };
