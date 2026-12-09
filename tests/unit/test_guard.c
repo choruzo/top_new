@@ -27,6 +27,20 @@ static int record(int pid, unsigned long long start, int sig)
 {
     (void)start; hits++; lastpid = pid; lastsig = sig; return 0;
 }
+static int refuse(int pid, unsigned long long start, int sig)
+{
+    (void)pid; (void)start; (void)sig; errno = EPERM; return -1;
+}
+static size_t read_stream(FILE *f, char *buf, size_t cap)
+{
+    size_t n;
+
+    fflush(f);
+    rewind(f);
+    n = fread(buf, 1, cap - 1, f);
+    buf[n] = '\0';
+    return n;
+}
 static void write_file(const char *rel, const char *text)
 {
     char path[8192]; snprintf(path, sizeof path, "%s/%s", root, rel);
@@ -262,6 +276,70 @@ static void extra_engine_tests(void)
     check(access(path, F_OK) < 0 && info(0).fired == 1, "dry exec never starts shell");
     (void)err;
 }
+static void json_log_tests(void)
+{
+    char buf[16384];
+    FILE *f;
+
+    proc_root_set(root);
+    /* Fired event from the fake kill hook: every field in the contract. */
+    reset(); f = tmpfile(); assert(f);
+    guard_set_json_log(f);
+    add("pid:101 rss > 1M -> term");
+    guard_tick(0);
+    read_stream(f, buf, sizeof buf);
+    check(strstr(buf, "\"event\":\"fired\"") != NULL, "json fired event");
+    check(strstr(buf, "\"action\":\"term\"") != NULL, "json action");
+    check(strstr(buf, "\"pid\":101") != NULL, "json pid");
+    check(strstr(buf, "\"comm\":\"Stress-worker\"") != NULL, "json comm");
+    check(strstr(buf, "\"rule\":\"pid:101 rss > 1M for 0s -> term\"") != NULL, "json rule");
+    check(strstr(buf, "\"value\":2097152") != NULL, "json value");
+    check(strstr(buf, "\"unit\":\"B\"") != NULL, "json unit");
+    check(strstr(buf, "\"message\":\"") != NULL && strstr(buf, "term 101") != NULL,
+          "json message carries the text log line");
+    check(buf[0] == '{' && buf[strlen(buf) - 1] == '\n', "json is one line per event");
+    check(strchr(buf, '\n') && strchr(strchr(buf, '\n') + 1, '\n') != NULL,
+          "pending and fired are separate lines");
+    guard_set_json_log(NULL); fclose(f);
+
+    /* Dry run says would_fire and leaves the target alone. */
+    reset(); f = tmpfile(); assert(f);
+    guard_set_json_log(f); guard_set_dry_run(1);
+    add("pid:101 rss > 0 -> kill");
+    guard_tick(0);
+    check(!hits, "dry json does not signal");
+    read_stream(f, buf, sizeof buf);
+    check(strstr(buf, "\"event\":\"would_fire\"") != NULL &&
+          strstr(buf, "\"action\":\"kill\"") != NULL, "json would_fire");
+    guard_set_json_log(NULL); fclose(f);
+
+    /* A refusing hook produces an error event, not a fired one. */
+    reset(); f = tmpfile(); assert(f);
+    guard_set_json_log(f); guard_set_kill_fn(refuse);
+    add("pid:101 rss > 0 -> term");
+    guard_tick(0);
+    read_stream(f, buf, sizeof buf);
+    check(strstr(buf, "\"event\":\"error\"") != NULL &&
+          strstr(buf, "\"action\":\"term\"") != NULL, "json error event");
+    check(strstr(buf, "\"event\":\"fired\"") == NULL, "json error is not fired");
+    guard_set_json_log(NULL); fclose(f);
+
+    /* child_exit from the launched test. */
+    {
+        char *args[] = { "sh", "-c", "exit 0", NULL };
+        char err[256];
+
+        reset(); f = tmpfile(); assert(f);
+        guard_set_json_log(f);
+        check(guard_spawn(args, err, sizeof err) > 0, "spawn for child_exit");
+        check(guard_run_headless(2) == 0, "headless exits with the child");
+        read_stream(f, buf, sizeof buf);
+        check(strstr(buf, "\"event\":\"child_exit\"") != NULL &&
+              strstr(buf, "exited with status 0") != NULL, "json child_exit");
+        guard_set_json_log(NULL); fclose(f);
+    }
+}
+
 static void detach_tests(void)
 {
     char err[256], path[8192], text[512]; guard_remote_t remotes[8]; int status;
@@ -270,6 +348,7 @@ static void detach_tests(void)
     if (!owned) { execlp("sleep", "sleep", "5", (char *)NULL); _exit(127); }
     char rule[256]; snprintf(rule, sizeof rule, "pid:%d rss >= 0 -> notify", owned); add(rule);
     guard_set_dry_run(1); guard_set_interval(.05);
+    FILE *jf = tmpfile(); assert(jf); guard_set_json_log(jf);
     int bg = guard_detach(3, err, sizeof err);
     if (bg < 0) fprintf(stderr, "detach failed: %s\n", err);
     check(bg > 0 && !guard_count(), "detach transfers rules after state handshake");
@@ -281,7 +360,19 @@ static void detach_tests(void)
         waitpid(bg, &status, 0);
         check(WIFEXITED(status) && WEXITSTATUS(status) == 143, "detached SIGTERM exit status");
         n = guard_remote_list(remotes, 8); check(n == 0, "detached state removed on exit");
+        snprintf(path, sizeof path, "%s/mtop/%d.guard.jsonl", root, bg);
+        {
+            char json[8192];
+
+            check(slurp(path, json, sizeof json) > 0 &&
+                  strstr(json, "\"event\":") != NULL,
+                  "detached guard wrote <state file>.jsonl");
+            check(access(path, F_OK) == 0, "detached JSON log is kept after exit");
+            unlink(path);
+        }
     }
+    guard_set_json_log(NULL);
+    fclose(jf);
     guard_clear();
     /* A different inode with the canonical executable name remains
      * recognisable after replacing/rebuilding the original binary. */
@@ -336,7 +427,7 @@ int main(int argc, char **argv)
     char *dir = mkdtemp(template); assert(dir); snprintf(root, sizeof root, "%s", dir);
     snprintf(cmd, sizeof cmd, "cp -R tests/fixtures/guard/. %s", root); assert(system(cmd) == 0);
     setenv("XDG_RUNTIME_DIR", root, 1);
-    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); spawn_tests(); detach_tests(); guard_free();
+    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); spawn_tests(); json_log_tests(); detach_tests(); guard_free();
     snprintf(cmd, sizeof cmd, "rm -rf %s", root); assert(system(cmd) == 0);
     printf("guard: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -77,4 +77,11 @@ void columns_apply_sort(snapshot_t *s);
  */
 int column_cell(const column_t *c, const proc_t *p, char *buf, size_t n);
 
+/*
+ * Raw value of a column for --csv: no padding, no units, exact bytes and
+ * one decimal for percentages. Writes buf and returns 1 when the value is
+ * known, 0 when it is not (buf becomes "").
+ */
+int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n);
+
 #endif /* MTOP_COLUMNS_H */

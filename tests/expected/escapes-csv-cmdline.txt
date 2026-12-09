@@ -1,0 +1,9 @@
+pid,command
+6,bash
+3,"/usr/bin/odd --say=he said ""hi"" --list=a,b --path=C:\tmp\x"
+1,init
+7,worker
+5,diskwait
+4,zombie
+8,idle
+2,[31mRED]0;x2J

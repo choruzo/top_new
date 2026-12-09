@@ -21,6 +21,9 @@ FIXTURES=$ROOT/tests/fixtures
 EXPECTED=$ROOT/tests/expected
 
 export LC_ALL=C
+# JSON output has a wall-clock "time" field; fix it so expected files are
+# stable. output.c reads this variable (see README).
+export MTOP_FAKE_TIME=${MTOP_FAKE_TIME:-1733780000.123}
 
 if [ ! -x "$BIN" ]; then
     echo "error: $BIN is not executable (run make first)" >&2
@@ -88,7 +91,8 @@ for dir in "$FIXTURES"/*/; do
 done
 
 # Extra cases: tests/cases/<case>.args holds "<fixture> <mtop args...>" on
-# one line, to run a fixture with non-default options.
+# one line, to run a fixture with non-default options. JSON and CSV output
+# does not start with the clock line, so its first line is kept.
 for c in "$ROOT"/tests/cases/*.args; do
     [ -f "$c" ] || continue
     name=$(basename "$c" .args)
@@ -97,13 +101,21 @@ for c in "$ROOT"/tests/cases/*.args; do
     shift
     want=$EXPECTED/$name.txt
     total=$((total + 1))
+    machine=0
+    case " $* " in
+        *" --json "*|*" --csv "*) machine=1 ;;
+    esac
     if ! MTOP_PROC_ROOT=$dir "$BIN" -b -n 1 "$@" >"$out" 2>"$err" || [ -s "$err" ]; then
         echo "FAIL $name: mtop failed or wrote to stderr" >&2
         cat "$err" >&2
         failed=$((failed + 1))
         continue
     fi
-    tail -n +2 "$out" | sed '${/^$/d;}' >"$out.body"
+    if [ "$machine" = 1 ]; then
+        cp "$out" "$out.body"
+    else
+        tail -n +2 "$out" | sed '${/^$/d;}' >"$out.body"
+    fi
     if [ "$UPDATE" = 1 ]; then
         cp "$out.body" "$want"
         echo "updated $name"

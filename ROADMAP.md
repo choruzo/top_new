@@ -1153,6 +1153,82 @@ Pendiente o a revisar con la parte de datos:
 - `--json` y `--csv` a partir de la misma foto, y registro del vigilante en
   JSON por líneas.
 
+### Estado de la fase 7 (parte de datos)
+
+Implementada la parte de datos de los contratos de la fase 7; el editor de
+distribución y columnas, el redimensionado con ratón y los temas se
+desarrollan en la rama de interfaz. No cambia ninguna firma pública.
+
+- **`config_path()` y `config_write_keys()`** (`src/config.c`): el guardado
+  conserva byte a byte lo que no toca (comentarios, líneas vacías, claves
+  desconocidas, reglas y `color.*`, incluidos los finales CRLF). Sustituye la
+  primera aparición de cada clave, elimina sus duplicados y añade al final las
+  que faltan, con salto de línea previo si el fichero no terminaba en uno. Un
+  valor `NULL` borra la clave. La escritura es atómica: `mkstemp()` en el
+  mismo directorio (nunca sigue un enlace para el temporal), escritura,
+  `fsync`, `rename` y `fsync` del directorio; conserva el modo del fichero
+  original y usa 0600 para uno nuevo. Ante cualquier error se borra el
+  temporal y el original queda intacto. Los directorios que falten se crean
+  0700. Si `mtoprc` es un enlace simbólico, se reescribe su destino y el
+  enlace se mantiene. Los valores con espacios en los extremos, `#`, comillas
+  o barras invertidas se escriben entre comillas dobles, y `config_load()`
+  deshace `\"` y `\\` dentro de ese tipo de comillas, de modo que la lectura
+  devuelve exactamente el valor guardado. La prueba incluye ida y vuelta,
+  CRLF, duplicados, fichero sin salto final, modos, enlace simbólico y un
+  directorio de solo lectura (se salta si se ejecuta como *root*): el error es
+  explícito y el contenido original no cambia.
+- **`src/output.c`**: `--json` escribe un objeto por fotograma en una línea
+  (JSON Lines con `-n N`) con hora, uptime, carga, CPU, memoria, tareas y un
+  elemento por proceso de la **vista** (filtros de usuario, texto, hilos del
+  kernel y `-p` incluidos). Los bytes son enteros; los porcentajes llevan un
+  decimal; `NULL`, NaN e infinito salen como `null`. Las cadenas escapan
+  comillas, barras invertidas y los caracteres de control como `\u00XX`; un
+  UTF-8 inválido se sustituye por U+FFFD y el UTF-8 válido se conserva. La
+  línea de comandos solo se lee con `cmdline` activo. Los campos opcionales
+  `shr`, `io_r`, `io_w`, `fds`, `pss`, `swap` y `cgroup` aparecen únicamente
+  cuando las columnas activas piden esos datos, que es lo que el colector
+  tiene realmente. `MTOP_FAKE_TIME` fija el campo `time` para las pruebas y
+  está documentada en el README. `--csv` emite las columnas activas en RFC
+  4180 (cabecera con ids solo en el primer fotograma, CRLF, entrecomillado y
+  duplicado de comillas) con valores crudos: bytes enteros, `%CPU` con un
+  decimal, tiempo en segundos y campo vacío si el dato se desconoce. La
+  conversión cruda vive en `column_raw_value()` (`src/columns.c`, declaración
+  nueva en `columns.h`); no se cambió la estructura pública `column_t`.
+- **Registro JSON del vigilante** (`guard_set_json_log()`): cada evento de
+  registro produce además una línea JSON con `time`, `rule`, `event`,
+  `action`, `pid`, `comm`, `value`, `unit` y `message`, y se vacía tras cada
+  línea. Los tipos son `pending`, `fired`, `would_fire`, `rearmed`, `error`,
+  `child_exit` e `info`. `pending` y `rearmed` no entran en el anillo de texto
+  de la UI (no cambian su comportamiento); sí van al JSON. El `child_exit`
+  sale cuando `guard_child_reaped()` recoge el comando lanzado. Si el
+  vigilante se desprende con un registro JSON activo, el hijo escribe
+  `<fichero de estado>.jsonl` (0600, sin seguir enlaces) en el directorio
+  privado; ese `.jsonl` **se conserva** al salir y solo se borra el estado,
+  para poder consultarlo después.
+- **Pruebas**: `tests/unit/test_config.c` cubre el guardado (ida y vuelta,
+  bytes preservados, CRLF, duplicados, borrado, comillas, modos, enlace
+  simbólico, directorios y directorio de solo lectura).
+  `tests/unit/test_output.c` construye fotos sintéticas con comillas, barras,
+  controles y UTF-8 inválido, y valida cada documento con un analizador RFC
+  8259 propio; además ejecuta las fixtures `basic` y `escapes` y comprueba el
+  CSV. `tests/unit/test_guard.c` prueba el formato de línea JSON con el hook
+  de señales falso, `would_fire`, `error`, `child_exit` y el `.jsonl` del
+  desprendido. Los casos batch nuevos son `basic-json`, `basic-csv`,
+  `escapes-json`, `escapes-csv`, `escapes-json-cmdline` y
+  `escapes-csv-cmdline`; `tests/run.sh` fija `MTOP_FAKE_TIME` y no descarta la
+  primera línea de las salidas máquina. `make test` y
+  `make test BIN=./mtop-debug` (ASan/UBSan) pasan.
+
+Notas y pendientes de esta parte:
+
+- El JSON y el CSV comparten la vista y respetan los filtros, como pedía el
+  contrato. Los campos opcionales dependen de las columnas activas: para
+  verlos hay que pedirlos con `--columns` (o tenerlos en `mtoprc`).
+- `tasks.total` cuenta filas de la foto, igual que el resto del programa; en
+  modo hilos (`-H`) son hilos, no procesos.
+- La rama de interfaz sigue siendo la dueña de `W` (guardar), de la lista de
+  nombres de papel de los temas en la ayuda y de los paneles nuevos.
+
 ## Fase 8 — Distribución y pulido (v1.0)
 
 - Binarios estáticos por arquitectura publicados en cada versión.

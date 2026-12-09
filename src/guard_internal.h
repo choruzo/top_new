@@ -21,6 +21,14 @@ typedef struct {
 } guard_rule_t;
 int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n);
 void guard_log(const char *fmt, ...);
+
+/* JSON log internals shared with guard_bg.c (phase 7). */
+void guard_json_event(const char *event, const char *rule, const char *action,
+                      int have_pid, int pid, const char *comm,
+                      int have_value, double value, const char *unit,
+                      const char *message);
+void guard_json_plain(const char *event, const char *message);
+int guard_json_active(void);
 int guard_alive(void);
 void guard_protect(int pid);
 int guard_pid_protected(int pid);

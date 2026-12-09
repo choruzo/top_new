@@ -27,6 +27,9 @@
  * Bytes are integers (B), percentages are numbers with one decimal,
  * strings are escaped per RFC 8259 (control chars as \u00XX, invalid UTF-8
  * replaced by U+FFFD). Unknown values are null, never a made-up 0.
+ *
+ * For reproducible tests, the environment variable MTOP_FAKE_TIME (seconds
+ * since the epoch) replaces the "time" field. It is documented in README.
  */
 void output_json(FILE *f, const snapshot_t *s);
 

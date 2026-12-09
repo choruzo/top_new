@@ -44,6 +44,7 @@ static int *queue;
 static size_t queue_cap, queue_n;
 static int *protected_pids, nprotected, protected_cap, protection_failed, own_pid;
 static guard_kill_fn kill_fn;
+static FILE *json_log;
 static char logs[GUARD_LOG_MAX][GUARD_LINE_MAX];
 static unsigned long long log_total, event_next;
 static int alive_count, ever_matched;
@@ -73,15 +74,216 @@ static void retire_helper(pid_t pid)
     retired[nretired++] = pid;
 }
 
+/* ---- logging: the text ring and, optionally, JSON Lines ------------- */
+
+static double wall_seconds(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+        return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+    return (double)time(NULL);
+}
+
+/* Length of a valid UTF-8 sequence at p, or 0 when it is not valid. */
+static int utf8_len(const unsigned char *p)
+{
+    unsigned char c = p[0];
+
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xc2 && c <= 0xdf)
+        return (p[1] >= 0x80 && p[1] <= 0xbf) ? 2 : 0;
+    if (c == 0xe0)
+        return (p[1] >= 0xa0 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if ((c >= 0xe1 && c <= 0xec) || (c >= 0xee && c <= 0xef))
+        return (p[1] >= 0x80 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if (c == 0xed)
+        return (p[1] >= 0x80 && p[1] <= 0x9f &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if (c == 0xf0)
+        return (p[1] >= 0x90 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    if (c >= 0xf1 && c <= 0xf3)
+        return (p[1] >= 0x80 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    if (c == 0xf4)
+        return (p[1] >= 0x80 && p[1] <= 0x8f &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    return 0;
+}
+
+/* Strings in the guard log follow RFC 8259 too. */
+static void json_escape(FILE *f, const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+
+    fputc('"', f);
+    for (; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', f);
+            fputc((int)*p, f);
+        } else if (*p < 0x20 || *p == 0x7f) {
+            fprintf(f, "\\u%04x", *p);
+        } else if (*p < 0x80) {
+            fputc((int)*p, f);
+        } else {
+            int len = utf8_len(p);
+
+            if (len) {
+                fwrite(p, 1, (size_t)len, f);
+                p += len - 1;
+            } else {
+                fputs("\\ufffd", f);
+            }
+        }
+    }
+    fputc('"', f);
+}
+
+int guard_json_active(void)
+{
+    return json_log != NULL;
+}
+
+void guard_json_event(const char *event, const char *rule, const char *action,
+                      int have_pid, int pid, const char *comm,
+                      int have_value, double value, const char *unit,
+                      const char *message)
+{
+    if (!json_log)
+        return;
+    fprintf(json_log, "{\"time\":%.3f,\"rule\":", wall_seconds());
+    json_escape(json_log, rule ? rule : "");
+    fputs(",\"event\":", json_log);
+    json_escape(json_log, event ? event : "info");
+    fputs(",\"action\":", json_log);
+    if (action)
+        json_escape(json_log, action);
+    else
+        fputs("null", json_log);
+    fputs(",\"pid\":", json_log);
+    if (have_pid)
+        fprintf(json_log, "%d", pid);
+    else
+        fputs("null", json_log);
+    fputs(",\"comm\":", json_log);
+    if (have_pid && comm)
+        json_escape(json_log, comm);
+    else
+        fputs("null", json_log);
+    fputs(",\"value\":", json_log);
+    if (have_value && isfinite(value))
+        fprintf(json_log, "%.10g", value);
+    else
+        fputs("null", json_log);
+    fputs(",\"unit\":", json_log);
+    json_escape(json_log, unit ? unit : "");
+    fputs(",\"message\":", json_log);
+    json_escape(json_log, message ? message : "");
+    fputs("}\n", json_log);
+    fflush(json_log);
+}
+
+static void format_text(char *line, size_t cap, const char *fmt, va_list ap)
+{
+    struct tm tm;
+    time_t t = time(NULL);
+
+    localtime_r(&t, &tm);
+    strftime(line, 10, "%H:%M:%S ", &tm);
+    vsnprintf(line + 9, cap > 9 ? cap - 9 : 0, fmt, ap);
+    for (char *p = line + 9; *p; p++)
+        if ((unsigned char)*p < 32 || *p == 127)
+            *p = ' ';
+}
+
+static void ring_push(const char *line)
+{
+    char *dst = logs[log_total % GUARD_LOG_MAX];
+
+    snprintf(dst, GUARD_LINE_MAX, "%s", line);
+    log_total++;
+    if (log_total - event_next > GUARD_LOG_MAX)
+        event_next = log_total - GUARD_LOG_MAX;
+}
+
+/* A JSON line whose message is the usual timestamped text line. */
+void guard_json_plain(const char *event, const char *message)
+{
+    char line[GUARD_LINE_MAX];
+    struct tm tm;
+    time_t t = time(NULL);
+
+    if (!json_log)
+        return;
+    localtime_r(&t, &tm);
+    strftime(line, 10, "%H:%M:%S ", &tm);
+    snprintf(line + 9, GUARD_LINE_MAX - 9, "%s", message ? message : "");
+    guard_json_event(event, NULL, NULL, 0, 0, NULL, 0, 0.0, "", line);
+}
+
+/* Text ring entry plus its JSON event. */
+static void guard_log_event(const char *event, const char *action,
+                            const guard_rule_t *r, const proc_t *p,
+                            int have_value, double value, const char *unit,
+                            const char *fmt, ...)
+{
+    char line[GUARD_LINE_MAX];
+    va_list ap;
+
+    va_start(ap, fmt);
+    format_text(line, sizeof line, fmt, ap);
+    va_end(ap);
+    ring_push(line);
+    guard_json_event(event, r ? r->info.text : NULL, action,
+                     p != NULL, p ? p->pid : 0, p ? p->comm : NULL,
+                     have_value, value, unit, line);
+}
+
+/* JSON only: pending/rearmed are not part of the text log ring. */
+static void guard_json_rule(const char *event, const guard_rule_t *r,
+                            const proc_t *p, int have_value, double value,
+                            const char *text)
+{
+    char line[GUARD_LINE_MAX];
+
+    if (!json_log)
+        return;
+    {
+        struct tm tm;
+        time_t t = time(NULL);
+        char stamp[16];
+
+        localtime_r(&t, &tm);
+        strftime(stamp, sizeof stamp, "%H:%M:%S ", &tm);
+        snprintf(line, sizeof line, "%s%s", stamp, text);
+    }
+    guard_json_event(event, r ? r->info.text : NULL, NULL,
+                     p != NULL, p ? p->pid : 0, p ? p->comm : NULL,
+                     have_value, value, r ? r->info.unit : "", line);
+}
+
 void guard_log(const char *fmt, ...)
 {
-    char *line = logs[log_total % GUARD_LOG_MAX];
-    struct tm tm; time_t t = time(NULL); va_list ap;
-    localtime_r(&t, &tm); strftime(line, 10, "%H:%M:%S ", &tm);
-    va_start(ap, fmt); vsnprintf(line + 9, GUARD_LINE_MAX - 9, fmt, ap); va_end(ap);
-    for (char *p = line + 9; *p; p++) if ((unsigned char)*p < 32 || *p == 127) *p = ' ';
-    log_total++;
-    if (log_total - event_next > GUARD_LOG_MAX) event_next = log_total - GUARD_LOG_MAX;
+    char line[GUARD_LINE_MAX];
+    va_list ap;
+
+    va_start(ap, fmt);
+    format_text(line, sizeof line, fmt, ap);
+    va_end(ap);
+    ring_push(line);
+    guard_json_event("info", NULL, NULL, 0, 0, NULL, 0, 0.0, "", line);
+}
+
+void guard_set_json_log(FILE *f)
+{
+    json_log = f;
 }
 int guard_log_count(void) { return log_total < GUARD_LOG_MAX ? (int)log_total : GUARD_LOG_MAX; }
 const char *guard_log_line(int i)
@@ -161,6 +363,7 @@ void guard_free(void)
     proc_list_free(&scan); free(protected_pids); protected_pids = NULL;
     nprotected = protected_cap = protection_failed = own_pid = 0; generation = 0;
     log_total = event_next = 0; kill_fn = NULL; dry_run = 0;
+    json_log = NULL;
     interval = GUARD_INTERVAL_DEFAULT; guard_bg_reset();
 }
 int guard_check(const char *text, char *err, size_t cap)
@@ -415,7 +618,7 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
     snprintf(context, sizeof context, "%s %d (%s)", action_name(r->action), pid, p ? p->comm : "system");
     if (!dry_run && r->action == GA_EXEC) {
         pid_t child = fork();
-        if (child < 0) { guard_log("exec failed: %s", strerror(errno)); return 0; }
+        if (child < 0) { guard_log_event("error", action_name(r->action), r, p, 0, 0, r->info.unit, "exec failed: %s", strerror(errno)); return 0; }
         if (!child) {
             char number[64]; int fd;
             setpgid(0, 0);
@@ -429,7 +632,7 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
         }
         setpgid(child, child); r->exec_pid = child;
     } else if (!dry_run && signals[r->action] && send_checked(p, signals[r->action])) {
-        guard_log("%s failed: %s", context, strerror(errno)); return 0;
+        guard_log_event("error", action_name(r->action), r, p, 1, value, r->info.unit, "%s failed: %s", context, strerror(errno)); return 0;
     }
     /* The complete, normalised condition is available in guard_info(). */
     static const char *metrics[] = {"cpu", "rss", "mem", "threads", "fds", "io", "memavail", "swap", "psi"};
@@ -437,8 +640,10 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
     char current[32], limit[32];
     quantity(current, sizeof current, value, r->info.unit);
     quantity(limit, sizeof limit, r->threshold, r->percent ? "%" : r->info.unit);
-    guard_log("%s%s %s %s %s %s for %.4gs", dry_run ? "would " : "", context,
-              metrics[r->metric], current, ops[r->op], limit, r->info.duration);
+    guard_log_event(dry_run ? "would_fire" : "fired", action_name(r->action),
+                    r, p, 1, value, r->info.unit,
+                    "%s%s %s %s %s %s for %.4gs", dry_run ? "would " : "", context,
+                    metrics[r->metric], current, ops[r->op], limit, r->info.duration);
     r->info.fired++; return 1;
 }
 static int compare(double value, double threshold, int op)
@@ -452,7 +657,13 @@ static void evaluate(guard_rule_t *r, evaluation_t *e, const proc_t *p,
     if (!isfinite(v) || !isfinite(threshold)) { e->pending = 0; return; }
     if (!compare(v, threshold, r->op)) { e->pending = 0; return; }
     if (e->fired) return;
-    if (!e->pending) { e->pending = 1; e->since = now; }
+    if (!e->pending) {
+        char text[GUARD_TEXT_MAX + 16];
+
+        e->pending = 1; e->since = now;
+        snprintf(text, sizeof text, "pending: %.240s", r->info.text);
+        guard_json_rule("pending", r, p, 1, v, text);
+    }
     if (r->info.state != GUARD_PENDING || e->since < r->info.since) r->info.since = e->since;
     r->info.state = GUARD_PENDING;
     if (now - e->since + 1e-9 >= r->info.duration && action(r, p, v)) {
@@ -569,9 +780,16 @@ double guard_tick(double now)
             /* Escalation survives a name/UID change and remains identity-bound. */
             if (e->kill_pending && now + 1e-9 >= e->escalation) {
                 if (alive && !protected(&s->p)) {
-                    if (dry_run || e->simulated) guard_log("would kill %d (%s) after term", s->p.pid, s->p.comm);
-                    else if (!send_checked(&s->p, SIGKILL)) guard_log("kill %d (%s) after term", s->p.pid, s->p.comm);
-                    else guard_log("kill %d after term failed: %s", s->p.pid, strerror(errno));
+                    if (dry_run || e->simulated) {
+                        guard_log_event("would_fire", "kill", r, &s->p, 0, 0, r->info.unit,
+                                        "would kill %d (%s) after term", s->p.pid, s->p.comm);
+                    } else if (!send_checked(&s->p, SIGKILL)) {
+                        guard_log_event("fired", "kill", r, &s->p, 0, 0, r->info.unit,
+                                        "kill %d (%s) after term", s->p.pid, s->p.comm);
+                    } else {
+                        guard_log_event("error", "kill", r, &s->p, 0, 0, r->info.unit,
+                                        "kill %d after term failed: %s", s->p.pid, strerror(errno));
+                    }
                 }
                 e->kill_pending = 0;
             }
@@ -616,13 +834,27 @@ double guard_tick(double now)
         if (!compare(v, threshold, r->op)) {
             r->sys_pending = 0;
             if (!r->sys_false) { r->sys_false = 1; r->false_since = now; }
-            if (now - r->false_since + 1e-9 >= r->info.duration) r->sys_fired = 0;
+            if (now - r->false_since + 1e-9 >= r->info.duration) {
+                if (r->sys_fired) {
+                    char text[GUARD_TEXT_MAX + 16];
+
+                    snprintf(text, sizeof text, "re-armed: %.240s", r->info.text);
+                    guard_json_rule("rearmed", r, NULL, 0, 0, text);
+                }
+                r->sys_fired = 0;
+            }
             r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
             continue;
         }
         r->sys_false = 0;
         if (r->sys_fired) continue;
-        if (!r->sys_pending) { r->sys_pending = 1; r->sys_since = now; }
+        if (!r->sys_pending) {
+            char text[GUARD_TEXT_MAX + 16];
+
+            r->sys_pending = 1; r->sys_since = now;
+            snprintf(text, sizeof text, "pending: %.240s", r->info.text);
+            guard_json_rule("pending", r, NULL, 1, v, text);
+        }
         r->info.since = r->sys_since; r->info.state = GUARD_PENDING;
         if (now - r->sys_since + 1e-9 < r->info.duration) continue;
         const proc_t *target = NULL; double largest = -1;
@@ -647,6 +879,3 @@ double guard_tick(double now)
     }
     return nrules || active_child() ? next_tick : 0;
 }
-
-/* Phase 7 contract stub: the data side writes the JSON lines. */
-void guard_set_json_log(FILE *f) { (void)f; }
