@@ -7,7 +7,7 @@
  *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
  *   size  := INT "%" | INT | "auto"
  *   panel := "header" | "cpu" | "mem" | "topmem" | "procs" | "watch"
- *          | "guard"
+ *          | "guard" | "detail"
  *
  * vsplit stacks its two children top and bottom, hsplit puts them side by
  * side (with a one-column separator). The size is that of the first child
@@ -53,6 +53,27 @@ int layout_auto_guard(int on);
 /* A guard panel is in the layout (the strip counts: it appears with the
  * first rule). */
 int layout_shows_guard(void);
+
+/*
+ * Process detail. A layout with a 'detail' panel shows it there. Any
+ * other layout gets one extra panel, the overlay, which is not in the
+ * split tree: while open it borrows the rectangle of a host panel (a
+ * process list), side by side with it when the host is at least
+ * LAYOUT_SIDE_W columns wide, else covering it (the host keeps its state
+ * but gets no area). The overlay is a normal panel otherwise: it counts in
+ * layout_npanels(), takes the focus, the mouse and the keys.
+ */
+#define LAYOUT_SIDE_W 140
+
+/* Index of the panel that shows the detail (the layout's own or the
+ * overlay), or -1. */
+int layout_detail_panel(void);
+/* That panel is the overlay. */
+int layout_detail_is_overlay(void);
+/* Open the overlay over panel host, or close it with -1. */
+void layout_detail_host(int host);
+/* Host panel of the open overlay, or -1. */
+int layout_detail_hosted(void);
 
 /*
  * Parse expr ("" or NULL = default) and create its panels. On a syntax

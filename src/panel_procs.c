@@ -1,8 +1,8 @@
 /*
  * panel_procs.c - the process list: column header, rows, selection,
  * scrolling, movement keys, process actions (marks, signals, renice,
- * follow, watch, new guard rule), tree collapse and the mouse (click, double click, wheel,
- * header click to sort). It shows the filtered view (view.h), or in tree
+ * follow, watch, new guard rule), tree collapse and the mouse (click,
+ * double click for the detail, wheel, header click to sort). It shows the filtered view (view.h), or in tree
  * view the tree order over it (tree.h), not every process of the snapshot.
  *
  * Rows are addressed through procs_rows() / procs_row(), so the flat list
@@ -601,8 +601,8 @@ static int procs_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
         }
         select_index(p, s, p->scroll + row);
         if (q->pid == last_pid && now - last_t < DOUBLE_CLICK_S) {
-            ui_message("detail: phase 5 (pid %d)", q->pid);
             last_pid = -1;              /* a third click starts over */
+            ui_detail_open(s, q);
         } else {
             last_pid = q->pid;
             last_t = now;
@@ -611,8 +611,14 @@ static int procs_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
     return UI_REQ_NONE;
 }
 
+static const char *procs_title(panel_t *p)
+{
+    (void)p;
+    return ui_threads_mode() ? "Threads" : NULL;
+}
+
 const panel_ops_t PANEL_PROCS = {
     "procs", "Processes", 1, 1, 30, 3,
     NULL, procs_needs, procs_draw, procs_info, procs_key, procs_refreshed,
-    procs_mouse,
+    procs_mouse, procs_title,
 };

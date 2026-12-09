@@ -66,6 +66,9 @@ Opciones:
      muestra la línea de comandos completa en lugar del nombre
 --hide-kthreads
      oculta los hilos del kernel
+-H, --threads
+     una fila por hilo en lugar de una por proceso (también en batch;
+     threads = on en la configuración; la tecla H lo alterna)
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
@@ -124,6 +127,7 @@ cabe en su campo, es un error.
 | `theme` | nombre del tema de color | integrado |
 | `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
+| `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
 | `user` | nombre o uid numérico; vacío = todos (máx. 63 caracteres) | vacío |
 
 La precedencia es: valores integrados < fichero < línea de comandos. Las
@@ -207,6 +211,7 @@ Lista de procesos:
 | `u` | menú de usuarios: solo los procesos de uno |
 | `c` | alternar nombre (`comm`) y línea de comandos completa |
 | `K` | ocultar / mostrar los hilos del kernel |
+| `H` | una fila por hilo en lugar de una por proceso (el título pasa a `Threads`; sin árbol mientras tanto) |
 
 Acciones sobre procesos (si hay procesos marcados, se aplican a **todos los
 marcados** en lugar de al seleccionado):
@@ -222,6 +227,16 @@ marcados** en lugar de al seleccionado):
 | `w` | vigilar / dejar de vigilar el proceso (panel `watch`); con marcas, vigila todos los marcados (o deja de vigilarlos si ya lo estaban todos) |
 | `Supr` | olvidar los vigilados que ya terminaron (con el foco en el panel `guard`, quita la regla elegida) |
 | `R` | nueva regla del vigilante para el proceso (formulario; con marcas, una regla por cada proceso marcado) |
+
+Detalle de un proceso (fase 5):
+
+| Tecla | Acción |
+|---|---|
+| `Enter` | abrir el detalle del proceso elegido (también sobre un bloque del panel `watch`, o con doble clic en la lista) |
+| `Esc` / `q` / `Enter` | con el foco en el detalle, cerrarlo; ahí `q` **no** sale de mtop (`F10` y `Ctrl-C` sí) |
+| `↑` / `↓` / `j` / `k`, `PgUp` / `PgDn`, `g` / `G`, `Home` / `End` | desplazar el detalle (también la rueda) |
+| `e` | mostrar / ocultar el entorno del proceso (plegado al abrir) |
+| `x` / `F9` / `[` / `]` / `w` / `f` / `R` / `espacio` | actuar sobre el proceso del detalle, y solo sobre él aunque haya marcas |
 
 Vigilante (reglas, fase 4):
 
@@ -290,8 +305,8 @@ o `K` llevan a `KILL`) (`j`/`k` mueven,
 salvo que ya estés tecleando un prefijo: dentro de 1 s también cuentan
 como letras).
 
-Teclas reservadas para fases futuras (solo muestran un aviso): `Enter`
-(detalle), `H` (hilos), `S`/`F2` y `W`. `k` es "subir"
+Teclas reservadas para fases futuras (solo muestran un aviso): `S`/`F2`
+y `W`. `k` es "subir"
 (como en vim) y el menú de señales va en `F9`, como en htop. Respecto a v0.3:
 `espacio` ya no pausa (ahora es `z`) y `r` ya no refresca (`Ctrl-L`).
 
@@ -300,8 +315,9 @@ Teclas reservadas para fases futuras (solo muestran un aviso): `Enter`
 Con el ratón activo (protocolo SGR 1006, `\e[?1000h\e[?1006h`):
 
 - clic en una fila: la selecciona; doble clic (< 400 ms, misma fila):
-  reservado para el detalle (fase 5);
-- rueda: desplaza 3 filas el panel que hay debajo del puntero;
+  abre el detalle del proceso;
+- rueda: desplaza 3 filas el panel que hay debajo del puntero (también el
+  detalle);
 - clic en un panel: le da el foco;
 - clic en una cabecera de columna: ordena por ella; otro clic invierte;
 - clic en la columna de marcas (borde izquierdo de la lista, cuando se
@@ -365,7 +381,7 @@ configuración):
 node  := split | panel
 split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
-panel := header | cpu | mem | topmem | procs | watch | guard
+panel := header | cpu | mem | topmem | procs | watch | guard | detail
 ```
 
 `vsplit` apila sus dos hijos (arriba y abajo) y `hsplit` los pone uno al
@@ -390,6 +406,7 @@ abajo).
 | `procs` | la lista de procesos (o el árbol) | 30×3 |
 | `watch` | los procesos vigilados: nombre, PID, estado (`alive` o `exited at HH:MM:SS`) y sparklines de CPU, RSS, hilos y descriptores con el último valor | 20×2 |
 | `guard` | las reglas del vigilante: estado, procesos que casan, peor valor y texto; debajo, el registro de acciones | 30×2 |
+| `detail` | el detalle del proceso abierto con `Enter` (ver más abajo) | 20×3 |
 
 Con la distribución por defecto, el hueco de `topmem` muestra `watch`
 mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
@@ -421,6 +438,42 @@ su unidad y su PID, y el texto de la regla recortado. Las columnas opcionales
 solo ocupan lo que necesitan y desaparecen si el texto de la regla se
 quedaría con menos de 28 columnas. La pantalla solo se redibuja tras un tick
 del vigilante si cambia algo de lo que se ve.
+
+**Detalle de un proceso** (`Enter`). Si la distribución tiene un panel
+`detail`, `Enter` lo rellena y el foco se queda en la lista (para ir
+cambiando de proceso con `↑`/`↓` + `Enter`; `Tab` lleva al detalle). Si no
+lo tiene (la distribución por defecto, por ejemplo), el detalle ocupa el
+sitio de la lista mientras está abierto: con la lista de al menos 140
+columnas se pone **a su derecha**, en la mitad, con el separador alineado
+con el de `cpu | topmem`; si es más estrecha, **la tapa entera**. A 80×24
+partirla dejaría dos paneles de ~6 filas ilegibles, y a 160×45 hay sitio
+para ver la lista y el detalle a la vez. En ambos casos el detalle se lleva
+el foco; al cerrarlo (`Esc`, `q` o `Enter`) el foco vuelve a donde estaba y
+la lista conserva selección, desplazamiento y filtro. Al redimensionar se
+pasa de un modo a otro sin cerrar nada.
+
+El contenido son secciones con encabezado y filas clave/valor:
+**Summary** (nombre, PID, padre con su nombre, estado, usuario con
+uid/gid reales y efectivos, prioridad y nice, hilos, hora de inicio y
+antigüedad, %CPU y tiempo de usuario/sistema, cambios de contexto),
+**Command** (la línea de comandos partida en varias filas, saneada como el
+resto de la interfaz), **Paths** (`exe` y `cwd`; un `(deleted)` final sale en
+rojo), **Memory** (RSS, picos, virtual, PSS, swap, anónima, ficheros y
+compartida, con barras pequeñas respecto a la RAM, la swap o el RSS),
+**I/O** (bytes leídos y escritos con su tasa, caracteres y llamadas al
+sistema), **Files and cgroup** (descriptores abiertos, cgroup y
+contenedor), **Threads** (tabla de TID, estado, %CPU, CPU y nombre, los más
+ocupados primero, tantos como quepan en una pantalla, y el total) y
+**Environment** (plegado; `e` lo despliega, valores largos recortados con
+`…`). Con 100 columnas o más las secciones van en dos columnas (resumen,
+comando, rutas y ficheros a la izquierda; memoria, I/O e hilos a la
+derecha); más estrecho, una debajo de otra, y lo que no cabe se recorta con
+`…` (`~` en ASCII). Todo lo que no se pudo leer sale como `-` o con el
+motivo (`permission denied`; el entorno de otro usuario, `not readable
+(another user)`), nunca con un valor viejo. Si el proceso termina, una
+franja `process exited` lo avisa, el título dice `(exited)` y se queda lo
+último que se leyó. El detalle se relee con el refresco normal (`z` lo
+pausa también).
 
 El panel `watch` se adapta a su tamaño: cuatro líneas de métricas por
 proceso, dos líneas de dos métricas si es ancho (≥ 64 columnas), menos
@@ -726,6 +779,7 @@ datos y dibujo:
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
 | `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |
 | `src/panel_watch.c` | el panel `watch`: bloques con sparklines de los vigilados. |
+| `src/panel_detail.c` | el panel `detail`: secciones del proceso abierto con `Enter` (a partir de `procinfo.h`), desplazamiento, entorno plegable y acciones sobre ese proceso. |
 | `src/panel_guard.c` | el panel `guard`: estado, reglas con su insignia y el registro del vigilante; su firma (`guard_panel_signature()`) evita redibujar si nada cambia. |
 | `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos, solo vigilados) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
 | `src/tree.c/.h` | orden en profundidad sobre la vista para la vista de árbol: raíces cuando falta el padre (o `ppid` 0), orden de hermanos de la vista, plegado por `(pid, starttime)`, profundidad, marca de último hijo y bits de continuación. Sin acceso a `/proc`. |

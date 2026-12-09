@@ -15,8 +15,10 @@ enum {
     KCTX_FILTER,    /* editing the / filter line         */
     KCTX_MENU,      /* a pop-up menu (user, sort)        */
     KCTX_HELP,      /* the help window                   */
-    KCTX_FORM       /* the rule form and the ttl prompt;
+    KCTX_FORM,      /* the rule form and the ttl prompt;
                        editing keys come from KCTX_FILTER  */
+    KCTX_DETAIL     /* the process detail has the focus;
+                       other keys come from KCTX_LIST      */
 };
 
 enum {
@@ -32,6 +34,7 @@ enum {
     A_SORT_CPU, A_SORT_MEM, A_SORT_TIME, A_SORT_PID,
     A_PAUSE, A_DELAY_UP, A_DELAY_DOWN, A_REDRAW, A_SUSPEND,
     A_GUARD_ADD, A_GUARD_DRY, A_GUARD_DETACH,
+    A_DETAIL, A_DETAIL_ENV, A_DETAIL_CLOSE, A_THREADS,
     A_RESERVED,                 /* planned key: only a message */
     /* filter line */
     A_F_ACCEPT, A_F_CANCEL, A_F_BACKSPACE, A_F_DELETE, A_F_ERASE,

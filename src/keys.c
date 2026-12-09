@@ -1,8 +1,9 @@
 /*
  * keys.c - the key map table (see keys.h).
  *
- * Planned keys of later phases (details, threads, layout editor...) are listed with A_RESERVED so nothing else takes them;
- * pressing one only shows a message. 'k' is "move up" (vim); the signals
+ * Planned keys of later phases (layout editor, saving the configuration)
+ * are listed with A_RESERVED so nothing else takes them; pressing one only
+ * shows a message. 'k' is "move up" (vim); the signals
  * menu is F9, as in htop.
  */
 #include "keys.h"
@@ -18,6 +19,7 @@ static const char S_VIEW[]    = "Filtering and view";
 static const char S_PROC[]    = "Process actions (all marked ones if any)";
 static const char S_TREE[]    = "Tree view";
 static const char S_GUARD[]   = "Guard rules";
+static const char S_DETAIL[]  = "Process detail";
 static const char S_FORM[]    = "While typing a rule or a ttl";
 static const char S_EDIT[]    = "While typing a filter";
 static const char S_MENU[]    = "In menus";
@@ -50,6 +52,20 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_FORGET_DEAD, { KEY_DEL },                            S_PROC,    "Del",            "Forget watched processes that exited",             NULL,    NULL,       0 },
     { KCTX_LIST, A_PROC,        { 'R' },                                S_PROC,    "R",              "New guard rule for the process (one per mark)",    "R",     "rule",     6 },
 
+    { KCTX_LIST, A_DETAIL,      { '\r', '\n' },                         S_DETAIL,  "Enter",          "Detail of the process (also on a watch block)",    "Enter", "detail",   5 },
+    { KCTX_LIST, A_DETAIL_ENV,  { 'e' },                                S_DETAIL,  "e",              "Show / hide its environment",                      NULL,    NULL,       0 },
+    { KCTX_DETAIL, A_DETAIL_CLOSE, { KEY_ESC, 'q', '\r', '\n' },         S_DETAIL,  "Esc q Enter",    "Close it (with the detail focused q does not quit)", "Esc", "close",    1 },
+    { KCTX_DETAIL, A_PANEL,     { KEY_UP, KEY_DOWN, 'k', 'j' },         S_DETAIL,  "Up Down PgUp PgDn", "Scroll it (also g G Home End, wheel)",     "Up/Dn", "scroll",   2 },
+    { KCTX_DETAIL, A_PANEL,     { KEY_PGUP, KEY_PGDN, KEY_HOME, KEY_END }, S_DETAIL, NULL,           NULL,                                               NULL,    NULL,       0 },
+    { KCTX_DETAIL, A_PANEL,     { 'g', 'G' },                           S_DETAIL,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_DETAIL, A_DETAIL_ENV, { 'e' },                               S_DETAIL,  NULL,             NULL,                                               "e",     "environ",  3 },
+    { KCTX_DETAIL, A_PROC,      { 'x' },                                S_DETAIL,  "x F9 [ ] w f R", "Act on the process shown, not on the marks",    "x",     "kill",     5 },
+    { KCTX_DETAIL, A_PROC,      { KEY_F(9) },                           S_DETAIL,  NULL,             NULL,                                               "F9",    "signal",   4 },
+    { KCTX_DETAIL, A_PROC,      { 'w' },                                S_DETAIL,  NULL,             NULL,                                               "w",     "watch",    6 },
+    { KCTX_DETAIL, A_PROC,      { 'R' },                                S_DETAIL,  NULL,             NULL,                                               "R",     "rule",     6 },
+    { KCTX_DETAIL, A_HELP,      { '?', KEY_F(1) },                      S_DETAIL,  NULL,             NULL,                                               "?",     "help",     1 },
+    { KCTX_DETAIL, A_FOCUS_NEXT, { '\t' },                              S_DETAIL,  NULL,             NULL,                                               "Tab",   "focus",    7 },
+
     { KCTX_LIST, A_TREE,        { 't' },                                S_TREE,    "t",              "Tree view on / off",                               "t",     "tree",     3 },
     { KCTX_LIST, A_PROC,        { KEY_LEFT, KEY_RIGHT },                S_TREE,    "Left Right",     "Collapse (or go to the parent) / expand",          NULL,    NULL,       0 },
     { KCTX_LIST, A_TREE_EXPAND, { '*' },                                S_TREE,    "*",              "Expand every node",                                NULL,    NULL,       0 },
@@ -75,6 +91,7 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_USER,        { 'u' },                                S_VIEW,    "u",              "Show only one user's processes",                   "u",     "user",     4 },
     { KCTX_LIST, A_CMDLINE,     { 'c' },                                S_VIEW,    "c",              "Command name / full command line",                 "c",     "cmdline",  5 },
     { KCTX_LIST, A_KTHREADS,    { 'K' },                                S_VIEW,    "K",              "Hide / show kernel threads",                       "K",     "kthreads", 10 },
+    { KCTX_LIST, A_THREADS,     { 'H' },                                S_VIEW,    "H",              "One row per thread instead of per process",        "H",     "threads",  11 },
 
     { KCTX_FILTER, A_F_ACCEPT,  { '\r', '\n' },                         S_EDIT,    "Enter",          "Keep the filter and go back to the list",          "Enter", "keep",     1 },
     { KCTX_FILTER, A_F_CANCEL,  { KEY_ESC },                            S_EDIT,    "Esc",            "Clear the filter and go back",                     "Esc",   "clear",    1 },
@@ -112,8 +129,6 @@ static const keybind_t TABLE[] = {
     { KCTX_HELP, A_H_LAST,      { KEY_END, 'G' },                       S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_HELP, A_NONE,        { 0 },                                  S_HELPW,   NULL,             NULL,                                               "Esc",   "close (any key)", 1 },
 
-    { KCTX_LIST, A_RESERVED,    { '\r', '\n' },                         S_LATER,   "Enter",          "Process details",                                  NULL,    NULL,       0 },
-    { KCTX_LIST, A_RESERVED,    { 'H' },                                S_LATER,   "H",              "Show threads",                                     NULL,    NULL,       0 },
     { KCTX_LIST, A_RESERVED,    { 'S', KEY_F(2) },                      S_LATER,   "S F2",           "Configure panels and columns",                     NULL,    NULL,       0 },
     { KCTX_LIST, A_RESERVED,    { 'W' },                                S_LATER,   "W",              "Save the configuration",                           NULL,    NULL,       0 },
 };

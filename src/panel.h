@@ -38,6 +38,9 @@ typedef struct {
     /* Mouse press or wheel inside the panel (title row included):
      * UI_REQ_* flags; NULL = ignored. */
     int (*mouse)(panel_t *p, const snapshot_t *s, const term_mouse_t *m);
+    /* Title that depends on the state ("Threads"); NULL or a NULL result
+     * = title. */
+    const char *(*dyn_title)(panel_t *p);
 } panel_ops_t;
 
 struct panel {
@@ -72,7 +75,7 @@ const char *panel_names(void);
 
 /* Panel kinds (panel_*.c). */
 extern const panel_ops_t PANEL_HEADER, PANEL_CPU, PANEL_MEM, PANEL_TOPMEM,
-                         PANEL_PROCS, PANEL_WATCH, PANEL_GUARD;
+                         PANEL_PROCS, PANEL_WATCH, PANEL_GUARD, PANEL_DETAIL;
 
 /* Services the UI gives panels (ui.c). */
 void ui_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -87,8 +90,27 @@ void ui_signal_menu(const proc_t *q);
 /* Nice one step: delta -1 or +1. Returns UI_REQ_* flags. */
 int ui_renice(const snapshot_t *s, const proc_t *q, int delta);
 
-/* Tree view (t) is on. */
+/* Tree view (t) is on (never while threads are shown). */
 int ui_tree_mode(void);
+
+/* One row per thread (H, -H). */
+int ui_threads_mode(void);
+
+/*
+ * Process detail (Enter, phase 5). ui_detail_open() shows q (in thread
+ * mode, the process that owns the thread) in the layout's detail panel,
+ * or over a process list when the layout has none, and focuses it there.
+ * ui_detail_close() closes it and gives the focus back.
+ */
+void ui_detail_open(const snapshot_t *s, const proc_t *q);
+void ui_detail_close(void);
+
+/*
+ * While on, the process actions (ui_ask_kill, ui_signal_menu, ui_renice,
+ * ui_rule_form) act on the given process alone even when there are marks:
+ * the detail panel uses it around its calls.
+ */
+void ui_act_single(int on);
 
 /* Followed process (f): pid, or -1. */
 int ui_follow_pid(void);
@@ -118,6 +140,21 @@ int ui_guard_child(int *running, const char **summary);
 unsigned long guard_panel_signature(double now);
 /* Select rule i in every guard panel (after adding one). */
 void guard_panel_select(int i);
+
+/*
+ * Detail panel state (panel_detail.c). One process at a time, shared by
+ * every detail panel. detail_show() opens (pid, starttime) (tid: thread to
+ * highlight, 0 = none) and returns -1 only when memory is short;
+ * detail_refresh() re-reads it after every collection; detail_hide()
+ * frees it. detail_pid() is -1 while nothing is shown.
+ */
+int detail_show(const snapshot_t *s, int pid, unsigned long long starttime,
+                int tid);
+void detail_refresh(const snapshot_t *s);
+void detail_hide(void);
+int detail_pid(void);
+unsigned long long detail_starttime(void);
+void detail_toggle_env(void);
 
 /* procs panel helpers shared with the batch output (panel_procs.c). */
 size_t procs_rows(void);                         /* tree or view rows */
