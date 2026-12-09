@@ -15,6 +15,20 @@ TESTBIN := $(patsubst ./%,%,$(BIN))
 DEBUG_CFLAGS ?= -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 DEBUG_OBJ := $(patsubst src/%.c,build/debug/%.o,$(SRC))
 
+# Unit tests are small C programs with their own main(), linked against the
+# modules under test. `make test BIN=./mtop-debug` builds them with the same
+# sanitizer flags and in a separate directory so the two builds never clash.
+UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/snapshot.c
+ifeq ($(TESTBIN),mtop-debug)
+UNIT_CFLAGS := $(CFLAGS) $(DEBUG_CFLAGS) -Isrc
+UNIT_DIR := build/unit-debug
+else
+UNIT_CFLAGS := $(CFLAGS) -Isrc
+UNIT_DIR := build/unit
+endif
+UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores
+UNIT_HDRS := $(wildcard src/*.h)
+
 all: $(PROG)
 
 $(PROG): $(OBJ)
@@ -37,8 +51,17 @@ build/debug/%.o: src/%.c
 
 -include $(DEBUG_OBJ:.o=.d)
 
-test: $(TESTBIN)
+$(UNIT_DIR)/test_config: tests/unit/test_config.c src/config.c src/config.h
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_config.c src/config.c
+
+$(UNIT_DIR)/test_cores: tests/unit/test_cores.c $(UNIT_SRC) $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_cores.c $(UNIT_SRC)
+
+test: $(TESTBIN) $(UNIT_BINS)
 	@BIN="$(TESTBIN)" sh tests/run.sh
+	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
 
 static:
 	@sh scripts/build-static.sh

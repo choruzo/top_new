@@ -43,6 +43,11 @@ total=0
 for dir in "$FIXTURES"/*/; do
     [ -d "$dir" ] || continue
     name=$(basename "$dir")
+    # Subtrees used only by the unit tests are not complete /proc roots.
+    if [ ! -f "$dir/stat" ] || [ ! -f "$dir/meminfo" ]; then
+        echo "skip $name (not a batch fixture)"
+        continue
+    fi
     want=$EXPECTED/$name.txt
     total=$((total + 1))
 
