@@ -33,13 +33,15 @@ void graph_attach(panel_t *p, int id)
     }
 }
 
-/* Percentages of a whole: drawn on a fixed 0..100 scale. */
+/* Memory and swap use: drawn on a fixed 0..100 scale (their level is
+ * what matters). CPU is not: an idle machine at 1-3% would be a flat line
+ * at the bottom, so it scales like PSI, with a 10% floor and the colour
+ * still on the absolute value. */
 static int fixed_pct(int id)
 {
     const char *n = hist_name(id);
 
-    return strcmp(n, "cpu") == 0 || strcmp(n, "mem") == 0 ||
-           strcmp(n, "swap") == 0;
+    return strcmp(n, "mem") == 0 || strcmp(n, "swap") == 0;
 }
 
 static int is_rate(int id)
@@ -82,8 +84,10 @@ static double scale_top(int id, double top)
             unit *= 1024.0;
         return nice_ceil(top / unit) * unit;
     }
-    if (strcmp(u, "%") == 0) {          /* PSI: small values matter */
-        top = nice_ceil(top < 1.0 ? 1.0 : top);
+    if (strcmp(u, "%") == 0) {          /* cpu, PSI: small values matter */
+        double floor_ = strcmp(hist_name(id), "cpu") == 0 ? 10.0 : 1.0;
+
+        top = nice_ceil(top < floor_ ? floor_ : top);
         return top > 100.0 ? 100.0 : top;
     }
     if (strcmp(u, "C") == 0) {

@@ -35,6 +35,13 @@ Un hilo por fila (`H` o `-H`).
 
 ![Hilos](docs/screenshots/threads.png)
 
+Distribuciones predefinidas con los paneles de sistema: `--layout server`
+(red, discos y gráfica de CPU) y `--layout laptop` (memoria, temperaturas y
+presión).
+
+![Distribución server](docs/screenshots/layout-server.png)
+![Distribución laptop](docs/screenshots/layout-laptop.png)
+
 Modo ASCII para la consola de Linux (`--ascii`).
 
 ![Modo ASCII](docs/screenshots/ascii.png)
