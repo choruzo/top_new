@@ -1,0 +1,429 @@
+/*
+ * layout.c - parser and geometry of the split tree.
+ */
+#include "layout.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "theme.h"
+
+enum { N_LEAF, N_VSPLIT, N_HSPLIT };
+enum { S_PCT, S_FIXED, S_AUTO };
+
+#define MAX_NODES (2 * LAYOUT_MAX_PANELS)
+
+typedef struct {
+    int kind;
+    int size_kind, size;
+    int a, b;               /* children (node indices)  */
+    int panel;              /* leaf: panel index        */
+    rect_t rect;
+} node_t;
+
+static node_t g_nodes[MAX_NODES];
+static int g_nnodes, g_root = -1;
+static panel_t g_panels[LAYOUT_MAX_PANELS];
+static int g_npanels;
+
+static const char DEFAULT_LAYOUT[] =
+    "vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))";
+
+const char *layout_default(void)
+{
+    return DEFAULT_LAYOUT;
+}
+
+int layout_npanels(void)
+{
+    return g_npanels;
+}
+
+panel_t *layout_panel(int i)
+{
+    return (i >= 0 && i < g_npanels) ? &g_panels[i] : NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* parser                                                              */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *src;
+    size_t pos;
+    char *err;
+    size_t errcap;
+    int failed;
+} parser_t;
+
+static void fail(parser_t *ps, size_t at, const char *fmt, const char *arg)
+{
+    char msg[160];
+    int n;
+
+    if (ps->failed)
+        return;
+    ps->failed = 1;
+    snprintf(msg, sizeof msg, fmt, arg ? arg : "");
+    n = snprintf(ps->err, ps->errcap,
+                 "layout: %s at column %zu\n  %s\n  %*s^",
+                 msg, at + 1, ps->src, (int)at, "");
+    (void)n;
+}
+
+static void skip_ws(parser_t *ps)
+{
+    while (isspace((unsigned char)ps->src[ps->pos]))
+        ps->pos++;
+}
+
+static int expect(parser_t *ps, char c)
+{
+    char what[4] = { '\'', c, '\'', 0 };
+
+    skip_ws(ps);
+    if (ps->src[ps->pos] != c) {
+        fail(ps, ps->pos, ps->src[ps->pos] ? "expected %s" : "expected %s, "
+             "found the end", what);
+        return -1;
+    }
+    ps->pos++;
+    return 0;
+}
+
+static size_t word(parser_t *ps)
+{
+    size_t start = ps->pos;
+
+    while (isalnum((unsigned char)ps->src[ps->pos]) || ps->src[ps->pos] == '_')
+        ps->pos++;
+    return ps->pos - start;
+}
+
+static int parse_size(parser_t *ps, node_t *n)
+{
+    size_t at;
+    long v = 0;
+
+    skip_ws(ps);
+    at = ps->pos;
+    if (strncmp(ps->src + at, "auto", 4) == 0 &&
+        !isalnum((unsigned char)ps->src[at + 4])) {
+        ps->pos += 4;
+        n->size_kind = S_AUTO;
+        n->size = 0;
+        return 0;
+    }
+    if (!isdigit((unsigned char)ps->src[at])) {
+        fail(ps, at, "expected a size (40%%, 12 or auto)%s", NULL);
+        return -1;
+    }
+    while (isdigit((unsigned char)ps->src[ps->pos])) {
+        v = v * 10 + (ps->src[ps->pos] - '0');
+        if (v > 10000)
+            v = 10000;
+        ps->pos++;
+    }
+    if (ps->src[ps->pos] == '%') {
+        ps->pos++;
+        if (v < 1 || v > 99) {
+            fail(ps, at, "a percentage must be between 1%% and 99%%%s", NULL);
+            return -1;
+        }
+        n->size_kind = S_PCT;
+    } else {
+        if (v < 1 || v > 1000) {
+            fail(ps, at, "a fixed size must be between 1 and 1000%s", NULL);
+            return -1;
+        }
+        n->size_kind = S_FIXED;
+    }
+    n->size = (int)v;
+    return 0;
+}
+
+static int parse_node(parser_t *ps, int depth)
+{
+    size_t at, len;
+    int idx;
+    node_t *n;
+
+    skip_ws(ps);
+    at = ps->pos;
+    if (depth > 16) {
+        fail(ps, at, "layout nested too deeply%s", NULL);
+        return -1;
+    }
+    len = word(ps);
+    if (len == 0) {
+        if (ps->src[at])
+            fail(ps, at, "expected a panel name or vsplit/hsplit%s", NULL);
+        else
+            fail(ps, at, "expected a panel name or vsplit/hsplit, found "
+                 "the end%s", NULL);
+        return -1;
+    }
+    if (g_nnodes == MAX_NODES) {
+        fail(ps, at, "too many nodes%s", NULL);
+        return -1;
+    }
+    idx = g_nnodes++;
+    n = &g_nodes[idx];
+    memset(n, 0, sizeof *n);
+
+    if ((len == 6 && strncmp(ps->src + at, "vsplit", 6) == 0) ||
+        (len == 6 && strncmp(ps->src + at, "hsplit", 6) == 0)) {
+        int a, b;
+
+        n->kind = ps->src[at] == 'v' ? N_VSPLIT : N_HSPLIT;
+        if (expect(ps, '(') < 0 || parse_size(ps, n) < 0 ||
+            expect(ps, ',') < 0)
+            return -1;
+        if ((a = parse_node(ps, depth + 1)) < 0 || expect(ps, ',') < 0)
+            return -1;
+        if ((b = parse_node(ps, depth + 1)) < 0 || expect(ps, ')') < 0)
+            return -1;
+        g_nodes[idx].a = a;
+        g_nodes[idx].b = b;
+        return idx;
+    }
+
+    {
+        const panel_ops_t *ops = panel_find(ps->src + at, len);
+        char name[40];
+
+        if (!ops) {
+            snprintf(name, sizeof name, "%.*s", (int)(len < 32 ? len : 32),
+                     ps->src + at);
+            {
+                char msg[96];
+                snprintf(msg, sizeof msg, "unknown panel '%s' (known: %s)",
+                         name, panel_names());
+                fail(ps, at, "%s", msg);
+            }
+            return -1;
+        }
+        if (g_npanels == LAYOUT_MAX_PANELS) {
+            fail(ps, at, "too many panels%s", NULL);
+            return -1;
+        }
+        skip_ws(ps);
+        if (ps->src[ps->pos] == '(') {
+            fail(ps, ps->pos, "a panel takes no arguments%s", NULL);
+            return -1;
+        }
+        n->kind = N_LEAF;
+        n->panel = g_npanels;
+        memset(&g_panels[g_npanels], 0, sizeof g_panels[0]);
+        g_panels[g_npanels].ops = ops;
+        g_panels[g_npanels].sel_pid = -1;
+        g_npanels++;
+        return idx;
+    }
+}
+
+int layout_parse(const char *expr, char *err, size_t errcap)
+{
+    parser_t ps;
+    int root;
+
+    if (!expr || !*expr)
+        expr = DEFAULT_LAYOUT;
+    ps.src = expr;
+    ps.pos = 0;
+    ps.err = err;
+    ps.errcap = errcap;
+    ps.failed = 0;
+    g_nnodes = 0;
+    g_npanels = 0;
+    g_root = -1;
+
+    root = parse_node(&ps, 0);
+    if (root >= 0) {
+        skip_ws(&ps);
+        if (expr[ps.pos]) {
+            fail(&ps, ps.pos, "unexpected text after the layout%s", NULL);
+            root = -1;
+        }
+    }
+    if (root < 0) {
+        g_nnodes = g_npanels = 0;
+        return -1;
+    }
+    g_root = root;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* geometry                                                            */
+/* ------------------------------------------------------------------ */
+
+static int node_min(int i, int vertical)
+{
+    const node_t *n = &g_nodes[i];
+
+    if (n->kind == N_LEAF) {
+        const panel_ops_t *o = g_panels[n->panel].ops;
+        return vertical ? o->min_h : o->min_w;
+    }
+    if ((n->kind == N_VSPLIT) == vertical)
+        return node_min(n->a, vertical) + node_min(n->b, vertical) +
+               (n->kind == N_HSPLIT ? 1 : 0);
+    {
+        int a = node_min(n->a, vertical), b = node_min(n->b, vertical);
+        return a > b ? a : b;
+    }
+}
+
+static int split_first(const node_t *n, int space, int auto_size)
+{
+    switch (n->size_kind) {
+    case S_PCT:   return (space * n->size + 50) / 100;
+    case S_FIXED: return n->size;
+    default:      return auto_size;
+    }
+}
+
+/* Comfortable height of a node for a width. */
+static int node_pref_h(int i, const snapshot_t *s, int w)
+{
+    const node_t *n = &g_nodes[i];
+
+    if (n->kind == N_LEAF) {
+        panel_t *p = &g_panels[n->panel];
+        return p->ops->pref_h ? p->ops->pref_h(p, s, w) : p->ops->min_h;
+    }
+    if (n->kind == N_VSPLIT)
+        return node_pref_h(n->a, s, w) + node_pref_h(n->b, s, w);
+    {
+        int wa = split_first(n, w - 1, (w - 1) / 2);
+        int a = node_pref_h(n->a, s, wa), b = node_pref_h(n->b, s, w - 1 - wa);
+        return a > b ? a : b;
+    }
+}
+
+static void compute(int i, rect_t r, const snapshot_t *s)
+{
+    node_t *n = &g_nodes[i];
+    int vertical, space, first, mina, minb;
+
+    n->rect = r;
+    if (n->kind == N_LEAF) {
+        g_panels[n->panel].rect = r;
+        return;
+    }
+    vertical = n->kind == N_VSPLIT;
+    space = vertical ? r.h : r.w - 1;
+    if (space < 0)
+        space = 0;
+
+    if (n->size_kind == S_AUTO) {
+        int pref = vertical ? node_pref_h(n->a, s, r.w) : space / 2;
+        if (vertical && pref > space / 2)
+            pref = space / 2;
+        first = pref;
+    } else {
+        first = split_first(n, space, 0);
+    }
+    mina = node_min(n->a, vertical);
+    minb = node_min(n->b, vertical);
+    if (first > space - minb)
+        first = space - minb;
+    if (first < mina)
+        first = mina;
+    if (first > space)
+        first = space;
+    if (first < 0)
+        first = 0;
+
+    if (vertical) {
+        compute(n->a, (rect_t){ r.x, r.y, r.w, first }, s);
+        compute(n->b, (rect_t){ r.x, r.y + first, r.w, r.h - first }, s);
+    } else {
+        compute(n->a, (rect_t){ r.x, r.y, first, r.h }, s);
+        compute(n->b, (rect_t){ r.x + first + 1, r.y, space - first, r.h }, s);
+    }
+}
+
+void layout_compute(rect_t area, const snapshot_t *s)
+{
+    if (g_root >= 0)
+        compute(g_root, area, s);
+}
+
+/* ------------------------------------------------------------------ */
+/* drawing                                                             */
+/* ------------------------------------------------------------------ */
+
+static void draw_title(panel_t *p, const snapshot_t *s, int focused)
+{
+    rect_t r = p->rect;
+    style_t rule = theme_style(focused ? ROLE_BORDER_FOCUS : ROLE_BORDER);
+    style_t ts = theme_style(focused ? ROLE_TITLE_FOCUS : ROLE_TITLE);
+    char t[64], info[96];
+    int tw, iw = 0;
+
+    cv_hline(r.x, r.y, r.w, rule);
+    if (r.w < 4)
+        return;
+    snprintf(t, sizeof t, " %s ", p->ops->title);
+    tw = cv_text(r.x + 1, r.y, r.w - 2, t, ts);
+
+    info[0] = '\0';
+    if (p->ops->info && !p->folded)
+        p->ops->info(p, s, info, sizeof info);
+    if (info[0]) {
+        char pad[100];
+
+        snprintf(pad, sizeof pad, " %s ", info);
+        iw = cv_text_width(pad);
+        if (1 + tw + 1 + iw + 1 <= r.w)
+            cv_text(r.x + r.w - 1 - iw, r.y, iw, pad, theme_style(ROLE_DIM));
+    }
+}
+
+static void draw_node(int i, const snapshot_t *s, int focus)
+{
+    const node_t *n = &g_nodes[i];
+
+    if (n->kind != N_LEAF) {
+        if (n->kind == N_HSPLIT) {
+            const node_t *a = &g_nodes[n->a];
+            int x = a->rect.x + a->rect.w;
+
+            if (n->rect.h > 0 && x < n->rect.x + n->rect.w)
+                cv_vline(x, n->rect.y, n->rect.h, theme_style(ROLE_BORDER));
+        }
+        draw_node(n->a, s, focus);
+        draw_node(n->b, s, focus);
+        return;
+    }
+
+    {
+        panel_t *p = &g_panels[n->panel];
+        const panel_ops_t *o = p->ops;
+        rect_t r = p->rect, c = r;
+        int focused = n->panel == focus;
+
+        if (r.w <= 0 || r.h <= 0) {
+            p->folded = 1;
+            return;
+        }
+        p->folded = r.w < o->min_w || r.h < o->min_h;
+        if (o->titled) {
+            c.y++;
+            c.h--;
+        }
+        if (!p->folded && c.h > 0)
+            o->draw(p, s, c, focused);
+        if (o->titled)
+            draw_title(p, s, focused);
+    }
+}
+
+void layout_draw(const snapshot_t *s, int focus)
+{
+    if (g_root >= 0)
+        draw_node(g_root, s, focus);
+}
