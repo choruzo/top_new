@@ -24,6 +24,7 @@
 #define KEY_END   1005
 #define KEY_PGUP  1006
 #define KEY_PGDN  1007
+#define KEY_BTAB  1008   /* Shift-Tab (ESC [ Z) */
 
 typedef struct {
     int cols;
