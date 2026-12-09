@@ -25,6 +25,27 @@
 #define KEY_PGUP  1006
 #define KEY_PGDN  1007
 #define KEY_BTAB  1008   /* Shift-Tab (ESC [ Z) */
+#define KEY_INS   1009
+#define KEY_DEL   1010
+#define KEY_ESC   0x1b   /* a lone Esc (no byte followed within ~25 ms) */
+#define KEY_F(n)  (1100 + (n))   /* F1..F12 */
+#define KEY_MOUSE 1200   /* details in term_mouse()                     */
+/* Alt+key (ESC followed by a printable byte); the UI ignores these. */
+#define KEY_ALT(c) (0x10000 | (c))
+
+/* Mouse event behind the last KEY_MOUSE (SGR 1006 or legacy X10). */
+enum {
+    MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_RELEASE,
+    MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN, MOUSE_OTHER
+};
+
+typedef struct {
+    int button;     /* MOUSE_*                                   */
+    int press;      /* 1 = press, 0 = release                    */
+    int motion;     /* drag report (not requested, but tolerated) */
+    int x, y;       /* 0-based cell                              */
+    int mods;       /* 4 shift, 8 meta, 16 ctrl (raw bits)       */
+} term_mouse_t;
 
 typedef struct {
     int cols;
@@ -37,6 +58,24 @@ typedef struct {
  * signals (SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL: restore and re-raise).
  */
 void term_install_signals(void);
+
+/*
+ * Whether mouse reporting should be on. cfg is config_t.mouse:
+ * CONFIG_OFF never, CONFIG_ON always (except TERM=dumb or unset), and
+ * CONFIG_AUTO only for terminals known to speak SGR 1006: xterm*, screen*,
+ * tmux*, rxvt*, alacritty*, foot*, kitty*, wezterm*, st / st-*, contour*,
+ * konsole*, gnome*, vte*, iterm*, mintty*, putty*. Never for linux, vt*,
+ * dumb or anything unknown.
+ */
+int term_mouse_wanted(int cfg);
+
+/* Turn mouse reporting on or off; applied now if the terminal is ours,
+ * and again on every resume. Restoring always turns it off. */
+void term_set_mouse(int on);
+int term_mouse_on(void);
+
+/* The event behind the last KEY_MOUSE. */
+const term_mouse_t *term_mouse(void);
 
 /* Enter raw mode and the alternate screen; restores at exit via atexit. */
 void term_setup(void);
@@ -58,10 +97,18 @@ void term_resume(void);
 void term_get_size(term_size_t *sz);
 
 /*
- * Decode one key, including ESC [ ... sequences. Returns KEY_EOF on EOF or
+ * Decode one key from a small input buffer: plain bytes, CSI / SS3
+ * sequences (xterm, VT220 "ESC [ 11 ~", Linux console "ESC [ [ A"),
+ * function keys and mouse reports. A lone Esc is told apart from a
+ * sequence by waiting ~25 ms for the next byte. Unknown or malformed
+ * sequences are swallowed and give KEY_NONE. Returns KEY_EOF on EOF or
  * read error and KEY_NONE if the read was interrupted by a signal.
  */
 int term_read_key(void);
+
+/* Bytes already read but not decoded yet: call term_read_key() again
+ * before going back to poll(), which would not report them. */
+int term_input_pending(void);
 
 /* Read end of the self-pipe the signal handlers write to (for poll()). */
 int term_wakeup_fd(void);

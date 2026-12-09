@@ -91,3 +91,4 @@ uint32_t glyph_bar_part(int eighths)
 const char *glyph_arrow_down(void) { return g_ascii ? "v" : "\xe2\x96\xbc"; }
 const char *glyph_arrow_up(void)   { return g_ascii ? "^" : "\xe2\x96\xb2"; }
 const char *glyph_dot(void)        { return g_ascii ? "|" : "\xc2\xb7"; }
+const char *glyph_check(void)      { return g_ascii ? "*" : "\xe2\x9c\x93"; }

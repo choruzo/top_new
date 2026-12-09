@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cmdline.h"
 #include "config.h"
 #include "snapshot.h"
 #include "term.h"
@@ -127,7 +128,38 @@ static void collect(snapshot_t *snap)
     /* 'N' keeps the collector's own sort cheap (pids come in order);
      * the UI re-sorts by its column right after */
     snapshot_refresh_ex(snap, 'N', g_need);
+    /* drop command lines of processes that are gone, before the UI asks
+     * for the visible ones */
+    cmdline_gc(snap->procs, snap->nprocs);
     ui_snapshot_ready(snap);
+}
+
+/*
+ * One more --bench-draw pass with a filter and/or the command-line mode:
+ * the time to rebuild the view (what a keystroke in the filter costs) and
+ * to draw a frame by differences after a refresh.
+ */
+static void bench_draw_mode(snapshot_t *snap, long frames, const char *label,
+                            const char *filter, int cmdline)
+{
+    double view_ms = 0.0, draw_ms = 0.0, draw_max = 0.0;
+    long i;
+
+    for (i = 0; i < frames; i++) {
+        double t0 = mono(), ms;
+
+        ui_set_filter(snap, filter, cmdline);
+        view_ms += (mono() - t0) * 1000.0;
+        collect(snap);
+        t0 = mono();
+        ui_draw(snap);
+        ms = (mono() - t0) * 1000.0;
+        draw_ms += ms;
+        if (ms > draw_max)
+            draw_max = ms;
+    }
+    printf("  %s: view rebuild %.3f ms, diff redraw mean %.3f ms, max %.3f ms\n",
+           label, view_ms / (double)frames, draw_ms / (double)frames, draw_max);
 }
 
 /*
@@ -177,10 +209,15 @@ static int run_bench_draw(long frames)
            full_ms / (double)frames, full_max, full_bytes / (size_t)frames);
     printf("  diff redraw: mean %.3f ms, max %.3f ms, %zu bytes/frame\n",
            diff_ms / (double)frames, diff_max, diff_bytes / (size_t)frames);
+    bench_draw_mode(&snap, frames, "filter \"s\", names", "s", 0);
+    bench_draw_mode(&snap, frames, "filter \"s\", cmdline", "s", 1);
+    bench_draw_mode(&snap, frames, "no filter, cmdline", "", 1);
+    ui_set_filter(&snap, "", 0);
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     ui_free();
     snapshot_free(&snap);
+    cmdline_free();
     user_cache_free();
     return 0;
 }
@@ -312,6 +349,7 @@ int main(int argc, char **argv)
         }
         ui_free();
         snapshot_free(&snap);
+        cmdline_free();
         user_cache_free();
         return 0;
     }
@@ -331,6 +369,7 @@ int main(int argc, char **argv)
         double resize_first = 0.0, resize_last = 0.0;
         int resize_pending = 0;
         int dirty = 1;
+        double last_draw = 0.0;
 
         while (!term_should_quit()) {
             struct pollfd pfd[2];
@@ -348,14 +387,23 @@ int main(int argc, char **argv)
             }
 
             wait = next_refresh - now;
-            if (ui_is_paused() && wait > 0.2)
-                wait = 0.2;
+            /* paused: no refresh is due (next_refresh may be long past,
+             * which used to make poll() spin with a zero timeout); only
+             * input, signals and the deadlines below wake us up */
+            if (ui_is_paused())
+                wait = 60.0;
             if (resize_pending) {
                 double due = resize_last + RESIZE_QUIET;
                 if (resize_first + RESIZE_MAX < due)
                     due = resize_first + RESIZE_MAX;
                 if (due - now < wait)
                     wait = due - now;
+            }
+            {
+                double due = ui_redraw_due();       /* message expiry */
+
+                if (due > last_draw && due - now < wait)
+                    wait = due > now ? due - now : 0.0;
             }
             if (dirty)
                 wait = 0.0;             /* first frame: draw right away */
@@ -366,20 +414,33 @@ int main(int argc, char **argv)
             if (pr > 0 && nfds == 2 && pfd[1].revents)
                 term_drain_wakeup();
             if (pr > 0 && pfd[0].revents) {
-                int key = term_read_key();
+                int req = 0, eof = 0;
 
-                if (key == KEY_EOF) {           /* terminal closed */
+                /* one read may bring several keys (paste, wheel bursts):
+                 * handle them all, then draw once */
+                do {
+                    int key = term_read_key();
+
+                    if (key == KEY_EOF) {       /* terminal closed */
+                        eof = 1;
+                        break;
+                    }
+                    if (key != KEY_NONE) {
+                        req |= ui_handle_key(&snap, key, &delay);
+                        if (req & UI_REQ_RESORT) {
+                            ui_resort(&snap);
+                            req &= ~UI_REQ_RESORT;
+                        }
+                        dirty = 1;
+                    }
+                } while (term_input_pending() && !term_should_quit());
+                if (eof) {
                     term_request_quit();
                     break;
                 }
-                if (key != KEY_NONE) {
-                    int req = ui_handle_key(&snap, key, &delay);
-
-                    if (req & UI_REQ_REFRESH)
-                        collect(&snap);
-                    else if (req & UI_REQ_RESORT)
-                        ui_resort(&snap);
-                    dirty = 1;
+                if (req & UI_REQ_REFRESH) {
+                    collect(&snap);
+                    next_refresh = mono() + delay;
                 }
             }
             if (term_should_quit())
@@ -424,6 +485,12 @@ int main(int argc, char **argv)
                     collect(&snap);
             }
 
+            {
+                double due = ui_redraw_due();
+
+                if (due > last_draw && now >= due)
+                    dirty = 1;
+            }
             if (!ui_is_paused() && now >= next_refresh) {
                 collect(&snap);
                 next_refresh = now + delay;
@@ -437,6 +504,7 @@ int main(int argc, char **argv)
                     break;
                 }
                 dirty = 0;
+                last_draw = mono();
             }
         }
     }
@@ -444,6 +512,7 @@ int main(int argc, char **argv)
     term_restore();
     ui_free();
     snapshot_free(&snap);
+    cmdline_free();
     user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
     return 0;

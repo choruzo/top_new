@@ -363,6 +363,54 @@ ejecuciones):
 | primer frame (caché fría, `openat` + `read`) | 268 µs | 5.4 µs |
 | siguientes (caché caliente) | 0.21 µs | ~0.004 µs |
 
+### Estado de la fase 2: interfaz
+
+Hecho en la rama de interfaz (la lectura de `cmdline`, `ppid`/flags y las
+opciones `-u`, `--cmdline` y `--hide-kthreads` llegan por la de datos):
+
+- [x] mapa de teclas en una tabla única (`src/keys.c`) de la que salen el
+  despacho, la ayuda y la barra inferior; `z` pausa, `Ctrl-L` recolecta y
+  repinta, `q`/`F10` salen, `?`/`F1` ayuda; teclas de fases futuras
+  reservadas con un aviso;
+- [x] decodificación de F1–F12 (xterm, VT220, consola de Linux), `Esc`
+  aislado con 25 ms de espera, entrada con búfer;
+- [x] filtro `/` incremental en la barra inferior, `Esc` lo quita;
+- [x] menú de usuarios `u` y `config_t.user` al arrancar;
+- [x] `c` alterna `comm` y línea de comandos (solo filas visibles), `K`
+  oculta los hilos del kernel;
+- [x] ayuda superpuesta en columnas o desplazable; barra inferior
+  contextual recortada por prioridad;
+- [x] menú de orden con `F6`;
+- [x] ratón SGR 1006 con lista de terminales conocidas, desactivado en
+  todos los caminos de salida;
+- [x] batch con usuario, cmdline y hilos del kernel; la salida por defecto
+  no cambia;
+- [x] arreglado un bucle ocupado heredado: en pausa, `poll()` giraba con
+  timeout 0 en cuanto pasaba la hora del siguiente refresco.
+
+Decisión pendiente: la tabla propone `k` para el menú de señales y también
+`j k` para moverse. De momento `k` sube; habrá que decidirlo en la fase 3.
+
+Coste del dibujo con filtro y con línea de comandos (`--bench-draw 200`,
+200×60, ~490 procesos, mediana de 3 ejecuciones, 2026-12-09; con el stub
+de `cmdline` la línea de comandos es `comm`):
+
+| Medida | Valor |
+|---|---|
+| frame completo / por diferencias | 0.13 ms / 0.13 ms |
+| reconstruir la vista con filtro de texto | 0.007 ms |
+| ídem buscando también en la línea de comandos | 0.008 ms |
+| frame por diferencias con filtro / con cmdline | 0.13 ms / 0.13 ms |
+| 5000 procesos sintéticos: reconstruir la vista con filtro | 0.036 ms |
+
+Con un `cmdline_get()` de prueba sin caché que abre
+`/proc/<pid>/cmdline` en cada llamada, el filtro con cmdline cuesta
+1.3 ms por reconstrucción (≈ 490 lecturas) y el frame 0.44 ms (≈ 50 filas
+visibles); con la caché de la rama de datos debería quedar cerca de las
+cifras de arriba. La interfaz no reserva memoria en régimen estable: con un
+contador de `malloc` las únicas reservas por frame son las del búfer
+temporal que usa el `qsort()` de glibc al ordenar (ya estaban en v0.3).
+
 ## Fase 3 — Árbol, control y seguimiento de PIDs (v0.5)
 
 - **Vista de árbol** (`t`) con el `ppid` que ya se lee. Se pliega y despliega

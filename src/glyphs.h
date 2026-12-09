@@ -33,5 +33,6 @@ uint32_t glyph_bar_part(int eighths);
 const char *glyph_arrow_down(void);
 const char *glyph_arrow_up(void);
 const char *glyph_dot(void);       /* separator between status items */
+const char *glyph_check(void);     /* current item in a menu */
 
 #endif /* MTOP_GLYPHS_H */

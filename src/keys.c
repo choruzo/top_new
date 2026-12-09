@@ -1,0 +1,120 @@
+/*
+ * keys.c - the key map table (see keys.h).
+ *
+ * Planned keys of later phases (tree, details, threads, signals, renice,
+ * follow, watch, rules, layout editor...) are listed with A_RESERVED so
+ * nothing else takes them; pressing one only shows a message. 'k' stays
+ * "move up" until the signal menu exists.
+ */
+#include "keys.h"
+
+#include "term.h"
+
+#define CTRL(c) ((c) & 0x1f)
+
+static const char S_GENERAL[] = "General";
+static const char S_LIST[]    = "Process list";
+static const char S_SORT[]    = "Sorting";
+static const char S_VIEW[]    = "Filtering and view";
+static const char S_EDIT[]    = "While typing a filter";
+static const char S_MENU[]    = "In menus";
+static const char S_HELPW[]   = "In this help";
+static const char S_LATER[]   = "Planned (not available yet)";
+
+static const keybind_t TABLE[] = {
+    /* ctx         action        keys                                   section    keyname           help                                               bar      hint      prio */
+    { KCTX_LIST, A_HELP,        { '?', KEY_F(1) },                      S_GENERAL, "? F1",           "Show this help",                                   "?",     "help",     1 },
+    { KCTX_LIST, A_QUIT,        { 'q', KEY_F(10), CTRL('c') },          S_GENERAL, "q F10 Ctrl-C",   "Quit",                                             "q",     "quit",     1 },
+    { KCTX_LIST, A_FOCUS_NEXT,  { '\t' },                               S_GENERAL, "Tab",            "Focus the next panel",                             "Tab",   "focus",    8 },
+    { KCTX_LIST, A_FOCUS_PREV,  { KEY_BTAB },                           S_GENERAL, "Shift-Tab",      "Focus the previous panel",                         NULL,    NULL,       0 },
+    { KCTX_LIST, A_PAUSE,       { 'z' },                                S_GENERAL, "z",              "Pause / resume refreshing",                        "z",     "pause",    7 },
+    { KCTX_LIST, A_DELAY_UP,    { '+', '=' },                           S_GENERAL, "+",              "Refresh less often (+0.5 s)",                      "+/-",   "delay",    9 },
+    { KCTX_LIST, A_DELAY_DOWN,  { '-', '_' },                           S_GENERAL, "-",              "Refresh more often (-0.5 s)",                      NULL,    NULL,       0 },
+    { KCTX_LIST, A_REDRAW,      { CTRL('l') },                          S_GENERAL, "Ctrl-L",         "Refresh now and repaint the screen",               NULL,    NULL,       0 },
+    { KCTX_LIST, A_SUSPEND,     { CTRL('z') },                          S_GENERAL, "Ctrl-Z",         "Suspend (type fg in the shell to come back)",      NULL,    NULL,       0 },
+
+    { KCTX_LIST, A_PANEL,       { KEY_UP, KEY_DOWN, 'k', 'j' },         S_LIST,    "Up Down k j",    "Move the selection",                               NULL,    NULL,       0 },
+    { KCTX_LIST, A_PANEL,       { KEY_PGUP, KEY_PGDN },                 S_LIST,    "PgUp PgDn",      "Move one page",                                    NULL,    NULL,       0 },
+    { KCTX_LIST, A_PANEL,       { KEY_HOME, KEY_END, 'g', 'G' },        S_LIST,    "Home End g G",   "First / last process",                             NULL,    NULL,       0 },
+    { KCTX_LIST, A_PANEL,       { 'x' },                                S_LIST,    "x",              "Send SIGTERM to the selected process (asks first)", "x",    "kill",     6 },
+
+    { KCTX_LIST, A_SORT_MENU,   { KEY_F(6) },                           S_SORT,    "F6",             "Choose the sort column from a menu",               "F6",    "sort",     3 },
+    { KCTX_LIST, A_SORT_PREV,   { '<', ',' },                           S_SORT,    "<",              "Sort by the previous column",                      NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_NEXT,   { '>', '.' },                           S_SORT,    ">",              "Sort by the next column",                          NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_INVERT, { 'I' },                                S_SORT,    "I",              "Invert the sort order",                            NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_CPU,    { 'P' },                                S_SORT,    "P",              "Sort by CPU",                                      NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_MEM,    { 'M' },                                S_SORT,    "M",              "Sort by memory",                                   NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_TIME,   { 'T' },                                S_SORT,    "T",              "Sort by CPU time",                                 NULL,    NULL,       0 },
+    { KCTX_LIST, A_SORT_PID,    { 'N' },                                S_SORT,    "N",              "Sort by PID",                                      NULL,    NULL,       0 },
+
+    { KCTX_LIST, A_FILTER,      { '/' },                                S_VIEW,    "/",              "Filter by command (type to narrow the list)",      "/",     "filter",   2 },
+    { KCTX_LIST, A_CLEAR,       { KEY_ESC },                            S_VIEW,    "Esc",            "Clear the filter (a second Esc clears the user)",  NULL,    NULL,       0 },
+    { KCTX_LIST, A_USER,        { 'u' },                                S_VIEW,    "u",              "Show only one user's processes",                   "u",     "user",     4 },
+    { KCTX_LIST, A_CMDLINE,     { 'c' },                                S_VIEW,    "c",              "Command name / full command line",                 "c",     "cmdline",  5 },
+    { KCTX_LIST, A_KTHREADS,    { 'K' },                                S_VIEW,    "K",              "Hide / show kernel threads",                       "K",     "kthreads", 10 },
+
+    { KCTX_FILTER, A_F_ACCEPT,  { '\r', '\n' },                         S_EDIT,    "Enter",          "Keep the filter and go back to the list",          "Enter", "keep",     1 },
+    { KCTX_FILTER, A_F_CANCEL,  { KEY_ESC },                            S_EDIT,    "Esc",            "Clear the filter and go back",                     "Esc",   "clear",    1 },
+    { KCTX_FILTER, A_F_BACKSPACE, { 127, CTRL('h') },                   S_EDIT,    "Backspace Del",  "Delete before / under the cursor",                 NULL,    NULL,       0 },
+    { KCTX_FILTER, A_F_DELETE,  { KEY_DEL, CTRL('d') },                 S_EDIT,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_FILTER, A_F_ERASE,   { CTRL('u') },                          S_EDIT,    "Ctrl-U",         "Erase the whole text",                             "^U",    "erase",    2 },
+    { KCTX_FILTER, A_F_ERASE_WORD, { CTRL('w') },                       S_EDIT,    "Ctrl-W",         "Erase the word before the cursor",                 "^W",    "word",     3 },
+    { KCTX_FILTER, A_F_LEFT,    { KEY_LEFT, CTRL('b') },                S_EDIT,    "Left Right",     "Move the cursor",                                  NULL,    NULL,       0 },
+    { KCTX_FILTER, A_F_RIGHT,   { KEY_RIGHT, CTRL('f') },               S_EDIT,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_FILTER, A_F_HOME,    { KEY_HOME, CTRL('a') },                S_EDIT,    "Home End",       "Start / end of the text (Ctrl-A, Ctrl-E)",         NULL,    NULL,       0 },
+    { KCTX_FILTER, A_F_END,     { KEY_END, CTRL('e') },                 S_EDIT,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_FILTER, A_PANEL,     { KEY_UP, KEY_DOWN, KEY_PGUP, KEY_PGDN }, S_EDIT,  "Up Down PgUp PgDn", "Move in the list while typing",                  NULL,    NULL,       0 },
+
+    { KCTX_MENU, A_M_UP,        { KEY_UP, 'k' },                        S_MENU,    "Up Down k j",    "Move",                                             "Up/Dn", "move",     2 },
+    { KCTX_MENU, A_M_DOWN,      { KEY_DOWN, 'j' },                      S_MENU,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_MENU, A_M_PGUP,      { KEY_PGUP },                           S_MENU,    "PgUp PgDn",      "Move one page",                                    NULL,    NULL,       0 },
+    { KCTX_MENU, A_M_PGDN,      { KEY_PGDN },                           S_MENU,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_MENU, A_M_FIRST,     { KEY_HOME },                           S_MENU,    "Home End",       "First / last item",                                NULL,    NULL,       0 },
+    { KCTX_MENU, A_M_LAST,      { KEY_END },                            S_MENU,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_MENU, A_M_ACCEPT,    { '\r', '\n', ' ' },                    S_MENU,    "Enter",          "Choose the item",                                  "Enter", "choose",   1 },
+    { KCTX_MENU, A_M_CLOSE,     { KEY_ESC, KEY_F(10) },                 S_MENU,    "Esc",            "Close the menu",                                   "Esc",   "close",    1 },
+    { KCTX_MENU, A_NONE,        { 0 },                                  S_MENU,    "letters",        "Jump to the first item that starts with them",     "a-z",   "jump",     3 },
+
+    { KCTX_HELP, A_H_UP,        { KEY_UP, 'k' },                        S_HELPW,   NULL,             NULL,                                               "Up/Dn", "scroll",   2 },
+    { KCTX_HELP, A_H_DOWN,      { KEY_DOWN, 'j' },                      S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_HELP, A_H_PGUP,      { KEY_PGUP },                           S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_HELP, A_H_PGDN,      { KEY_PGDN, ' ' },                      S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_HELP, A_H_FIRST,     { KEY_HOME, 'g' },                      S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_HELP, A_H_LAST,      { KEY_END, 'G' },                       S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_HELP, A_NONE,        { 0 },                                  S_HELPW,   NULL,             NULL,                                               "Esc",   "close (any key)", 1 },
+
+    { KCTX_LIST, A_RESERVED,    { ' ' },                                S_LATER,   "Space",          "Mark / unmark a process",                          NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 't' },                                S_LATER,   "t",              "Tree view",                                        NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { '\r', '\n' },                         S_LATER,   "Enter",          "Process details",                                  NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'H' },                                S_LATER,   "H",              "Show threads",                                     NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { '[', ']' },                           S_LATER,   "[ ]",            "Renice",                                           NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'f' },                                S_LATER,   "f",              "Follow the selected process",                      NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'w' },                                S_LATER,   "w",              "Watch / unwatch the process",                      NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'R' },                                S_LATER,   "R",              "Create a rule for the process",                    NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'D' },                                S_LATER,   "D",              "Leave the guard rules running in the background",  NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'S', KEY_F(2) },                      S_LATER,   "S F2",           "Configure panels and columns",                     NULL,    NULL,       0 },
+    { KCTX_LIST, A_RESERVED,    { 'W' },                                S_LATER,   "W",              "Save the configuration",                           NULL,    NULL,       0 },
+};
+
+const keybind_t *keys_table(size_t *n)
+{
+    *n = sizeof TABLE / sizeof TABLE[0];
+    return TABLE;
+}
+
+const keybind_t *keys_lookup(int ctx, int key)
+{
+    size_t i;
+    int k;
+
+    if (key == 0)
+        return NULL;
+    for (i = 0; i < sizeof TABLE / sizeof TABLE[0]; i++) {
+        if (TABLE[i].ctx != ctx || TABLE[i].action == A_NONE)
+            continue;
+        for (k = 0; k < KEYS_PER_BIND; k++)
+            if (TABLE[i].keys[k] == key)
+                return &TABLE[i];
+    }
+    return NULL;
+}

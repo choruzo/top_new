@@ -1,6 +1,8 @@
 /*
  * panel_procs.c - the process list: column header, rows, selection,
- * scrolling and the v0.2 keys (sort, move, kill).
+ * scrolling, movement keys, kill and the mouse (click, double click, wheel,
+ * header click to sort). It shows the filtered view (view.h), not every
+ * process of the snapshot.
  */
 #include <stdio.h>
 #include <string.h>
@@ -10,23 +12,33 @@
 #include "term.h"
 #include "theme.h"
 #include "ui.h"
+#include "util.h"
+#include "view.h"
+
+#define WHEEL_ROWS      3
+#define DOUBLE_CLICK_S  0.400
 
 static int sel_index(const panel_t *p, const snapshot_t *s)
 {
-    size_t i;
-
-    for (i = 0; i < s->nprocs; i++)
-        if (s->procs[i].pid == p->sel_pid)
-            return (int)i;
-    return -1;
+    return view_find_pid(s, p->sel_pid);
 }
 
+/* Keep the selected pid if it is still in the view, else the first row. */
 static void procs_refreshed(panel_t *p, const snapshot_t *s)
 {
-    if (s->nprocs == 0)
+    const proc_t *first = view_get(s, 0);
+
+    if (!first)
         p->sel_pid = -1;
     else if (sel_index(p, s) < 0)
-        p->sel_pid = s->procs[0].pid;
+        p->sel_pid = first->pid;
+}
+
+static int max_scroll(const panel_t *p)
+{
+    int n = (int)view_count(), rows = p->page;
+
+    return n > rows ? n - rows : 0;
 }
 
 /* Keep the selection visible, moving the scroll offset as little as
@@ -34,7 +46,8 @@ static void procs_refreshed(panel_t *p, const snapshot_t *s)
 static void fix_scroll(panel_t *p, const snapshot_t *s, int nrows)
 {
     int idx = sel_index(p, s);
-    int max_scroll = (int)s->nprocs > nrows ? (int)s->nprocs - nrows : 0;
+    int n = (int)view_count();
+    int maxs = n > nrows ? n - nrows : 0;
 
     if (idx >= 0 && nrows > 0) {
         if (idx < p->scroll)
@@ -42,8 +55,8 @@ static void fix_scroll(panel_t *p, const snapshot_t *s, int nrows)
         if (idx >= p->scroll + nrows)
             p->scroll = idx - nrows + 1;
     }
-    if (p->scroll > max_scroll)
-        p->scroll = max_scroll;
+    if (p->scroll > maxs)
+        p->scroll = maxs;
     if (p->scroll < 0)
         p->scroll = 0;
 }
@@ -73,12 +86,13 @@ static void put_cell(int x, int y, int w, int align, const char *text,
 
 static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 {
-    int xs[COL_MAX], ws[COL_MAX];
+    int *xs = p->colx, *ws = p->colw;
     const column_t *sortc = columns_sort_col();
     unsigned need;
     int i, k, x, nrows;
     style_t hdr = theme_style(ROLE_COL_HEADER);
 
+    p->hdr_y = -1;
     if (r.h <= 0 || r.w <= 0)
         return;
     p->nvis = columns_fit(r.w, p->vis, COL_MAX, &need);
@@ -103,6 +117,7 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     }
 
     /* header row */
+    p->hdr_y = r.y;
     cv_fill((rect_t){ r.x, r.y, r.w, 1 }, ' ', hdr);
     for (k = 0; k < p->nvis; k++) {
         const column_t *c = columns_get(p->vis[k]);
@@ -130,16 +145,26 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     p->page = nrows > 1 ? nrows : 1;
     fix_scroll(p, s, nrows);
 
+    if (view_count() == 0 && nrows > 0) {
+        const char *msg = view_filtered() ? "no matching processes"
+                                          : "no processes";
+        int w = cv_text_width(msg);
+
+        cv_text(r.x + (w < r.w ? (r.w - w) / 2 : 0), r.y + 1 + (nrows - 1) / 2,
+                r.w, msg, theme_style(ROLE_DIM));
+        return;
+    }
+
     for (i = 0; i < nrows; i++) {
         int idx = p->scroll + i, y = r.y + 1 + i;
-        const proc_t *q;
+        const proc_t *q = view_get(s, (size_t)idx);
 
-        if (idx >= (int)s->nprocs)
+        if (!q)
             break;
-        q = &s->procs[idx];
         for (k = 0; k < p->nvis; k++) {
             const column_t *c = columns_get(p->vis[k]);
-            char buf[128];
+            /* a command line can be long; only the visible part matters */
+            char buf[512];
             int role = column_cell(c, q, buf, sizeof buf);
 
             put_cell(xs[k], y, ws[k], c->align, buf, theme_style(role));
@@ -154,11 +179,37 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 static void procs_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
 {
     int idx = sel_index(p, s);
+    size_t len = 0;
+    uid_t uid;
 
-    if (idx >= 0)
-        snprintf(buf, n, "%d/%zu", idx + 1, s->nprocs);
+    buf[0] = '\0';
+    if (view_text()[0])
+        len += (size_t)snprintf(buf + len, n - len, "filter: %s  ", view_text());
+    if (len < n && view_user(&uid))
+        len += (size_t)snprintf(buf + len, n - len, "user: %s  ", user_of(uid));
+    if (len < n && view_hide_kthreads())
+        len += (size_t)snprintf(buf + len, n - len, "no kthreads  ");
+    if (len >= n)
+        return;
+    if (view_filtered())
+        snprintf(buf + len, n - len, "(%zu/%zu)", view_count(), s->nprocs);
+    else if (idx >= 0)
+        snprintf(buf + len, n - len, "%d/%zu", idx + 1, s->nprocs);
     else
-        snprintf(buf, n, "%zu", s->nprocs);
+        snprintf(buf + len, n - len, "%zu", s->nprocs);
+}
+
+static void select_index(panel_t *p, const snapshot_t *s, int idx)
+{
+    int n = (int)view_count();
+
+    if (n == 0)
+        return;
+    if (idx < 0)
+        idx = 0;
+    if (idx >= n)
+        idx = n - 1;
+    p->sel_pid = view_get(s, (size_t)idx)->pid;
 }
 
 static void move_selection(panel_t *p, const snapshot_t *s, int delta)
@@ -167,20 +218,7 @@ static void move_selection(panel_t *p, const snapshot_t *s, int delta)
 
     if (idx < 0)
         return;
-    idx += delta;
-    if (idx < 0)
-        idx = 0;
-    if (idx >= (int)s->nprocs)
-        idx = (int)s->nprocs - 1;
-    p->sel_pid = s->procs[idx].pid;
-}
-
-static int sort_by(const char *id)
-{
-    columns_sort_by_id(id);
-    ui_message("sort: %s %s", columns_sort_col()->title,
-               columns_sort_desc() ? "descending" : "ascending");
-    return UI_REQ_RESORT;
+    select_index(p, s, idx + delta);
 }
 
 static int procs_key(panel_t *p, const snapshot_t *s, int key)
@@ -188,21 +226,6 @@ static int procs_key(panel_t *p, const snapshot_t *s, int key)
     int page = p->page > 0 ? p->page : 10;
 
     switch (key) {
-    case 'P': return sort_by("cpu");
-    case 'M': return sort_by("mem");
-    case 'T': return sort_by("time");
-    case 'N': return sort_by("pid");
-    case '<': case ',':
-        columns_sort_step(-1);
-        return sort_by(columns_sort_col()->id);
-    case '>': case '.':
-        columns_sort_step(1);
-        return sort_by(columns_sort_col()->id);
-    case 'I':
-        columns_sort_toggle();
-        ui_message("sort: %s %s", columns_sort_col()->title,
-                   columns_sort_desc() ? "descending" : "ascending");
-        return UI_REQ_RESORT;
     case 'j': case KEY_DOWN:
         move_selection(p, s, 1);
         return UI_REQ_NONE;
@@ -216,19 +239,18 @@ static int procs_key(panel_t *p, const snapshot_t *s, int key)
         move_selection(p, s, -page);
         return UI_REQ_NONE;
     case 'g': case KEY_HOME:
-        if (s->nprocs)
-            p->sel_pid = s->procs[0].pid;
+        select_index(p, s, 0);
         return UI_REQ_NONE;
     case 'G': case KEY_END:
-        if (s->nprocs)
-            p->sel_pid = s->procs[s->nprocs - 1].pid;
+        select_index(p, s, (int)view_count() - 1);
         return UI_REQ_NONE;
     case 'x':
         {
             int idx = sel_index(p, s);
-            if (idx >= 0)
-                ui_ask_kill(s->procs[idx].pid, s->procs[idx].starttime,
-                            s->procs[idx].comm);
+            const proc_t *q = idx >= 0 ? view_get(s, (size_t)idx) : NULL;
+
+            if (q)
+                ui_ask_kill(q->pid, q->starttime, q->comm);
         }
         return UI_REQ_NONE;
     default:
@@ -236,7 +258,80 @@ static int procs_key(panel_t *p, const snapshot_t *s, int key)
     }
 }
 
+/*
+ * Wheel: scroll the rows and move the selection by the same amount, so the
+ * selected row keeps its place on screen; at either end only the selection
+ * moves.
+ */
+static void wheel(panel_t *p, const snapshot_t *s, int delta)
+{
+    int old = p->scroll, idx = sel_index(p, s), moved;
+
+    p->scroll += delta;
+    if (p->scroll > max_scroll(p))
+        p->scroll = max_scroll(p);
+    if (p->scroll < 0)
+        p->scroll = 0;
+    moved = p->scroll - old;
+    if (idx < 0)
+        return;
+    select_index(p, s, idx + (moved ? moved : delta));
+}
+
+static int procs_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
+{
+    static double last_t;
+    static int last_pid = -1;
+    int k, row;
+
+    if (p->folded)
+        return UI_REQ_NONE;
+    if (m->button == MOUSE_WHEEL_UP || m->button == MOUSE_WHEEL_DOWN) {
+        wheel(p, s, m->button == MOUSE_WHEEL_UP ? -WHEEL_ROWS : WHEEL_ROWS);
+        return UI_REQ_NONE;
+    }
+    if (m->button != MOUSE_LEFT || !m->press || p->hdr_y < 0 || p->folded)
+        return UI_REQ_NONE;
+
+    if (m->y == p->hdr_y) {             /* header: sort, again = invert */
+        for (k = 0; k < p->nvis; k++)
+            if (m->x >= p->colx[k] && m->x < p->colx[k] + p->colw[k]) {
+                const column_t *c = columns_get(p->vis[k]);
+
+                if (c == columns_sort_col())
+                    columns_sort_toggle();
+                else
+                    columns_sort_by_id(c->id);
+                ui_message("sort: %s %s", columns_sort_col()->title,
+                           columns_sort_desc() ? "descending" : "ascending");
+                return UI_REQ_RESORT;
+            }
+        return UI_REQ_NONE;
+    }
+
+    row = m->y - p->hdr_y - 1;
+    if (row < 0 || row >= p->page)
+        return UI_REQ_NONE;
+    {
+        const proc_t *q = view_get(s, (size_t)(p->scroll + row));
+        double now = mono();
+
+        if (!q)
+            return UI_REQ_NONE;
+        p->sel_pid = q->pid;
+        if (q->pid == last_pid && now - last_t < DOUBLE_CLICK_S) {
+            ui_message("detail: phase 5 (pid %d)", q->pid);
+            last_pid = -1;              /* a third click starts over */
+        } else {
+            last_pid = q->pid;
+            last_t = now;
+        }
+    }
+    return UI_REQ_NONE;
+}
+
 const panel_ops_t PANEL_PROCS = {
     "procs", "Processes", 1, 1, 30, 3,
     NULL, procs_needs, procs_draw, procs_info, procs_key, procs_refreshed,
+    procs_mouse,
 };

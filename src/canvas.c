@@ -96,8 +96,22 @@ void cv_put(int x, int y, uint32_t cp, style_t st)
 {
     cell_t *c = at(x, y);
 
-    if (c)
-        set_cell(c, cp, st, 0);
+    if (!c)
+        return;
+    /*
+     * Never leave half of a wide character behind (an overlay box drawn
+     * over a CJK name): the other half becomes a space. cp 0 is the right
+     * half written by cv_text() itself.
+     */
+    if (cp != 0) {
+        cell_t *n = at(x + 1, y);
+
+        if (c->cp == 0 && x > 0)
+            c[-1].cp = ' ';
+        if (n && n->cp == 0)
+            n->cp = ' ';
+    }
+    set_cell(c, cp, st, 0);
 }
 
 /* ------------------------------------------------------------------ */

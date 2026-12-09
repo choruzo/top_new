@@ -46,4 +46,7 @@ void layout_draw(const snapshot_t *s, int focus);
 int layout_npanels(void);
 panel_t *layout_panel(int i);
 
+/* Index of the panel whose rectangle holds (x, y), or -1. */
+int layout_panel_at(int x, int y);
+
 #endif /* MTOP_LAYOUT_H */
