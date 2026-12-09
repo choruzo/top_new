@@ -57,6 +57,11 @@ enum {
     ROLE_GUARD_ARMED,   /* guard rule watching, condition false    */
     ROLE_GUARD_PENDING, /* condition true, waiting for duration    */
     ROLE_GUARD_FIRED,   /* the rule acted                          */
+    ROLE_RX,            /* received / read rates and their bars    */
+    ROLE_TX,            /* sent / written rates and their bars     */
+    ROLE_GRAPH,         /* graph panel area (non-% metrics)        */
+    ROLE_LINK_UP,       /* net state badge "up"                    */
+    ROLE_LINK_DOWN,     /* net state badge "down"                  */
     ROLE_COUNT
 };
 

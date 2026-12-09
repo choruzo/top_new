@@ -1,0 +1,3 @@
+mtop: layout: only graph takes an argument (graph:cpu) at column 22
+  vsplit(50%,procs,disk:sda)
+                       ^

@@ -65,7 +65,8 @@ Opciones:
 --no-mouse
      desactiva el ratón
 --layout EXPR
-     expresión de distribución de paneles
+     expresión de distribución de paneles o una predefinida
+     (default, server, laptop)
 --columns LIST
      ids de columna separados por espacios
 --sort COL
@@ -83,7 +84,8 @@ Opciones:
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
 --layout EXPR
-     distribución de paneles (ver "Paneles y distribución")
+     distribución de paneles o una predefinida (default, server, laptop;
+     ver "Paneles y distribución")
 --columns LISTA
      columnas de la lista de procesos, en orden (ver "Columnas")
 --sort COLUMNA
@@ -110,6 +112,7 @@ Ejemplos:
 ./mtop -b -n 3 -d 2    # tres capturas de texto, separadas 2s
 MTOP_PROC_ROOT=tests/fixtures/basic ./mtop -b -n 1
 ./mtop --config ./mtoprc --sort=-cpu --colors=256
+./mtop --layout server  # CPU, gráfica, red y discos sobre la lista
 ```
 
 ## Configuración
@@ -277,6 +280,14 @@ selector se cambia por el de cada marca (el umbral es el mismo para todos).
 Si se edita el selector, solo se añade la regla tal cual. `D` usa la misma
 caja para pedir el `ttl` (`3600`, `90s`, `30m`, `2h`, `1d`; de 1 s a 7 días).
 
+Paneles del sistema (fase 6), con el foco en ellos:
+
+| Tecla | Acción |
+|---|---|
+| `↑` / `↓` / `j` / `k`, `PgUp` / `PgDn`, `g` / `G`, `Home` / `End` | desplazar `disk`, `net` y `temp`; en `cgroups`, mover la selección (también la rueda; en `cgroups`, clic elige fila) |
+| `[` / `]` o `←` / `→` | (panel `graph`) métrica anterior / siguiente |
+| `Enter` | (panel `cgroups`) mostrar el cgroup elegido; filtrar la lista por él aún no está soportado |
+
 Vista de árbol:
 
 | Tecla | Acción |
@@ -392,7 +403,21 @@ node  := split | panel
 split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
 panel := header | cpu | mem | topmem | procs | watch | guard | detail
+       | disk | net | psi | temp | cgroups | graph [":" métrica]
 ```
+
+Solo `graph` lleva argumento: la métrica cuyo historial dibuja, pegada con
+dos puntos (`graph:cpu`, `graph:net.rx`); `graph` a secas es `graph:cpu`.
+Las métricas son `cpu` (CPU total, %), `mem` y `swap` (% usado), `load`
+(carga a 1 minuto), `net.rx` y `net.tx` (bytes/s de todas las interfaces
+salvo `lo`), `disk.rd` y `disk.wr` (bytes/s de todos los discos),
+`psi.cpu`, `psi.mem` y `psi.io` (presión *some* avg10, %) y `temp` (el
+sensor más caliente, °C). Una métrica desconocida es un error de sintaxis
+que señala dónde está y lista las válidas.
+
+La expresión entera puede ser también el nombre de una **distribución
+predefinida**: `default` (la integrada), `server` o `laptop`
+(`mtop --layout server`, o `layout = laptop` en `mtoprc`).
 
 `vsplit` apila sus dos hijos (arriba y abajo) y `hsplit` los pone uno al
 lado del otro, separados por una columna. El tamaño es el del **primer**
@@ -417,6 +442,12 @@ abajo).
 | `watch` | los procesos vigilados: nombre, PID, estado (`alive` o `exited at HH:MM:SS`) y sparklines de CPU, RSS, hilos y descriptores con el último valor | 20×2 |
 | `guard` | las reglas del vigilante: estado, procesos que casan, peor valor y texto; debajo, el registro de acciones | 30×2 |
 | `detail` | el detalle del proceso abierto con `Enter` (ver más abajo) | 20×3 |
+| `disk` | una fila por disco: lectura/s, escritura/s, IOPS y barra de % de uso | 20×2 |
+| `net` | una fila por interfaz: estado (`up`/`down`), rx/s y tx/s con barras a la misma escala; `lo` en gris y al final | 20×2 |
+| `psi` | presión de CPU, memoria e I/O: barra de *some* avg10 y las medias de 60 s y 300 s; *full* donde existe | 20×2 |
+| `temp` | una fila por sensor (chip y etiqueta) con barra y valor coloreado según sus umbrales | 16×2 |
+| `cgroups` | tabla de cgroups con procesos, %CPU y RSS sumados, en el orden que da la parte de datos | 24×2 |
+| `graph` | historial de una métrica ocupando todo el panel (ver arriba) | 12×3 |
 
 Con la distribución por defecto, el hueco de `topmem` muestra `watch`
 mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
@@ -494,6 +525,60 @@ para que una fuga lenta se note. Cuando un vigilado termina, la línea de
 estado lo avisa y su bloque queda en gris hasta `Supr`. Con el foco en el
 panel, `↑`/`↓` eligen bloque (y seleccionan el proceso en la lista) y `w`
 deja de vigilar el elegido.
+
+**Paneles del sistema** (fase 6). Cada uno se puede poner en cualquier
+hueco y solo pide sus datos (`/proc/diskstats`, `/proc/net/dev`,
+`/proc/pressure/*`, `/sys/class/hwmon` o los cgroups de cada proceso)
+mientras se ve; una distribución sin ellos no lee nada de eso. Antes de
+tener dos lecturas las tasas salen como `-` y el título dice `collecting…`;
+sin datos se explica (`no disks`, `no interfaces`, `no sensors`,
+`no cgroup data`, `PSI not available (kernel without CONFIG_PSI)`).
+
+- `disk`, `net`, `temp` y `cgroups` son listas: con el foco, `↑`/`↓`,
+  `RePág`/`AvPág`, `g`/`G` (o `Inicio`/`Fin`) y la rueda las desplazan, y
+  cuando no caben todas las filas el título dice cuáles se ven (`3-8/12`).
+  Las columnas menos importantes (IOPS, barras, estado del enlace, chip del
+  sensor, número de procesos) desaparecen si falta ancho.
+- `net` escala las barras de rx y tx al máximo reciente de todas las
+  interfaces (sin `lo`), que baja poco a poco, para que una ráfaga se siga
+  leyendo un rato. El título suma rx y tx sin `lo`.
+- `temp` colorea por los umbrales `high` y `crit` del sensor; si no los
+  tiene, usa 80 °C y 95 °C. La barra va de 0 a `crit`.
+- `psi` usa colores propios (amarillo desde el 5 %, rojo desde el 25 %),
+  porque un 5 % del tiempo bloqueado ya se nota. La fila *full* de CPU solo
+  sale si es distinta de cero; con poca altura se quitan primero las filas
+  *full* y después la cabecera.
+- `cgroups` tiene fila seleccionada (sigue a su cgroup aunque cambie el
+  orden). `Enter` debería filtrar la lista de procesos por ese cgroup, pero
+  el filtro de la vista solo sabe de texto y usuario: de momento lo dice en
+  la línea de estado.
+- `graph` dibuja una columna por muestra (lo nuevo a la derecha) rellena
+  desde abajo con octavos de bloque `▁▂▃▄▅▆▇█` (en ASCII `#` y
+  ` .:-=+*#` para la celda de arriba): con h filas hay 8·h niveles. El eje
+  izquierdo marca la escala arriba, la mitad y 0; `cpu`, `mem` y `swap` van
+  siempre de 0 a 100 %, el resto se ajusta al máximo visible redondeado
+  (1, 2 o 5 por potencia de diez; en bytes/s, en la unidad que se muestra).
+  Las métricas en % van de verde a rojo según la altura. El título lleva la
+  métrica y el valor actual. Con el foco, `[`/`]` o `←`/`→` cambian de
+  métrica.
+
+Ejemplos de distribuciones (también como `--layout server` y
+`--layout laptop`):
+
+```
+# server: CPU con su historial, red y discos arriba, procesos abajo
+vsplit(auto, header, vsplit(40%, hsplit(50%, vsplit(50%, cpu, graph:cpu), vsplit(50%, net, disk)), procs))
+
+# laptop: memoria y CPU a la izquierda, temperaturas y presión a la derecha
+vsplit(auto, header, vsplit(40%, hsplit(50%, vsplit(auto, mem, cpu), vsplit(50%, temp, psi)), procs))
+
+# todos los paneles nuevos (mejor desde 160×45)
+vsplit(auto, header, vsplit(60%, hsplit(50%, vsplit(50%, graph:net.rx, vsplit(50%, psi, temp)), vsplit(50%, net, vsplit(50%, disk, cgroups))), procs))
+```
+
+A 80×24, `server` deja 8 filas arriba (en una máquina de 16 núcleos la CPU
+muestra 6 y la gráfica tiene 3 filas) y 14 para la lista; a 160×45, 17 y
+26.
 
 Los mínimos incluyen la fila de título. Si un panel no llega a su mínimo
 se pliega a su título; por debajo de 40×10 se muestra
@@ -798,6 +883,7 @@ datos y dibujo:
 | `src/sigtab.c/.h` | tabla de señales en orden de menú con nombre y descripción, y `sig_from_name()` para aceptar `TERM`, `SIGTERM`, `term` o un número. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
+| `src/panel_stats.c`, `src/panel_graph.c` | paneles de la fase 6: `disk`, `net`, `psi`, `temp` y `cgroups`; `graph` (historial de una métrica). |
 | `src/procinfo.c/.h`, `src/procdata.h` | detalle de un proceso con tasas de E/S y CPU por hilo, memoria proporcional, cgroup/contenedor y entorno limitado al uid real del usuario; lectores privados compartidos con el recolector. |
 | `src/cgroup.c` | caché de cgroups por `(pid, starttime)`, hash y arenas fijas, sin asignaciones por refresco. |
 | `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |

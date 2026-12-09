@@ -95,6 +95,7 @@ const char *glyph_check(void)      { return g_ascii ? "*" : "\xe2\x9c\x93"; }
 const char *glyph_mark(void)       { return g_ascii ? "*" : "\xe2\x97\x8f"; } /* ● */
 const char *glyph_watch(void)      { return g_ascii ? "w" : "\xe2\x97\x86"; } /* ◆ */
 const char *glyph_ellipsis(void)   { return g_ascii ? "~" : "\xe2\x80\xa6"; } /* … */
+const char *glyph_degree(void)     { return g_ascii ? "" : "\xc2\xb0"; }         /* ° */
 
 const char *glyph_tree(int piece, int collapsed)
 {

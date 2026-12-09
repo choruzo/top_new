@@ -7,7 +7,13 @@
  *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
  *   size  := INT "%" | INT | "auto"
  *   panel := "header" | "cpu" | "mem" | "topmem" | "procs" | "watch"
- *          | "guard" | "detail"
+ *          | "guard" | "detail" | "disk" | "net" | "psi" | "temp"
+ *          | "cgroups" | "graph" [ ":" METRIC ]
+ *
+ * METRIC is a history metric name (sysstats.h: cpu, mem, net.rx...); a
+ * bare "graph" shows cpu. The whole expression may also be the name of a
+ * preset (layout_presets()): "default" (the built-in layout), "server",
+ * "laptop".
  *
  * vsplit stacks its two children top and bottom, hsplit puts them side by
  * side (with a one-column separator). The size is that of the first child
@@ -30,6 +36,9 @@
 
 /* The built-in layout. */
 const char *layout_default(void);
+
+/* Space-separated names of the preset layouts, for messages and help. */
+const char *layout_presets(void);
 
 /*
  * The built-in layout has one switchable slot: it shows `topmem` while the

@@ -12,6 +12,10 @@ void fmt_mem(char *b, size_t n, unsigned long long bytes);
 /* Same with uppercase units and one decimal: "15.5G", "512M". */
 void fmt_size(char *b, size_t n, unsigned long long bytes);
 
+/* A rate in bytes/s, at most 5 columns: "0", "512B", "9.5K", "12M"; "-"
+ * when negative (not known yet). No "/s": callers add it if they want. */
+void fmt_rate(char *b, size_t n, double bps);
+
 /* CPU time from clock ticks: "1:02:03" or "2:03.45". */
 void fmt_time_ticks(char *b, size_t n, unsigned long long ticks);
 

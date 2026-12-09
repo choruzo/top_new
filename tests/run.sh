@@ -116,6 +116,36 @@ for c in "$ROOT"/tests/cases/*.args; do
     fi
 done
 
+# Error cases: tests/cases/<case>.errargs holds "<fixture> <mtop args...>"
+# that must be refused with exit code 2 before anything is drawn; stderr
+# is compared with tests/expected/<case>.err (layout errors with a caret).
+for c in "$ROOT"/tests/cases/*.errargs; do
+    [ -f "$c" ] || continue
+    name=$(basename "$c" .errargs)
+    set -- $(cat "$c")
+    dir=$FIXTURES/$1
+    shift
+    want=$EXPECTED/$name.err
+    total=$((total + 1))
+    MTOP_PROC_ROOT=$dir "$BIN" -b -n 1 "$@" >"$out" 2>"$err"
+    rc=$?
+    if [ "$rc" -ne 2 ] || [ -s "$out" ]; then
+        echo "FAIL $name: expected exit code 2 and no output, got $rc" >&2
+        failed=$((failed + 1))
+        continue
+    fi
+    if [ "$UPDATE" = 1 ]; then
+        cp "$err" "$want"
+        echo "updated $name"
+    elif [ -f "$want" ] && diff -u "$want" "$err" >"$out.diff"; then
+        echo "ok   $name"
+    else
+        echo "FAIL $name:" >&2
+        [ -f "$out.diff" ] && cat "$out.diff" >&2
+        failed=$((failed + 1))
+    fi
+done
+
 rm -f "$out.body" "$out.diff"
 
 if [ "$failed" -ne 0 ]; then

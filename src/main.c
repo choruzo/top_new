@@ -49,6 +49,7 @@ static void usage(FILE *out)
         "  --ascii          use an ASCII-only glyph set\n"
         "  --no-mouse       disable mouse support\n"
         "  --layout EXPR    panel layout, e.g. \"vsplit(40%%, hsplit(50%%, cpu, topmem), procs)\"\n"
+        "                   or a preset: default, server, laptop\n"
         "  --columns LIST   process columns, e.g. \"pid user cpu mem res state time command\"\n"
         "  --sort COL       sort column (pid user pri ni virt res shr state cpu mem\n"
         "                   time command); '-' prefix descends, '+' ascends\n"

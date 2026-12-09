@@ -1,0 +1,3 @@
+mtop: layout: unknown metric 'net.rxx' (known: cpu mem swap load net.rx net.tx disk.rd disk.wr psi.cpu psi.mem psi.io temp) at column 24
+  vsplit(50%,procs,graph:net.rxx)
+                         ^

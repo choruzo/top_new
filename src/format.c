@@ -33,6 +33,30 @@ void fmt_size(char *b, size_t n, unsigned long long bytes)
         snprintf(b, n, "%.0fK", v / 1024.0);
 }
 
+void fmt_rate(char *b, size_t n, double v)
+{
+    static const char units[] = "BKMGT";
+    int u = 0;
+
+    if (v < 0.0) {
+        snprintf(b, n, "-");
+        return;
+    }
+    if (v < 0.5) {
+        snprintf(b, n, "0");
+        return;
+    }
+    /* switch units at 1000, not 1024, so "1023K" never takes 5+ columns */
+    while (v >= 999.5 && u < 4) {
+        v /= 1024.0;
+        u++;
+    }
+    if (u > 0 && v < 9.95)
+        snprintf(b, n, "%.1f%c", v, units[u]);
+    else
+        snprintf(b, n, "%.0f%c", v, units[u]);
+}
+
 void fmt_time_ticks(char *b, size_t n, unsigned long long ticks)
 {
     unsigned long long hz = (unsigned long long)sysconst()->hz;

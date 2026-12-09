@@ -65,6 +65,12 @@ struct panel {
      * newest, and where the last draw put the rule rows */
     int sel_rule, log_off, log_rows;
     int rule_first, rule_rows, rule_y;
+    /* phase 6 system panels */
+    int metric;             /* graph: hist metric id (-1 = none)         */
+    int list_y;             /* disk, net, temp, cgroups: first list row  */
+    double peak, peak_t;    /* net: recent top rate and when it decayed  */
+    char sel_name[64];      /* cgroups: name of the selected row         */
+    char title[32];         /* graph: "Graph: net.rx"                    */
 };
 
 /* Look up a panel kind by name (len bytes). NULL if unknown. */
@@ -75,7 +81,21 @@ const char *panel_names(void);
 
 /* Panel kinds (panel_*.c). */
 extern const panel_ops_t PANEL_HEADER, PANEL_CPU, PANEL_MEM, PANEL_TOPMEM,
-                         PANEL_PROCS, PANEL_WATCH, PANEL_GUARD, PANEL_DETAIL;
+                         PANEL_PROCS, PANEL_WATCH, PANEL_GUARD, PANEL_DETAIL,
+                         PANEL_DISK, PANEL_NET, PANEL_PSI, PANEL_TEMP,
+                         PANEL_CGROUPS, PANEL_GRAPH;
+
+/*
+ * Graph panel (panel_graph.c): show history metric id (hist_find()) in p,
+ * or none with -1. Keeps hist_enable()/hist_disable() balanced: the old
+ * metric is released and the new one enabled, so every graph panel holds
+ * exactly one enable while it shows a metric. The layout calls it when it
+ * creates graph panels and with -1 before it drops them.
+ */
+void graph_attach(panel_t *p, int id);
+
+/* Cgroups panel (panel_stats.c): Enter on the selected row. */
+void cgroups_enter(panel_t *p, const snapshot_t *s);
 
 /* Services the UI gives panels (ui.c). */
 void ui_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

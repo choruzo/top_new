@@ -30,6 +30,7 @@
 #include "marks.h"
 #include "panel.h"
 #include "procinfo.h"
+#include "sysstats.h"
 #include "sigtab.h"
 #include "theme.h"
 #include "tree.h"
@@ -1353,7 +1354,7 @@ typedef struct {
     const char *key, *text;
 } hline_t;
 
-#define HELP_MAX 128
+#define HELP_MAX 160
 static hline_t g_hl[HELP_MAX];
 static int g_hcol[HELP_MAX], g_hrow[HELP_MAX];
 
@@ -1364,7 +1365,31 @@ static int help_add(int kind, const char *key, const char *text, int n)
     return n;
 }
 
-/* Lines of the help: every documented binding by section, then the mouse. */
+/* The graph metric names for the help, wrapped at about 40 columns:
+ * line `part` (0..2), "" past the end. Built once. */
+static const char *help_metrics(int part)
+{
+    static char buf[3][64];
+    static int built;
+    int i, line = 0;
+
+    if (!built) {
+        built = 1;
+        for (i = 0; i < hist_metrics(); i++) {
+            size_t k = strlen(buf[line]), w = strlen(hist_name(i));
+
+            if (k > 0 && k + 1 + w > 40 && line < 2)
+                k = strlen(buf[++line]);
+            if (k + 1 + w < sizeof buf[line])
+                snprintf(buf[line] + k, sizeof buf[line] - k, "%s%s",
+                         k ? " " : "", hist_name(i));
+        }
+    }
+    return part >= 0 && part < 3 ? buf[part] : "";
+}
+
+/* Lines of the help: every documented binding by section, the mouse and
+ * the layout words. */
 static int help_build(void)
 {
     size_t nt, i;
@@ -1399,6 +1424,14 @@ static int help_build(void)
     } else {
         n = help_add(HL_DIM, "off", "--no-mouse, mouse = off or a basic TERM", n);
     }
+    n = help_add(HL_BLANK, NULL, NULL, n);
+    n = help_add(HL_HEAD, NULL, "Layout (--layout, layout = in mtoprc)", n);
+    n = help_add(HL_ENTRY, "panels", "header cpu mem topmem procs watch guard", n);
+    n = help_add(HL_ENTRY, "", "detail disk net psi temp cgroups graph", n);
+    n = help_add(HL_ENTRY, "graph:M", "History of metric M (graph alone: cpu)", n);
+    for (i = 0; i < 3 && help_metrics((int)i)[0]; i++)
+        n = help_add(HL_ENTRY, i ? "" : "metrics", help_metrics((int)i), n);
+    n = help_add(HL_ENTRY, "presets", "--layout default, server or laptop", n);
     return n;
 }
 
@@ -2322,6 +2355,10 @@ static void detail_from_focus(const snapshot_t *s)
 
     if (fp && fp->ops == &PANEL_DETAIL) {
         ui_detail_close();
+        return;
+    }
+    if (fp && fp->ops == &PANEL_CGROUPS) {
+        cgroups_enter(fp, s);
         return;
     }
     if (fp && fp->ops == &PANEL_WATCH) {

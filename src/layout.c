@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "glyphs.h"
+#include "sysstats.h"
 #include "theme.h"
 
 enum { N_LEAF, N_VSPLIT, N_HSPLIT };
@@ -33,6 +34,7 @@ static int g_strip_on;      /* ... shows its guard strip                   */
 static int g_overlay = -1;  /* the detail overlay panel (no 'detail' leaf) */
 static int g_host = -1;     /* ... the panel it covers while open          */
 static rect_t g_sep;        /* ... separator when side by side (w = 0: none) */
+static int g_metric[LAYOUT_MAX_PANELS];  /* graph metrics while parsing */
 
 /*
  * The guard strip is part of the built-in layout from the start, so its
@@ -50,6 +52,45 @@ static const char DEFAULT_LAYOUT[] =
 const char *layout_default(void)
 {
     return DEFAULT_LAYOUT;
+}
+
+/*
+ * Named layouts for --layout / layout =. "default" is the built-in one
+ * (with its switchable slot and guard strip); the others are ordinary
+ * expressions, so they behave exactly as if typed.
+ */
+static const struct {
+    const char *name, *expr;
+} PRESETS[] = {
+    { "default", DEFAULT_LAYOUT },
+    { "server",
+      "vsplit(auto, header, vsplit(40%, hsplit(50%, vsplit(50%, cpu, "
+      "graph:cpu), vsplit(50%, net, disk)), procs))" },
+    { "laptop",
+      "vsplit(auto, header, vsplit(40%, hsplit(50%, vsplit(auto, mem, cpu), "
+      "vsplit(50%, temp, psi)), procs))" },
+};
+
+const char *layout_presets(void)
+{
+    return "default server laptop";
+}
+
+/* The preset expr names (surrounding blanks ignored), or NULL. */
+static const char *preset_expr(const char *expr)
+{
+    size_t i, len;
+
+    while (isspace((unsigned char)*expr))
+        expr++;
+    len = strlen(expr);
+    while (len > 0 && isspace((unsigned char)expr[len - 1]))
+        len--;
+    for (i = 0; i < sizeof PRESETS / sizeof PRESETS[0]; i++)
+        if (strlen(PRESETS[i].name) == len &&
+            strncmp(PRESETS[i].name, expr, len) == 0)
+            return PRESETS[i].expr;
+    return NULL;
 }
 
 /*
@@ -159,7 +200,7 @@ typedef struct {
 
 static void fail(parser_t *ps, size_t at, const char *fmt, const char *arg)
 {
-    char msg[160];
+    char msg[320];
     int n;
 
     if (ps->failed)
@@ -243,6 +284,55 @@ static int parse_size(parser_t *ps, node_t *n)
     return 0;
 }
 
+/*
+ * Optional ":metric" after a panel name. Only graph takes one (a graph
+ * without it shows cpu). Leaves the metric id in *id, -1 for none.
+ */
+static int parse_arg(parser_t *ps, const panel_ops_t *ops, int *id)
+{
+    size_t at, len;
+    char name[40];
+
+    *id = -1;
+    if (ps->src[ps->pos] != ':') {
+        if (ops == &PANEL_GRAPH)
+            *id = hist_find("cpu");
+        return 0;
+    }
+    if (ops != &PANEL_GRAPH) {
+        fail(ps, ps->pos, "only graph takes an argument (graph:cpu)%s",
+             NULL);
+        return -1;
+    }
+    at = ++ps->pos;
+    while (isalnum((unsigned char)ps->src[ps->pos]) ||
+           ps->src[ps->pos] == '.' || ps->src[ps->pos] == '_')
+        ps->pos++;
+    len = ps->pos - at;
+    snprintf(name, sizeof name, "%.*s", (int)(len < 32 ? len : 32),
+             ps->src + at);
+    *id = len > 0 && len < 32 ? hist_find(name) : -1;
+    if (*id < 0) {
+        char known[256], msg[400];
+        size_t k = 0;
+        int i;
+
+        known[0] = '\0';
+        for (i = 0; i < hist_metrics() && k < sizeof known; i++)
+            k += (size_t)snprintf(known + k, sizeof known - k, "%s%s",
+                                  i ? " " : "", hist_name(i));
+        if (len == 0)
+            snprintf(msg, sizeof msg, "expected a metric after ':' "
+                     "(known: %s)", known);
+        else
+            snprintf(msg, sizeof msg, "unknown metric '%s' (known: %s)",
+                     name, known);
+        fail(ps, at, "%s", msg);
+        return -1;
+    }
+    return 0;
+}
+
 static int parse_node(parser_t *ps, int depth)
 {
     size_t at, len;
@@ -292,25 +382,31 @@ static int parse_node(parser_t *ps, int depth)
     {
         const panel_ops_t *ops = panel_find(ps->src + at, len);
         char name[40];
+        int metric;
 
         if (!ops) {
+            char msg[256];
+
             snprintf(name, sizeof name, "%.*s", (int)(len < 32 ? len : 32),
                      ps->src + at);
-            {
-                char msg[96];
-                snprintf(msg, sizeof msg, "unknown panel '%s' (known: %s)",
-                         name, panel_names());
-                fail(ps, at, "%s", msg);
-            }
+            /* a lone word could also have been meant as a preset */
+            snprintf(msg, sizeof msg, "unknown panel '%s' (known: %s%s%s)",
+                     name, panel_names(), depth == 0 ? "; presets: " : "",
+                     depth == 0 ? layout_presets() : "");
+            fail(ps, at, "%s", msg);
             return -1;
         }
         if (g_npanels == LAYOUT_MAX_PANELS) {
             fail(ps, at, "too many panels%s", NULL);
             return -1;
         }
+        if (parse_arg(ps, ops, &metric) < 0)
+            return -1;
         skip_ws(ps);
         if (ps->src[ps->pos] == '(') {
-            fail(ps, ps->pos, "a panel takes no arguments%s", NULL);
+            fail(ps, ps->pos, ops == &PANEL_GRAPH
+                 ? "a graph takes its metric after ':' (graph:cpu)%s"
+                 : "a panel takes no arguments%s", NULL);
             return -1;
         }
         n->kind = N_LEAF;
@@ -318,6 +414,9 @@ static int parse_node(parser_t *ps, int depth)
         memset(&g_panels[g_npanels], 0, sizeof g_panels[0]);
         g_panels[g_npanels].ops = ops;
         g_panels[g_npanels].sel_pid = -1;
+        /* enabled once the whole layout parsed (see layout_parse) */
+        g_panels[g_npanels].metric = -1;
+        g_metric[g_npanels] = metric;
         g_npanels++;
         return idx;
     }
@@ -326,8 +425,15 @@ static int parse_node(parser_t *ps, int depth)
 int layout_parse(const char *expr, char *err, size_t errcap)
 {
     parser_t ps;
-    int root, builtin = !expr || !*expr;
+    int root, i, builtin;
 
+    /* the panels of the previous layout go away: release their history */
+    for (i = 0; i < g_npanels; i++)
+        if (g_panels[i].ops == &PANEL_GRAPH)
+            graph_attach(&g_panels[i], -1);
+    if (expr && preset_expr(expr))
+        expr = preset_expr(expr);
+    builtin = !expr || !*expr || expr == DEFAULT_LAYOUT;
     g_slot = -1;
     g_strip = -1;
     g_strip_on = 0;
@@ -357,6 +463,9 @@ int layout_parse(const char *expr, char *err, size_t errcap)
         return -1;
     }
     g_root = root;
+    for (i = 0; i < g_npanels; i++)
+        if (g_panels[i].ops == &PANEL_GRAPH)
+            graph_attach(&g_panels[i], g_metric[i]);
     /* no detail panel of its own: add the overlay (not in the tree) */
     if (layout_detail_panel() < 0 && g_npanels < LAYOUT_MAX_PANELS) {
         memset(&g_panels[g_npanels], 0, sizeof g_panels[0]);
@@ -366,8 +475,6 @@ int layout_parse(const char *expr, char *err, size_t errcap)
         g_overlay = g_npanels++;
     }
     if (builtin) {
-        int i;
-
         for (i = 0; i < g_npanels; i++)
             if (g_panels[i].ops == &PANEL_TOPMEM)
                 g_slot = i;
