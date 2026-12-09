@@ -555,6 +555,10 @@ void proc_sort(proc_list_t *l, int key)
 {
     size_t i;
 
+    /* qsort(NULL, 0, ...) is formally invalid, and there is nothing to sort. */
+    if (!l->items || l->n < 2)
+        return;
+
     g_sort_key = key;
     /*
      * /proc usually lists PIDs in ascending order, so the previous frame's
