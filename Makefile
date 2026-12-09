@@ -88,9 +88,9 @@ $(UNIT_DIR)/test_sigtab: tests/unit/test_sigtab.c src/sigtab.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sigtab.c src/sigtab.c
 
-$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/util.c src/sysinfo.c
 
 $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 	@mkdir -p $(UNIT_DIR)
