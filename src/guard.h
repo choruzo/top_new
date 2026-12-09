@@ -41,6 +41,7 @@
 #define MTOP_GUARD_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #define GUARD_RULES_MAX 32
@@ -109,6 +110,18 @@ const char *guard_log_line(int i);
 /* New log lines since the last call, one at a time, for the status line.
  * Returns 1 if buf was filled. */
 int guard_take_event(char *buf, size_t n);
+
+/*
+ * Phase 7: also write every log event as one JSON object per line to f
+ * (NULL stops): {"time":<epoch s>,"rule":"<text>","event":"pending"|
+ * "fired"|"would_fire"|"rearmed"|"error"|"child_exit"|"info",
+ * "action":"term"|..|null,"pid":N|null,"comm":".."|null,
+ * "value":<number>|null,"unit":"..","message":"<the text log line>"}.
+ * Flushed after each line. The detached guard writes the same lines to
+ * "<state file>.jsonl" next to its state file when it was started with a
+ * JSON log.
+ */
+void guard_set_json_log(FILE *f);
 
 /* Test hook: replace kill() (after the starttime check). NULL restores. */
 typedef int (*guard_kill_fn)(int pid, unsigned long long starttime, int sig);

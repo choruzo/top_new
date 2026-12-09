@@ -24,6 +24,7 @@ enum {
 /* Same limits as guard.h (GUARD_RULES_MAX, GUARD_TEXT_MAX). */
 #define CONFIG_RULES_MAX 32
 #define CONFIG_RULE_LEN  256
+#define CONFIG_COLORS_MAX 48
 
 /* Tri-state for options that default to auto-detection. */
 enum { CONFIG_AUTO = -1, CONFIG_OFF = 0, CONFIG_ON = 1 };
@@ -51,6 +52,12 @@ typedef struct {
     int dry_run;          /* OFF / ON                                      */
     double guard_interval;/* seconds between guard samples (0.05 .. 60)    */
     double guard_ttl;     /* max life of a detached/headless guard, s      */
+    /* phase 7: colour overrides, "color.<role> = <spec>" lines, kept as
+     * text in file order; the theme (theme.c) interprets them. <role> is a
+     * theme role name ("cpu_high", "border"...), <spec> is
+     * "#rrggbb [on #rrggbb] [bold] [dim] [reverse]" or "default". */
+    struct { char role[32]; char spec[64]; } colors_over[CONFIG_COLORS_MAX];
+    int ncolors_over;
 } config_t;
 
 /* Fill c with the built-in defaults. */
@@ -70,5 +77,28 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap);
  */
 int config_set(config_t *c, const char *key, const char *value,
                char *err, size_t errcap);
+
+/*
+ * Path of the config file: path if not NULL, else the default location
+ * ($XDG_CONFIG_HOME/mtop/mtoprc, else $HOME/.config/mtop/mtoprc). Writes
+ * into buf; returns buf, or NULL with a message if no location can be made.
+ */
+const char *config_path(const char *path, char *buf, size_t cap,
+                        char *err, size_t errcap);
+
+/*
+ * Save settings into the config file at path (NULL = default location; the
+ * directory is created 0700 if missing). For each keys[i]: the first
+ * "key = ..." line in the file is replaced by "key = values[i]" and later
+ * duplicates are removed; a key not in the file is appended. values[i] NULL
+ * removes the key. Every other line (comments, blank lines, other keys,
+ * rules, color.* lines not named) is kept byte for byte. The write is
+ * atomic (temp file in the same directory + fsync + rename) and keeps the
+ * file mode. Values are written as given; a value with leading/trailing
+ * spaces or a '#' is double-quoted. Returns 0, or -1 with a message.
+ */
+int config_write_keys(const char *path, const char *const keys[],
+                      const char *const values[], int n,
+                      char *err, size_t errcap);
 
 #endif /* MTOP_CONFIG_H */

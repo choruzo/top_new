@@ -3,6 +3,7 @@
  */
 #define _GNU_SOURCE
 
+#include <errno.h>
 #include <getopt.h>
 #include <poll.h>
 #include <stdio.h>
@@ -18,6 +19,7 @@
 #include "term.h"
 #include "ui.h"
 #include "guard.h"
+#include "output.h"
 #include "procinfo.h"
 #include "sysstats.h"
 #include "util.h"
@@ -66,6 +68,7 @@ static void usage(FILE *out)
         "  --guard          run the rules without a UI, logging to stderr\n"
         "  --guard-interval S  seconds between guard samples (default 0.25)\n"
         "  --ttl S          longest life of a headless or detached guard (default 3600)\n"
+        "  --guard-log FILE also write the guard log as JSON lines to FILE ('-' = stdout)\n"
         "  --guard-list     list guards left running in the background\n"
         "  --guard-stop PID stop one of them\n"
         "  mtop [options] -- CMD [ARGS]  launch CMD as a watched test\n"
@@ -78,6 +81,8 @@ static void usage(FILE *out)
         "                   (default /sys; MTOP_SYS_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
         "  --bench-draw N   time N frames drawn at 200x60 (nothing is written)\n"
+        "  --json           machine-readable output, one JSON object per frame\n"
+        "  --csv            CSV of the active columns (implies -b)\n"
         "  -h   this help\n"
         "  -V   version\n");
 }
@@ -384,12 +389,15 @@ int main(int argc, char **argv)
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
-        OPT_SYS_ROOT,
+        OPT_SYS_ROOT, OPT_JSON, OPT_CSV, OPT_GUARD_LOG,
         OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
         { "sys-root",   required_argument, NULL, OPT_SYS_ROOT   },
+        { "json",       no_argument,       NULL, OPT_JSON       },
+        { "csv",        no_argument,       NULL, OPT_CSV        },
+        { "guard-log",  required_argument, NULL, OPT_GUARD_LOG  },
         { "bench",      required_argument, NULL, OPT_BENCH      },
         { "bench-draw", required_argument, NULL, OPT_BENCH_DRAW },
         { "config",     required_argument, NULL, OPT_CONFIG     },
@@ -417,6 +425,9 @@ int main(int argc, char **argv)
         { NULL, 0, NULL, 0 }
     };
     const char *proc_root_arg = NULL, *sys_root_arg = NULL;
+    const char *guard_log_path = NULL;
+    int out_fmt = 0;            /* 0 text, 'j' JSON, 'c' CSV */
+    FILE *guard_log = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
     const char *opt_user = NULL, *opt_watch_name = NULL;
@@ -476,6 +487,9 @@ int main(int argc, char **argv)
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
         case OPT_SYS_ROOT: sys_root_arg = optarg; break;
+        case OPT_JSON: out_fmt = 'j'; break;
+        case OPT_CSV: out_fmt = 'c'; break;
+        case OPT_GUARD_LOG: guard_log_path = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
         case OPT_CONFIG: opt_config = optarg; break;
@@ -535,6 +549,8 @@ int main(int argc, char **argv)
     delay = cfg.delay;
     if (!isatty(STDOUT_FILENO) && bench_draw <= 0)
         batch = 1;
+    if (out_fmt)
+        batch = 1;
     if (batch && max_iter < 0)
         max_iter = 1;
 
@@ -570,6 +586,16 @@ int main(int argc, char **argv)
                 return 1;
         if (setup_guard(&cfg) != 0)
             return 2;
+    }
+    if (guard_log_path) {
+        guard_log = strcmp(guard_log_path, "-") == 0
+                        ? stdout : fopen(guard_log_path, "a");
+        if (!guard_log) {
+            fprintf(stderr, "mtop: --guard-log: %s: %s\n", guard_log_path,
+                    strerror(errno));
+            return 2;
+        }
+        guard_set_json_log(guard_log);
     }
     if (child_argv) {
         int cpid = guard_spawn(child_argv, err, sizeof err);
@@ -609,8 +635,16 @@ int main(int argc, char **argv)
                 while (guard_take_event(line, sizeof line))
                     fprintf(stderr, "mtop: guard: %s\n", line);
             }
-            ui_draw(&snap);
-            ui_render();
+            if (out_fmt == 'j') {
+                output_json(stdout, &snap);
+                fflush(stdout);
+            } else if (out_fmt == 'c') {
+                output_csv(stdout, &snap, i == 0);
+                fflush(stdout);
+            } else {
+                ui_draw(&snap);
+                ui_render();
+            }
             if (i + 1 < max_iter)
                 sleep_secs(delay);
         }

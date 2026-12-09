@@ -647,3 +647,6 @@ double guard_tick(double now)
     }
     return nrules || active_child() ? next_tick : 0;
 }
+
+/* Phase 7 contract stub: the data side writes the JSON lines. */
+void guard_set_json_log(FILE *f) { (void)f; }

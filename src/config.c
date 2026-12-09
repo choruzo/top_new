@@ -38,6 +38,7 @@ void config_defaults(config_t *c)
     c->cmdline = CONFIG_OFF;
     c->hide_kthreads = CONFIG_OFF;
     c->tree = CONFIG_OFF;
+    c->ncolors_over = 0;
     c->threads = CONFIG_OFF;
     c->nrules = 0;
     c->dry_run = CONFIG_OFF;
@@ -189,6 +190,36 @@ int config_set(config_t *c, const char *key, const char *value,
         return copy_string(c->layout, sizeof c->layout, value, key, err, errcap);
     if (strcmp(key, "columns") == 0)
         return copy_string(c->columns, sizeof c->columns, value, key, err, errcap);
+    /* color.<role> = <spec>: stored as text, validated by the theme */
+    if (strncmp(key, "color.", 6) == 0) {
+        const char *role = key + 6;
+        int i;
+
+        if (!*role || strlen(role) >= sizeof c->colors_over[0].role) {
+            set_err(err, errcap, "bad colour key '%s'", key);
+            return -1;
+        }
+        if (strlen(value) >= sizeof c->colors_over[0].spec) {
+            set_err(err, errcap, "colour value too long for %s", key);
+            return -1;
+        }
+        for (i = 0; i < c->ncolors_over; i++)
+            if (strcmp(c->colors_over[i].role, role) == 0)
+                break;
+        if (i == c->ncolors_over) {
+            if (c->ncolors_over >= CONFIG_COLORS_MAX) {
+                set_err(err, errcap, "too many colour overrides (at most %d)",
+                        CONFIG_COLORS_MAX);
+                return -1;
+            }
+            c->ncolors_over++;
+            snprintf(c->colors_over[i].role, sizeof c->colors_over[i].role,
+                     "%s", role);
+        }
+        snprintf(c->colors_over[i].spec, sizeof c->colors_over[i].spec,
+                 "%s", value);
+        return 0;
+    }
     if (strcmp(key, "theme") == 0)
         return copy_string(c->theme, sizeof c->theme, value, key, err, errcap);
 
@@ -440,4 +471,23 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
     free(line);
     fclose(f);
     return rc;
+}
+
+/* ---- phase 7 contract stubs (the data side implements them) ---------- */
+
+const char *config_path(const char *path, char *buf, size_t cap,
+                        char *err, size_t errcap)
+{
+    (void)path; (void)buf; (void)cap;
+    set_err(err, errcap, "not implemented yet");
+    return NULL;
+}
+
+int config_write_keys(const char *path, const char *const keys[],
+                      const char *const values[], int n,
+                      char *err, size_t errcap)
+{
+    (void)path; (void)keys; (void)values; (void)n;
+    set_err(err, errcap, "saving the configuration is not implemented yet");
+    return -1;
 }
