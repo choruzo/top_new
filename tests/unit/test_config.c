@@ -48,6 +48,18 @@ static int write_file(const char *path, const char *text)
     return fclose(f) == 0 ? 0 : -1;
 }
 
+static int read_file(const char *path, char *buf, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    size_t n;
+
+    if (!f)
+        return -1;
+    n = fread(buf, 1, cap - 1, f);
+    buf[n] = '\0';
+    return fclose(f) == 0 ? (int)n : -1;
+}
+
 static void join(char *out, size_t cap, const char *dir, const char *name)
 {
     snprintf(out, cap, "%s/%s", dir, name);
@@ -301,6 +313,212 @@ int main(void)
     check(config_load(&c, NULL, err, sizeof err) == 0, "load HOME mtoprc");
     check(c.delay == 4.5, "HOME mtoprc applied");
 
+    /* ---- phase 7: config_path and config_write_keys ------------------- */
+
+    {
+        char out[4096];
+        struct stat st;
+
+        setenv("XDG_CONFIG_HOME", dir, 1);
+        join(path, sizeof path, dir, "explicit.rc");
+        check(config_path("foo.rc", out, sizeof out, err, sizeof err) != NULL &&
+              strcmp(out, "foo.rc") == 0, "config_path honours an explicit path");
+        check(config_path(NULL, out, sizeof out, err, sizeof err) != NULL &&
+              strstr(out, "/mtop/mtoprc") != NULL,
+              "config_path builds the default location");
+        {
+            char tiny[8];
+
+            check(config_path("a/long/path/name", tiny, sizeof tiny, err,
+                              sizeof err) == NULL &&
+                  strstr(err, "too long") != NULL,
+                  "config_path rejects a path that does not fit");
+        }
+        unsetenv("XDG_CONFIG_HOME");
+        unsetenv("HOME");
+        check(config_path(NULL, out, sizeof out, err, sizeof err) == NULL &&
+              strstr(err, "XDG_CONFIG_HOME") != NULL,
+              "config_path reports a missing location");
+        setenv("XDG_CONFIG_HOME", dir, 1);
+
+        /* Keep comments, blank lines, unknown keys and CRLF; replace the
+         * first key, drop its duplicates, remove a NULL value's key. */
+        join(path, sizeof path, dir, "save.rc");
+        check(write_file(path,
+            "# keep this comment\r\n"
+            "delay = 9\r\n"
+            "layout = \"vsplit(40%, cpu)\"\r\n"
+            "theme = dark\r\n"
+            "columns = pid user  \r\n"
+            "\r\n"
+            "theme = light\r\n") == 0, "write save.rc");
+        {
+            static const char *const keys[] = {
+                "delay", "layout", "theme", "sort", "mouse"
+            };
+            static const char *const values[] = {
+                "1.5", "vsplit(10%, cpu)", "a b # c\\d", NULL, "on"
+            };
+
+            check(config_write_keys(path, keys, values, 5, err,
+                                   sizeof err) == 0, "write keys");
+        }
+        check(read_file(path, out, sizeof out) >= 0, "read saved file");
+        check_str(out,
+            "# keep this comment\r\n"
+            "delay = 1.5\r\n"
+            "layout = vsplit(10%, cpu)\r\n"
+            "theme = \"a b # c\\\\d\"\r\n"
+            "columns = pid user  \r\n"
+            "\r\n"
+            "mouse = on\r\n",
+            "save keeps every other byte and drops duplicates");
+        config_defaults(&c);
+        check(config_load(&c, path, err, sizeof err) == 0, "load saved file");
+        check_str(c.theme, "a b # c\\d", "quoted/escaped theme round-trips");
+        check_str(c.layout, "vsplit(10%, cpu)", "layout round-trips");
+        check(c.delay == 1.5, "delay round-trips");
+        check(c.sort[0] == '\0', "NULL removed the missing key silently");
+        check(c.mouse == CONFIG_ON, "missing key appended with CRLF");
+
+        /* A file without a final newline gets one before appended keys. */
+        join(path, sizeof path, dir, "append.rc");
+        check(write_file(path, "columns = pid") == 0, "write append.rc");
+        {
+            static const char *const keys[] = { "delay", "sort" };
+            static const char *const values[] = { "3", "cpu" };
+
+            check(config_write_keys(path, keys, values, 2, err,
+                                   sizeof err) == 0, "append keys");
+        }
+        check(read_file(path, out, sizeof out) >= 0, "read appended file");
+        check_str(out, "columns = pid\ndelay = 3\nsort = cpu\n",
+                  "append adds a newline first and keeps the file end style");
+
+        /* NULL removes the first occurrence and every duplicate. */
+        join(path, sizeof path, dir, "remove.rc");
+        check(write_file(path, "# c\nsort = cpu\nsort = mem\ntheme = dark\n") == 0,
+              "write remove.rc");
+        {
+            static const char *const keys[] = { "sort" };
+            static const char *const values[] = { NULL };
+
+            check(config_write_keys(path, keys, values, 1, err,
+                                   sizeof err) == 0, "remove key");
+        }
+        check(read_file(path, out, sizeof out) >= 0, "read removed file");
+        check_str(out, "# c\ntheme = dark\n", "NULL removes all occurrences");
+
+        /* Values that need quoting must load back exactly. */
+        {
+            static const char *const tricky[] = {
+                " leading", "trailing ", "#hash", "a\"b\\c", "back\\slash",
+                "with spaces", "\"quoted\""
+            };
+            size_t k;
+
+            join(path, sizeof path, dir, "round.rc");
+            for (k = 0; k < sizeof tricky / sizeof tricky[0]; k++) {
+                static const char *const keys[] = { "user" };
+                const char *values[] = { tricky[k] };
+                char name[64];
+
+                snprintf(name, sizeof name, "round-trip %s", tricky[k]);
+                if (config_write_keys(path, keys, values, 1, err,
+                                      sizeof err) != 0) {
+                    check(0, name);
+                    continue;
+                }
+                config_defaults(&c);
+                if (config_load(&c, path, err, sizeof err) != 0) {
+                    check(0, name);
+                    continue;
+                }
+                check_str(c.user, tricky[k], name);
+                unlink(path);
+            }
+        }
+
+        /* New file: 0600. Existing file: keep its mode. */
+        join(path, sizeof path, dir, "mode.rc");
+        {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "2" };
+
+            unlink(path);
+            check(config_write_keys(path, keys, values, 1, err,
+                                   sizeof err) == 0, "create new config file");
+            check(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600,
+                  "new config file is 0600");
+            check(chmod(path, 0640) == 0, "chmod saved file");
+            check(config_write_keys(path, keys, values, 1, err,
+                                   sizeof err) == 0, "rewrite config file");
+            check(stat(path, &st) == 0 && (st.st_mode & 0777) == 0640,
+                  "rewrite keeps the file mode");
+        }
+
+        /* Missing directories are created 0700. */
+        join(path, sizeof path, dir, "deep/mtop/mtoprc");
+        {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "2" };
+            char parent[512];
+
+            check(config_write_keys(path, keys, values, 1, err,
+                                   sizeof err) == 0, "create missing directories");
+            join(parent, sizeof parent, dir, "deep");
+            check(stat(parent, &st) == 0 && (st.st_mode & 0777) == 0700,
+                  "created directory is 0700");
+            join(parent, sizeof parent, dir, "deep/mtop");
+            check(stat(parent, &st) == 0 && (st.st_mode & 0777) == 0700,
+                  "nested created directory is 0700");
+        }
+
+        /* A symlinked mtoprc keeps being a symlink; its target is rewritten. */
+        {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "4.5" };
+            char real[512], link[512];
+
+            join(real, sizeof real, dir, "real.rc");
+            join(link, sizeof link, dir, "link.rc");
+            unlink(link);
+            check(write_file(real, "delay = 1\n") == 0, "write symlink target");
+            check(symlink(real, link) == 0, "make mtoprc symlink");
+            check(config_write_keys(link, keys, values, 1, err,
+                                   sizeof err) == 0, "write through symlink");
+            check(lstat(link, &st) == 0 && S_ISLNK(st.st_mode),
+                  "mtoprc stays a symlink");
+            check(read_file(real, out, sizeof out) >= 0, "read symlink target");
+            check_str(out, "delay = 4.5\n", "symlink target rewritten");
+        }
+
+        /* Read-only directory: fail cleanly and leave the original intact. */
+        if (geteuid() != 0) {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "9" };
+            char ro[512], file[512];
+
+            join(ro, sizeof ro, dir, "ro");
+            check(mkdir(ro, 0755) == 0, "create read-only directory");
+            join(file, sizeof file, ro, "mtoprc");
+            check(write_file(file, "delay = 1\n") == 0, "write read-only file");
+            check(chmod(ro, 0555) == 0, "make directory read-only");
+            check(config_write_keys(file, keys, values, 1, err,
+                                   sizeof err) != 0,
+                  "read-only directory is an error");
+            check(strstr(err, "cannot create a temporary file") != NULL,
+                  "read-only error is explicit");
+            check(read_file(file, out, sizeof out) >= 0, "read original file");
+            check_str(out, "delay = 1\n", "original file is untouched");
+            check(chmod(ro, 0755) == 0, "restore directory mode");
+            unlink(file);
+            rmdir(ro);
+        } else {
+            printf("skip write error in a read-only directory (running as root)\n");
+        }
+    }
+
     /* Clean up the files we created. */
     join(path, sizeof path, dir, "home/.config/mtop/mtoprc");
     unlink(path);
@@ -324,6 +542,24 @@ int main(void)
     unlink(path);
     join(path, sizeof path, dir, "quote.rc");
     unlink(path);
+    join(path, sizeof path, dir, "save.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "append.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "remove.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "mode.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "link.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "real.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "deep/mtop/mtoprc");
+    unlink(path);
+    join(path, sizeof path, dir, "deep/mtop");
+    rmdir(path);
+    join(path, sizeof path, dir, "deep");
+    rmdir(path);
     rmdir(dir);
 
     printf("%d checks, %d failures\n", g_checks, g_failures);

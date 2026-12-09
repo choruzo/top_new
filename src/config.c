@@ -8,10 +8,13 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* Longest path we build for the default config file. */
 #define CONFIG_PATH_MAX 4096
@@ -368,6 +371,26 @@ int config_set(config_t *c, const char *key, const char *value,
     return -1;
 }
 
+/*
+ * Inside double quotes only "\\" and \" are escapes (config_write_keys()
+ * emits those). Everything else keeps its backslash, so a value such as
+ * "C:\temp" written by hand still means what it looks like.
+ */
+static void unescape_double(char *s)
+{
+    char *r = s, *w = s;
+
+    while (*r) {
+        if (*r == '\\' && (r[1] == '\\' || r[1] == '"')) {
+            *w++ = r[1];
+            r += 2;
+        } else {
+            *w++ = *r++;
+        }
+    }
+    *w = '\0';
+}
+
 int config_load(config_t *c, const char *path, char *err, size_t errcap)
 {
     char defpath[CONFIG_PATH_MAX];
@@ -445,9 +468,10 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
 
         /* Quotes are optional and must wrap the whole value. */
         if (*value == '"' || *value == '\'') {
+            char quote = *value;
             size_t vlen = strlen(value);
 
-            if (vlen < 2 || value[vlen - 1] != *value) {
+            if (vlen < 2 || value[vlen - 1] != quote) {
                 set_err(err, errcap, "%s:%d: unterminated quoted value",
                         open_path, lineno);
                 rc = -1;
@@ -455,6 +479,8 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
             }
             value[vlen - 1] = '\0';
             value++;
+            if (quote == '"')
+                unescape_double(value);
         }
 
         if (config_set(c, key, value, msg, sizeof msg) != 0) {
@@ -473,21 +499,485 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
     return rc;
 }
 
-/* ---- phase 7 contract stubs (the data side implements them) ---------- */
+/* ---- phase 7: config_path and atomic config_write_keys -------------- */
 
 const char *config_path(const char *path, char *buf, size_t cap,
                         char *err, size_t errcap)
 {
-    (void)path; (void)buf; (void)cap;
-    set_err(err, errcap, "not implemented yet");
-    return NULL;
+    int n;
+
+    if (!buf || cap == 0) {
+        set_err(err, errcap, "invalid buffer for the config path");
+        return NULL;
+    }
+    if (path) {
+        if (strlen(path) >= cap) {
+            set_err(err, errcap, "config path is too long");
+            return NULL;
+        }
+        memcpy(buf, path, strlen(path) + 1);
+        return buf;
+    }
+    {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+
+        if (xdg && *xdg)
+            n = snprintf(buf, cap, "%s/mtop/mtoprc", xdg);
+        else if (home && *home)
+            n = snprintf(buf, cap, "%s/.config/mtop/mtoprc", home);
+        else {
+            set_err(err, errcap,
+                    "no config location: set XDG_CONFIG_HOME or HOME");
+            return NULL;
+        }
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        set_err(err, errcap, "config path is too long");
+        return NULL;
+    }
+    return buf;
+}
+
+/* Growable byte buffer used to build the new file in memory. */
+typedef struct {
+    char *data;
+    size_t len, cap;
+} strbuf_t;
+
+static int sb_add(strbuf_t *b, const char *s, size_t n)
+{
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap ? b->cap : 512;
+        char *p;
+
+        while (cap < b->len + n)
+            cap *= 2;
+        p = realloc(b->data, cap);
+        if (!p)
+            return -1;
+        b->data = p;
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    return 0;
+}
+
+static int sb_puts(strbuf_t *b, const char *s)
+{
+    return sb_add(b, s, strlen(s));
+}
+
+/* Create every missing component of dir with mode 0700. */
+static int mkdir_p(const char *dir, char *err, size_t errcap)
+{
+    char path[CONFIG_PATH_MAX];
+    size_t i, n;
+
+    n = strlen(dir);
+    if (n >= sizeof path) {
+        set_err(err, errcap, "%s: path is too long", dir);
+        return -1;
+    }
+    memcpy(path, dir, n + 1);
+    for (i = 1; i < n; i++) {
+        if (path[i] != '/')
+            continue;
+        path[i] = '\0';
+        if (mkdir(path, 0700) != 0 && errno != EEXIST) {
+            set_err(err, errcap, "cannot create %s: %s", path,
+                    strerror(errno));
+            return -1;
+        }
+        path[i] = '/';
+    }
+    if (mkdir(path, 0700) != 0 && errno != EEXIST) {
+        set_err(err, errcap, "cannot create %s: %s", path, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* Split path into its directory (without trailing slash) in out. */
+static int path_dir(const char *path, char *out, size_t cap,
+                    char *err, size_t errcap)
+{
+    const char *slash = strrchr(path, '/');
+    size_t n;
+
+    if (!slash) {
+        if (cap < 2) {
+            set_err(err, errcap, "path is too long");
+            return -1;
+        }
+        memcpy(out, ".", 2);
+        return 0;
+    }
+    n = (size_t)(slash - path);
+    if (n == 0)
+        n = 1;                  /* "/file" -> "/" */
+    if (n >= cap) {
+        set_err(err, errcap, "%s: path is too long", path);
+        return -1;
+    }
+    memcpy(out, path, n);
+    out[n] = '\0';
+    return 0;
+}
+
+/*
+ * Resolve the file we actually rewrite. A symlinked mtoprc keeps being a
+ * symlink: the target is rewritten instead, which is what an editor or a
+ * dotfile manager expects.
+ */
+static int resolve_target(const char *path, char *out, size_t cap,
+                          char *err, size_t errcap)
+{
+    struct stat st;
+    char resolved[CONFIG_PATH_MAX];
+
+    if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+        char target[CONFIG_PATH_MAX];
+        ssize_t n = readlink(path, target, sizeof target - 1);
+
+        if (n < 0) {
+            set_err(err, errcap, "%s: %s", path, strerror(errno));
+            return -1;
+        }
+        target[n] = '\0';
+        if (realpath(path, resolved)) {
+            if (strlen(resolved) >= cap) {
+                set_err(err, errcap, "%s: path is too long", path);
+                return -1;
+            }
+            memcpy(out, resolved, strlen(resolved) + 1);
+            return 0;
+        }
+        /* Dangling symlink: resolve the target relative to the link. */
+        if (target[0] == '/') {
+            if (strlen(target) >= cap) {
+                set_err(err, errcap, "%s: path is too long", path);
+                return -1;
+            }
+            memcpy(out, target, strlen(target) + 1);
+            return 0;
+        }
+        {
+            char dir[CONFIG_PATH_MAX];
+            int m;
+
+            if (path_dir(path, dir, sizeof dir, err, errcap) != 0)
+                return -1;
+            m = snprintf(out, cap, "%s/%s", dir, target);
+            if (m < 0 || (size_t)m >= cap) {
+                set_err(err, errcap, "%s: path is too long", path);
+                return -1;
+            }
+        }
+        return 0;
+    }
+    if (strlen(path) >= cap) {
+        set_err(err, errcap, "%s: path is too long", path);
+        return -1;
+    }
+    memcpy(out, path, strlen(path) + 1);
+    return 0;
+}
+
+/* Read the whole file. A missing file is an empty file. */
+static int read_whole(const char *path, strbuf_t *out, char *err, size_t errcap)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char buf[8192];
+
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;
+        set_err(err, errcap, "%s: %s", path, strerror(errno));
+        return -1;
+    }
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            set_err(err, errcap, "%s: %s", path, strerror(errno));
+            close(fd);
+            return -1;
+        }
+        if (n == 0)
+            break;
+        if (sb_add(out, buf, (size_t)n) != 0) {
+            set_err(err, errcap, "out of memory");
+            close(fd);
+            return -1;
+        }
+    }
+    if (close(fd) != 0) {
+        set_err(err, errcap, "%s: %s", path, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* Does the value need double quotes so config_load() reads it back? */
+static int value_needs_quote(const char *v)
+{
+    size_t n = strlen(v);
+
+    if (n && (isspace((unsigned char)v[0]) ||
+              isspace((unsigned char)v[n - 1])))
+        return 1;
+    if (v[0] == '"' || v[0] == '\'' || v[0] == '#')
+        return 1;
+    for (; *v; v++)
+        if (*v == '#' || *v == '"' || *v == '\\')
+            return 1;
+    return 0;
+}
+
+static int append_key_line(strbuf_t *b, const char *key, const char *value,
+                           const char *eol)
+{
+    const char *p;
+
+    if (sb_puts(b, key) != 0 || sb_puts(b, " = ") != 0)
+        return -1;
+    if (value_needs_quote(value)) {
+        if (sb_add(b, "\"", 1) != 0)
+            return -1;
+        for (p = value; *p; p++) {
+            if (*p == '"' || *p == '\\') {
+                if (sb_add(b, "\\", 1) != 0)
+                    return -1;
+            }
+            if (sb_add(b, p, 1) != 0)
+                return -1;
+        }
+        if (sb_add(b, "\"", 1) != 0)
+            return -1;
+    } else if (sb_puts(b, value) != 0) {
+        return -1;
+    }
+    return sb_puts(b, eol);
+}
+
+/*
+ * Key of a "key = value" line, following config_load(): blank lines and
+ * comments have none. Returns a pointer into line and the key length.
+ */
+static const char *line_key(const char *line, size_t len, size_t *klen)
+{
+    const char *p = line, *end = line + len, *eq;
+
+    while (p < end && isspace((unsigned char)*p))
+        p++;
+    while (end > p && isspace((unsigned char)end[-1]))
+        end--;
+    if (p == end || *p == '#')
+        return NULL;
+    eq = memchr(p, '=', (size_t)(end - p));
+    if (!eq)
+        return NULL;
+    end = eq;
+    while (end > p && isspace((unsigned char)end[-1]))
+        end--;
+    *klen = (size_t)(end - p);
+    return p;
 }
 
 int config_write_keys(const char *path, const char *const keys[],
                       const char *const values[], int n,
                       char *err, size_t errcap)
 {
-    (void)path; (void)keys; (void)values; (void)n;
-    set_err(err, errcap, "saving the configuration is not implemented yet");
-    return -1;
+    char full[CONFIG_PATH_MAX], target[CONFIG_PATH_MAX];
+    char dir[CONFIG_PATH_MAX], tmp[CONFIG_PATH_MAX];
+    const char *open_path = path;
+    strbuf_t in = { 0 }, out = { 0 };
+    int matched[CONFIG_RULES_MAX * 8];
+    const char *eol = "\n";
+    struct stat st;
+    int have_file = 0, fd = -1, rc = -1;
+    size_t pos, i;
+
+    if (err && errcap)
+        err[0] = '\0';
+    if (!keys || !values || n < 0) {
+        set_err(err, errcap, "invalid arguments");
+        return -1;
+    }
+    if (n == 0)
+        return 0;
+    if (n > (int)(sizeof matched / sizeof matched[0])) {
+        set_err(err, errcap, "too many keys to save");
+        return -1;
+    }
+    for (i = 0; i < (size_t)n; i++)
+        matched[i] = 0;
+    for (i = 0; i < (size_t)n; i++) {
+        if (!keys[i] || !*keys[i]) {
+            set_err(err, errcap, "invalid empty key");
+            return -1;
+        }
+    }
+
+    if (!open_path) {
+        if (!config_path(NULL, full, sizeof full, err, errcap))
+            return -1;
+        open_path = full;
+    }
+    if (resolve_target(open_path, target, sizeof target, err, errcap) != 0)
+        return -1;
+    if (path_dir(target, dir, sizeof dir, err, errcap) != 0)
+        return -1;
+    if (mkdir_p(dir, err, errcap) != 0)
+        return -1;
+    if (read_whole(target, &in, err, errcap) != 0)
+        return -1;
+    if (stat(target, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            set_err(err, errcap, "%s: not a regular file", target);
+            goto done;
+        }
+        have_file = 1;
+    } else if (errno != ENOENT) {
+        set_err(err, errcap, "%s: %s", target, strerror(errno));
+        goto done;
+    }
+
+    /* Keep the line ending style of the file for replaced/appended lines. */
+    for (pos = 0; pos + 1 < in.len; pos++)
+        if (in.data[pos] == '\r' && in.data[pos + 1] == '\n') {
+            eol = "\r\n";
+            break;
+        }
+
+    /*
+     * Walk the original line by line, keeping every byte that is not a
+     * named key. The first line of a key becomes "key = value" (or vanishes
+     * when value is NULL); later duplicates vanish too.
+     */
+    pos = 0;
+    while (pos < in.len) {
+        size_t start = pos, content_end, line_end, klen;
+        const char *key;
+        int hit = -1;
+
+        while (pos < in.len && in.data[pos] != '\n')
+            pos++;
+        line_end = pos;
+        if (pos < in.len)
+            pos++;
+        content_end = line_end;
+        if (content_end > start && in.data[content_end - 1] == '\r')
+            content_end--;
+        key = line_key(in.data + start, content_end - start, &klen);
+        if (key) {
+            for (i = 0; i < (size_t)n; i++)
+                if (strlen(keys[i]) == klen &&
+                    memcmp(keys[i], key, klen) == 0) {
+                    hit = (int)i;
+                    break;
+                }
+        }
+        if (hit < 0) {
+            if (sb_add(&out, in.data + start, pos - start) != 0)
+                goto oom;
+            continue;
+        }
+        if (matched[hit]++) {
+            continue;           /* a later duplicate: drop it */
+        }
+        if (values[hit]) {
+            if (append_key_line(&out, keys[hit], values[hit], eol) != 0)
+                goto oom;
+        }
+        /* value NULL: the first occurrence is dropped as well */
+    }
+
+    /* Keys that were not in the file go at the end. */
+    for (i = 0; i < (size_t)n; i++) {
+        if (matched[i] || !values[i])
+            continue;
+        if (out.len && out.data[out.len - 1] != '\n')
+            if (sb_puts(&out, eol) != 0)
+                goto oom;
+        if (append_key_line(&out, keys[i], values[i], eol) != 0)
+            goto oom;
+    }
+
+    /* Temp file in the same directory: mkstemp() never follows a symlink. */
+    {
+        int m = snprintf(tmp, sizeof tmp, "%s/.mtoprc.tmp.XXXXXX", dir);
+
+        if (m < 0 || (size_t)m >= sizeof tmp) {
+            set_err(err, errcap, "%s: path is too long", target);
+            goto done;
+        }
+    }
+    fd = mkstemp(tmp);
+    if (fd < 0) {
+        set_err(err, errcap, "cannot create a temporary file in %s: %s",
+                dir, strerror(errno));
+        goto done;
+    }
+    if (fchmod(fd, have_file ? (st.st_mode & 07777) : 0600) != 0) {
+        set_err(err, errcap, "%s: %s", tmp, strerror(errno));
+        goto done;
+    }
+    {
+        size_t sent = 0;
+
+        while (sent < out.len) {
+            ssize_t w = write(fd, out.data + sent, out.len - sent);
+
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                set_err(err, errcap, "%s: %s", target, strerror(errno));
+                goto done;
+            }
+            sent += (size_t)w;
+        }
+    }
+    if (fsync(fd) != 0) {
+        set_err(err, errcap, "%s: %s", target, strerror(errno));
+        goto done;
+    }
+    if (close(fd) != 0) {
+        fd = -1;
+        set_err(err, errcap, "%s: %s", target, strerror(errno));
+        goto done;
+    }
+    fd = -1;
+    if (rename(tmp, target) != 0) {
+        set_err(err, errcap, "%s: %s", target, strerror(errno));
+        goto done;
+    }
+    tmp[0] = '\0';
+
+    /* Best effort: make the rename durable too. */
+    {
+        int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+        if (dfd >= 0) {
+            fsync(dfd);
+            close(dfd);
+        }
+    }
+    rc = 0;
+    goto done;
+
+oom:
+    set_err(err, errcap, "out of memory");
+done:
+    if (fd >= 0)
+        close(fd);
+    if (rc != 0 && tmp[0])
+        unlink(tmp);
+    free(in.data);
+    free(out.data);
+    return rc;
 }
