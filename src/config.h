@@ -1,0 +1,57 @@
+/*
+ * config.h - user configuration: built-in defaults, ~/.config/mtop/mtoprc and
+ * command-line overrides. Plain "key = value" lines, '#' comments. This module
+ * only parses and validates; it does not know about drawing.
+ *
+ * Phase 1 contract: the UI reads config_t; the layout and columns strings are
+ * interpreted by the UI (layout.c / columns.c), not here.
+ */
+#ifndef MTOP_CONFIG_H
+#define MTOP_CONFIG_H
+
+#include <stddef.h>
+
+/* Colour depth. CONFIG_COLOR_AUTO means detect from TERM/COLORTERM/NO_COLOR. */
+enum {
+    CONFIG_COLOR_AUTO = -1,
+    CONFIG_COLOR_NONE = 0,
+    CONFIG_COLOR_8    = 8,
+    CONFIG_COLOR_16   = 16,
+    CONFIG_COLOR_256  = 256,
+    CONFIG_COLOR_TRUE = 24       /* 24-bit "truecolor" */
+};
+
+/* Tri-state for options that default to auto-detection. */
+enum { CONFIG_AUTO = -1, CONFIG_OFF = 0, CONFIG_ON = 1 };
+
+typedef struct {
+    char layout[512];   /* layout expression; "" = built-in default        */
+    char columns[256];  /* space-separated column ids; "" = default        */
+    char sort[32];      /* column id to sort by; "" = default              */
+    int sort_desc;      /* CONFIG_AUTO = column's natural order            */
+    double delay;       /* refresh interval in seconds, > 0                */
+    int colors;         /* CONFIG_COLOR_*                                  */
+    int ascii;          /* CONFIG_AUTO (from locale), OFF = UTF-8, ON      */
+    int mouse;          /* CONFIG_AUTO / OFF / ON (used from phase 2)      */
+    char theme[32];     /* theme name; "" = default                        */
+} config_t;
+
+/* Fill c with the built-in defaults. */
+void config_defaults(config_t *c);
+
+/*
+ * Load a config file on top of c. path NULL means the default location:
+ * $XDG_CONFIG_HOME/mtop/mtoprc, else $HOME/.config/mtop/mtoprc.
+ * A missing default file is not an error. Returns 0 on success, -1 on error
+ * with a one-line message ("file:line: ...") in err.
+ */
+int config_load(config_t *c, const char *path, char *err, size_t errcap);
+
+/*
+ * Set one key from a string, as a config line or a command-line option would.
+ * Returns 0, or -1 with a message in err for an unknown key or a bad value.
+ */
+int config_set(config_t *c, const char *key, const char *value,
+               char *err, size_t errcap);
+
+#endif /* MTOP_CONFIG_H */

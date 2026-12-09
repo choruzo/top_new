@@ -59,3 +59,30 @@ void snapshot_sort(snapshot_t *s, int sort_key)
     s->procs = g_list.items;
     s->nprocs = g_list.n;
 }
+
+/*
+ * STUB for the phase 1 contract: insertion sort, fine for testing the UI.
+ * The data side replaces it with a proper implementation.
+ */
+void snapshot_sort_by(snapshot_t *s, proc_cmp_fn cmp, int descending)
+{
+    size_t i, j;
+
+    for (i = 1; i < s->nprocs; i++) {
+        proc_t key = s->procs[i];
+
+        for (j = i; j > 0; j--) {
+            const proc_t *a = &s->procs[j - 1];
+            int r = cmp(a, &key);
+
+            if (descending)
+                r = -r;
+            if (r == 0)
+                r = a->pid - key.pid;
+            if (r <= 0)
+                break;
+            s->procs[j] = s->procs[j - 1];
+        }
+        s->procs[j] = key;
+    }
+}

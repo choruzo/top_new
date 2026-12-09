@@ -14,6 +14,12 @@
 #include "proc.h"
 #include "sysinfo.h"
 
+/* One CPU line ("cpuN") of /proc/stat, as percentages of that core. */
+typedef struct {
+    double pct[8];              /* us ni sy id wa hi si st, % */
+    double busy;                /* 100 - idle - iowait, %     */
+} cpu_core_t;
+
 typedef struct {
     meminfo_t mem;              /* /proc/meminfo, kB          */
     double load[3];             /* /proc/loadavg              */
@@ -23,7 +29,12 @@ typedef struct {
     proc_t *procs;              /* sorted process list        */
     size_t nprocs;
     int ncpu;                   /* online CPUs                */
+    cpu_core_t *cores;          /* one per cpuN line, in order */
+    int ncores;                 /* 0 until the data is there   */
 } snapshot_t;
+
+/* Comparator over processes, for sorting by any column. */
+typedef int (*proc_cmp_fn)(const proc_t *a, const proc_t *b);
 
 /* Zero the snapshot and its internal collector state. Call once. */
 void snapshot_init(snapshot_t *s);
@@ -46,5 +57,12 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need);
 
 /* Re-sort the current procs array without touching /proc. */
 void snapshot_sort(snapshot_t *s, int sort_key);
+
+/*
+ * Re-sort with an arbitrary comparator (column table). cmp returns <0 when a
+ * goes before b in ascending order; descending reverses it. Ties are broken
+ * by pid so the order is stable between frames.
+ */
+void snapshot_sort_by(snapshot_t *s, proc_cmp_fn cmp, int descending);
 
 #endif /* MTOP_SNAPSHOT_H */
