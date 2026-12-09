@@ -10,6 +10,7 @@
 #include "format.h"
 #include "theme.h"
 #include "util.h"
+#include "view.h"
 
 /* ------------------------------------------------------------------ */
 /* formatters                                                          */
@@ -103,9 +104,14 @@ static int f_time(const proc_t *p, char *b, size_t n)
 
 static int f_command(const proc_t *p, char *b, size_t n)
 {
-    snprintf(b, n, "%s", p->comm);
+    const char *t = view_command(p, b, n);
+
+    if (t != b)
+        snprintf(b, n, "%s", t);
     /* kernel threads have no memory map */
-    return (p->vsize == 0 && p->state != 'Z') ? ROLE_DIM : ROLE_DEFAULT;
+    if ((p->flags & PROC_F_KTHREAD) || (p->vsize == 0 && p->state != 'Z'))
+        return ROLE_DIM;
+    return ROLE_DEFAULT;
 }
 
 /* ------------------------------------------------------------------ */
