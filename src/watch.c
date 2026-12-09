@@ -242,7 +242,10 @@ void watch_update(const snapshot_t *s)
             found[j] = 1;
             if (!w->comm[0])
                 set_comm(w, p->comm);
-            push_sample(w, p, proc_count_fds(p->pid));
+            /* a zombie has no memory or descriptors left: a sample now
+             * would end every sparkline in a false drop to zero */
+            if (p->state != 'Z')
+                push_sample(w, p, proc_count_fds(p->pid));
         }
     }
 

@@ -1,6 +1,7 @@
 /* Launched tests, bounded headless guards and authenticated state files. */
 #define _GNU_SOURCE
 #include "guard_internal.h"
+#include "sigtab.h"
 #include "util.h"
 #include <dirent.h>
 #include <errno.h>
@@ -125,7 +126,12 @@ failed:
     }
     child_pid = pid; child_status = -1; child_reported = 0;
     peak_cpu = 0; peak_rss = 0; child_start = proc_starttime(pid);
-    snprintf(child_name, sizeof child_name, "%s", argv[0]);
+    {
+        /* the summary line names the command, not its whole path */
+        const char *base = strrchr(argv[0], '/');
+
+        snprintf(child_name, sizeof child_name, "%s", base ? base + 1 : argv[0]);
+    }
     snprintf(child_log, sizeof child_log, "%s/%d.log", state_dir, pid);
     return pid;
 }
@@ -147,8 +153,22 @@ int guard_child_reaped(char *buf, size_t n)
     child_status = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
     child_reported = 1;
     for (int i = 0; i < guard_count(); i++) if (!guard_info(i, &info)) fired += info.fired;
-    if (n) snprintf(buf, n, "%.80s exited with status %d after %.1fs; peak rss %.1fM, peak cpu %.0f%%; rules fired: %d",
-                    child_name, child_status, mono() - child_at, (double)peak_rss / (1024*1024), peak_cpu, fired);
+    if (n) {
+        char how[48];
+
+        if (WIFSIGNALED(status)) {
+            const char *sn = sig_name(WTERMSIG(status));
+
+            if (sn)
+                snprintf(how, sizeof how, "was killed by SIG%s", sn);
+            else
+                snprintf(how, sizeof how, "was killed by signal %d", WTERMSIG(status));
+        } else {
+            snprintf(how, sizeof how, "exited with status %d", child_status);
+        }
+        snprintf(buf, n, "%.80s %s after %.1fs; peak rss %.1fM, peak cpu %.0f%%; rules fired: %d",
+                 child_name, how, mono() - child_at, (double)peak_rss / (1024*1024), peak_cpu, fired);
+    }
     return 1;
 }
 static void interrupted(int sig) { caught = sig; }
