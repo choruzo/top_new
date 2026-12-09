@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -110,7 +111,7 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
     const char *lp = strchr(buf, '(');
     const char *rp = strrchr(buf, ')');
     const char *s;
-    long prio = 0, nice = 0;
+    long prio = 0, nice = 0, nthreads = 0;
     unsigned long long v;
 
     if (!lp || !rp || rp < lp)
@@ -147,7 +148,9 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
         return -1;
     if (!(s = parse_long(s, &nice)))    /* 19 */
         return -1;
-    s = skip_fields(s, 2);              /* 20..21 */
+    if (!(s = parse_long(s, &nthreads))) /* 20 */
+        return -1;
+    s = skip_fields(s, 1);              /* 21 */
     if (!(s = parse_ull(s, &p->starttime)))  /* 22 */
         return -1;
     if (!(s = parse_ull(s, &p->vsize)))      /* 23 */
@@ -157,6 +160,7 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
 
     p->priority = prio;
     p->nice = nice;
+    p->nthreads = (int)nthreads;
     *rss_pages = v;
     return 0;
 }
@@ -584,16 +588,76 @@ void proc_sort(proc_list_t *l, int key)
     qsort(l->items, l->n, sizeof *l->items, cmp_thunk);
 }
 
-/* Phase 3 contract stubs (to be implemented by the data side). */
 int proc_renice_checked(int pid, unsigned long long starttime, int nice)
 {
-    (void)pid; (void)starttime; (void)nice;
-    errno = ENOSYS;
-    return -1;
+    unsigned long long now;
+
+    if (pid <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* Refuse a recycled PID, exactly like proc_signal_checked(). */
+    if (read_starttime(pid, &now) != 0 || now != starttime) {
+        errno = ESRCH;
+        return -1;
+    }
+    if (nice < -20)
+        nice = -20;
+    else if (nice > 19)
+        nice = 19;
+    return setpriority(PRIO_PROCESS, pid, nice);
 }
 
 int proc_count_fds(int pid)
 {
-    (void)pid;
-    return -1;
+    char rel[32], buf[4096];
+    size_t len;
+    int rootfd, fd, count = 0;
+
+    if (pid <= 0)
+        return -1;
+    rootfd = proc_root_fd();
+    if (rootfd < 0)
+        return -1;
+
+    len = fmt_pid(rel, pid);
+    if (len + sizeof "/fd" > sizeof rel)
+        return -1;
+    memcpy(rel + len, "/fd", sizeof "/fd");
+
+    fd = openat(rootfd, rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+
+    for (;;) {
+        long nread = syscall(SYS_getdents64, fd, buf, sizeof buf);
+        long off;
+
+        if (nread < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            return -1;
+        }
+        if (nread == 0)
+            break;
+
+        for (off = 0; off < nread; ) {
+            const struct mtop_dirent64 *de = (const void *)(buf + off);
+
+            if (de->d_reclen < offsetof(struct mtop_dirent64, d_name) + 1 ||
+                off + (long)de->d_reclen > nread) {
+                off = nread;
+                break;
+            }
+            off += de->d_reclen;
+            if (de->d_name[0] == '.' &&
+                (de->d_name[1] == '\0' ||
+                 (de->d_name[1] == '.' && de->d_name[2] == '\0')))
+                continue;
+            count++;
+        }
+    }
+    close(fd);
+    return count;
 }
