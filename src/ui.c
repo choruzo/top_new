@@ -954,14 +954,26 @@ static int help_build(void)
     return n;
 }
 
-/* Column-major placement of n lines in columns of `rows` lines; a column
- * never starts with a blank line. Returns the columns used. */
+/*
+ * Column-major placement of n lines in columns of `rows` lines. A column
+ * never starts with a blank line, and a section that fits in one column
+ * is not split across two. Returns the columns used.
+ */
 static int help_place(int n, int rows)
 {
     int i, col = 0, row = 0;
 
     for (i = 0; i < n; i++) {
-        if (row == rows) {
+        if (g_hl[i].kind == HL_HEAD && row > 0) {
+            int len = 1;
+
+            while (i + len < n && g_hl[i + len].kind != HL_BLANK &&
+                   g_hl[i + len].kind != HL_HEAD)
+                len++;
+            if (row + len > rows && len <= rows)
+                row = rows;             /* start it in the next column */
+        }
+        if (row >= rows) {
             col++;
             row = 0;
         }

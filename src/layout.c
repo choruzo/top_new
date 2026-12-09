@@ -375,7 +375,7 @@ static void draw_title(panel_t *p, const snapshot_t *s, int focused)
     if (p->ops->info && !p->folded)
         p->ops->info(p, s, info, sizeof info);
     if (info[0]) {
-        char pad[160];
+        char pad[sizeof info + 8];      /* " …" + info + " " */
         const char *t = info;
         int avail = r.w - (1 + tw + 1) - 1 - 2;
 
