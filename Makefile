@@ -32,7 +32,7 @@ endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_procinfo $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
              $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
-             $(UNIT_DIR)/test_sysstats
+             $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -96,6 +96,10 @@ $(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src
 $(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c
+
+$(UNIT_DIR)/test_output: tests/unit/test_output.c src/output.c src/columns.c src/theme.c src/format.c src/view.c src/watch.c src/term.c $(UNIT_SRC) $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_output.c src/output.c src/columns.c src/theme.c src/format.c src/view.c src/watch.c src/term.c $(UNIT_SRC)
 
 $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 	@mkdir -p $(UNIT_DIR)

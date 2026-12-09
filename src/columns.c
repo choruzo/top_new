@@ -473,3 +473,120 @@ int column_cell(const column_t *c, const proc_t *p, char *buf, size_t n)
 {
     return c->format(p, buf, n);
 }
+
+/*
+ * Raw values for the CSV output: the same data as the column formatter,
+ * but without padding or (kB/MB) units, and an empty field when the value
+ * is unknown instead of a made-up zero.
+ */
+int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n)
+{
+    const char *id = c->id;
+
+    if (buf && n)
+        buf[0] = '\0';
+    if (!id || !p)
+        return 0;
+
+    if (strcmp(id, "pid") == 0) {
+        snprintf(buf, n, "%d", p->pid);
+        return 1;
+    }
+    if (strcmp(id, "tgid") == 0) {
+        snprintf(buf, n, "%d", p->tgid);
+        return 1;
+    }
+    if (strcmp(id, "user") == 0) {
+        snprintf(buf, n, "%s", user_of(p->uid));
+        return 1;
+    }
+    if (strcmp(id, "pri") == 0) {
+        snprintf(buf, n, "%ld", p->priority);
+        return 1;
+    }
+    if (strcmp(id, "ni") == 0) {
+        snprintf(buf, n, "%ld", p->nice);
+        return 1;
+    }
+    if (strcmp(id, "virt") == 0) {
+        snprintf(buf, n, "%llu", p->vsize);
+        return 1;
+    }
+    if (strcmp(id, "res") == 0) {
+        snprintf(buf, n, "%llu", p->rss);
+        return 1;
+    }
+    if (strcmp(id, "shr") == 0) {
+        snprintf(buf, n, "%llu", p->shr);
+        return 1;
+    }
+    if (strcmp(id, "state") == 0) {
+        snprintf(buf, n, "%c", p->state ? p->state : '?');
+        return 1;
+    }
+    if (strcmp(id, "cpu") == 0) {
+        snprintf(buf, n, "%.1f", p->pcpu);
+        return 1;
+    }
+    if (strcmp(id, "mem") == 0) {
+        snprintf(buf, n, "%.1f", p->pmem);
+        return 1;
+    }
+    if (strcmp(id, "time") == 0) {
+        long hz = sysconst()->hz;
+
+        snprintf(buf, n, "%.2f",
+                 hz > 0 ? (double)(p->utime + p->stime) / (double)hz : 0.0);
+        return 1;
+    }
+    if (strcmp(id, "threads") == 0) {
+        snprintf(buf, n, "%d", p->nthreads);
+        return 1;
+    }
+    if (strcmp(id, "fds") == 0) {
+        if (p->nfds < 0)
+            return 0;
+        snprintf(buf, n, "%d", p->nfds);
+        return 1;
+    }
+    if (strcmp(id, "pss") == 0) {
+        if (p->pss == ULLONG_MAX)
+            return 0;
+        snprintf(buf, n, "%llu", p->pss);
+        return 1;
+    }
+    if (strcmp(id, "swap") == 0) {
+        if (p->swap == ULLONG_MAX)
+            return 0;
+        snprintf(buf, n, "%llu", p->swap);
+        return 1;
+    }
+    if (strcmp(id, "io_r") == 0) {
+        if (!(p->io_rrate >= 0.0))
+            return 0;
+        snprintf(buf, n, "%.1f", p->io_rrate);
+        return 1;
+    }
+    if (strcmp(id, "io_w") == 0) {
+        if (!(p->io_wrate >= 0.0))
+            return 0;
+        snprintf(buf, n, "%.1f", p->io_wrate);
+        return 1;
+    }
+    if (strcmp(id, "command") == 0) {
+        const char *t = view_command(p, buf, n);
+
+        if (t != buf)
+            snprintf(buf, n, "%s", t);
+        return 1;
+    }
+    if (strcmp(id, "cgroup") == 0) {
+        const char *cg = cgroup_get(p->pid, p->starttime);
+
+        if (!cg || !*cg)
+            return 0;
+        snprintf(buf, n, "%s", cg);
+        return 1;
+    }
+    return 0;
+}
