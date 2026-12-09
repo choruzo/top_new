@@ -1,7 +1,8 @@
-Tasks: 1 total, 0 running, 1 sleeping, 0 stopped, 0 zombie
+Tasks: 2 total, 0 running, 2 sleeping, 0 stopped, 0 zombie
 %Cpu(s):  10.0 us,   5.0 sy,   0.0 ni,  85.0 id,   5.0 wa,   0.0 hi,   0.0 si,   0.0 st
 MiB Mem :      976.6 total,      195.3 free,      390.6 used,      390.6 buff/cache
 MiB Swap:      512.0 total,      256.0 free,      256.0 used.      585.9 avail Mem
 
-    PID USER       PR  NI     VIRT      RES      SHR S  %CPU  %MEM     TIME+ COMMAND
-    100 root       20   0       4m       2m     400k S   6.0   0.2   0:01.50 survivor
+    PID USER       PR  NI     VIRT      RES S  %CPU  %MEM     TIME+ COMMAND
+    100 root       20   0       4m       2m S   6.0   0.2   0:01.50 survivor
+    101 root       20   0       4m     800k S   0.6   0.1   0:00.15 dying
