@@ -92,3 +92,38 @@ const char *glyph_arrow_down(void) { return g_ascii ? "v" : "\xe2\x96\xbc"; }
 const char *glyph_arrow_up(void)   { return g_ascii ? "^" : "\xe2\x96\xb2"; }
 const char *glyph_dot(void)        { return g_ascii ? "|" : "\xc2\xb7"; }
 const char *glyph_check(void)      { return g_ascii ? "*" : "\xe2\x9c\x93"; }
+const char *glyph_mark(void)       { return g_ascii ? "*" : "\xe2\x97\x8f"; } /* ● */
+const char *glyph_watch(void)      { return g_ascii ? "w" : "\xe2\x97\x86"; } /* ◆ */
+
+const char *glyph_tree(int piece, int collapsed)
+{
+    static const char *const utf[4][2] = {
+        { "\xe2\x94\x82  ", "\xe2\x94\x82  " },                 /* │   */
+        { "   ", "   " },
+        { "\xe2\x94\x9c\xe2\x94\x80 ", "\xe2\x94\x9c+ " },     /* ├─ ├+ */
+        { "\xe2\x94\x94\xe2\x94\x80 ", "\xe2\x94\x94+ " },     /* └─ └+ */
+    };
+    static const char *const asc[4][2] = {
+        { "|  ", "|  " }, { "   ", "   " }, { "|- ", "|+ " }, { "`- ", "`+ " },
+    };
+
+    if (piece < 0 || piece > 3)
+        piece = TREE_GAP;
+    collapsed = collapsed != 0;
+    return g_ascii ? asc[piece][collapsed] : utf[piece][collapsed];
+}
+
+const char *glyph_tree_fold(void) { return "+ "; }
+
+uint32_t glyph_spark(int level)
+{
+    static const char asc[] = " .:-=+*#";
+
+    if (level <= 0)
+        return ' ';
+    if (level > 8)
+        level = 8;
+    if (g_ascii)
+        return (uint32_t)asc[(level * 7 + 7) / 8];
+    return 0x2580 + (uint32_t)level;            /* U+2581 .. U+2588 */
+}

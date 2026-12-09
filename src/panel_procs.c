@@ -1,42 +1,134 @@
 /*
  * panel_procs.c - the process list: column header, rows, selection,
- * scrolling, movement keys, kill and the mouse (click, double click, wheel,
- * header click to sort). It shows the filtered view (view.h), not every
- * process of the snapshot.
+ * scrolling, movement keys, process actions (marks, signals, renice,
+ * follow, watch), tree collapse and the mouse (click, double click, wheel,
+ * header click to sort). It shows the filtered view (view.h), or in tree
+ * view the tree order over it (tree.h), not every process of the snapshot.
+ *
+ * Rows are addressed through procs_rows() / procs_row(), so the flat list
+ * and the tree share every piece of selection and scrolling logic. The
+ * selection is a pid and survives re-sorts, filters and tree rebuilds.
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "glyphs.h"
+#include "layout.h"
+#include "marks.h"
 #include "panel.h"
 #include "term.h"
 #include "theme.h"
+#include "tree.h"
 #include "ui.h"
 #include "util.h"
 #include "view.h"
+#include "watch.h"
 
 #define WHEEL_ROWS      3
 #define DOUBLE_CLICK_S  0.400
 
-static int sel_index(const panel_t *p, const snapshot_t *s)
+/* ------------------------------------------------------------------ */
+/* rows: the flat view or the tree order                               */
+/* ------------------------------------------------------------------ */
+
+size_t procs_rows(void)
 {
-    return view_find_pid(s, p->sel_pid);
+    return ui_tree_mode() ? tree_count() : view_count();
 }
 
-/* Keep the selected pid if it is still in the view, else the first row. */
+const proc_t *procs_row(const snapshot_t *s, size_t i)
+{
+    if (ui_tree_mode()) {
+        const tree_row_t *r = tree_row(i);
+
+        return r ? view_get(s, r->vidx) : NULL;
+    }
+    return view_get(s, i);
+}
+
+int procs_row_of(const snapshot_t *s, int pid)
+{
+    if (pid <= 0)
+        return -1;
+    return ui_tree_mode() ? tree_find_pid(s, pid) : view_find_pid(s, pid);
+}
+
+static void append(char *buf, size_t n, size_t *len, const char *t)
+{
+    size_t k = strlen(t);
+
+    if (*len + k + 1 > n)
+        return;
+    memcpy(buf + *len, t, k + 1);
+    *len += k;
+}
+
+const char *procs_tree_prefix(size_t i, char *buf, size_t n)
+{
+    const tree_row_t *r;
+    size_t len = 0;
+    int d, depth;
+
+    buf[0] = '\0';
+    if (!ui_tree_mode() || !(r = tree_row(i)))
+        return buf;
+    depth = r->depth > TREE_DEPTH_MAX ? TREE_DEPTH_MAX : r->depth;
+    if (depth == 0) {
+        if (r->collapsed && r->has_kids)
+            append(buf, n, &len, glyph_tree_fold());
+        return buf;
+    }
+    for (d = 0; d < depth - 1; d++)
+        append(buf, n, &len, glyph_tree((r->cont >> d) & 1ULL ? TREE_VERT
+                                                               : TREE_GAP, 0));
+    append(buf, n, &len, glyph_tree(r->last ? TREE_ELL : TREE_TEE,
+                                    r->collapsed && r->has_kids));
+    return buf;
+}
+
+/* ------------------------------------------------------------------ */
+/* selection                                                           */
+/* ------------------------------------------------------------------ */
+
+static int sel_index(const panel_t *p, const snapshot_t *s)
+{
+    return procs_row_of(s, p->sel_pid);
+}
+
+static const proc_t *sel_proc(const panel_t *p, const snapshot_t *s)
+{
+    int idx = sel_index(p, s);
+
+    return idx >= 0 ? procs_row(s, (size_t)idx) : NULL;
+}
+
+/*
+ * Keep the selected pid if it is still shown, else the first row. A
+ * followed process takes the selection back whenever it is shown.
+ */
 static void procs_refreshed(panel_t *p, const snapshot_t *s)
 {
-    const proc_t *first = view_get(s, 0);
+    const proc_t *first = procs_row(s, 0);
+    int fp = ui_follow_pid();
 
-    if (!first)
+    if (fp > 0 && procs_row_of(s, fp) >= 0)
+        p->sel_pid = fp;
+    else if (!first)
         p->sel_pid = -1;
     else if (sel_index(p, s) < 0)
         p->sel_pid = first->pid;
 }
 
+/* Mark / watch column on the left: only while something is marked or
+ * watched, so the normal list keeps every cell for data. */
+static int want_gutter(void)
+{
+    return marks_count() > 0 || watch_count() > 0;
+}
+
 static int max_scroll(const panel_t *p)
 {
-    int n = (int)view_count(), rows = p->page;
+    int n = (int)procs_rows(), rows = p->page;
 
     return n > rows ? n - rows : 0;
 }
@@ -46,7 +138,7 @@ static int max_scroll(const panel_t *p)
 static void fix_scroll(panel_t *p, const snapshot_t *s, int nrows)
 {
     int idx = sel_index(p, s);
-    int n = (int)view_count();
+    int n = (int)procs_rows();
     int maxs = n > nrows ? n - nrows : 0;
 
     if (idx >= 0 && nrows > 0) {
@@ -69,7 +161,7 @@ static unsigned procs_needs(panel_t *p)
     /* before the first layout every configured column counts */
     if (p->rect.w <= 0)
         return columns_need_all();
-    columns_fit(p->rect.w, vis, COL_MAX, &need);
+    columns_fit(p->rect.w - want_gutter(), vis, COL_MAX, &need);
     return need;
 }
 
@@ -92,9 +184,14 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     int i, k, x, nrows;
     style_t hdr = theme_style(ROLE_COL_HEADER);
 
+    rect_t full = r;
+
     p->hdr_y = -1;
-    if (r.h <= 0 || r.w <= 0)
+    p->gutter = want_gutter();
+    if (r.h <= 0 || r.w <= p->gutter)
         return;
+    r.x += p->gutter;
+    r.w -= p->gutter;
     p->nvis = columns_fit(r.w, p->vis, COL_MAX, &need);
 
     /* column positions; the flexible column takes the rest */
@@ -118,7 +215,7 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 
     /* header row */
     p->hdr_y = r.y;
-    cv_fill((rect_t){ r.x, r.y, r.w, 1 }, ' ', hdr);
+    cv_fill((rect_t){ full.x, r.y, full.w, 1 }, ' ', hdr);
     for (k = 0; k < p->nvis; k++) {
         const column_t *c = columns_get(p->vis[k]);
         char t[48];
@@ -145,7 +242,7 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     p->page = nrows > 1 ? nrows : 1;
     fix_scroll(p, s, nrows);
 
-    if (view_count() == 0 && nrows > 0) {
+    if (procs_rows() == 0 && nrows > 0) {
         const char *msg = view_filtered() ? "no matching processes"
                                           : "no processes";
         int w = cv_text_width(msg);
@@ -157,20 +254,40 @@ static void procs_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 
     for (i = 0; i < nrows; i++) {
         int idx = p->scroll + i, y = r.y + 1 + i;
-        const proc_t *q = view_get(s, (size_t)idx);
+        const proc_t *q = procs_row(s, (size_t)idx);
+        int marked, watched;
 
         if (!q)
             break;
+        marked = marks_has(q->pid, q->starttime);
+        watched = p->gutter && watch_contains(q->pid);
         for (k = 0; k < p->nvis; k++) {
             const column_t *c = columns_get(p->vis[k]);
             /* a command line can be long; only the visible part matters */
             char buf[512];
             int role = column_cell(c, q, buf, sizeof buf);
+            int x = xs[k], w = ws[k];
 
-            put_cell(xs[k], y, ws[k], c->align, buf, theme_style(role));
+            if (ui_tree_mode() && strcmp(c->id, "command") == 0) {
+                char pre[TREE_DEPTH_MAX * 9 + 8];
+                int pw;
+
+                procs_tree_prefix((size_t)idx, pre, sizeof pre);
+                pw = cv_text(x, y, w, pre, theme_style(ROLE_TREE));
+                x += pw;
+                w -= pw;
+                if (w <= 0)
+                    continue;
+            }
+            put_cell(x, y, w, c->align, buf, theme_style(role));
         }
+        if (marked)
+            cv_restyle((rect_t){ r.x, y, r.w, 1 }, theme_style(ROLE_MARK));
+        if (p->gutter && (marked || watched))
+            cv_text(full.x, y, 1, marked ? glyph_mark() : glyph_watch(),
+                    theme_style(marked ? ROLE_MARK : ROLE_WATCHED));
         if (q->pid == p->sel_pid)
-            cv_restyle((rect_t){ r.x, y, r.w, 1 },
+            cv_restyle((rect_t){ full.x, y, full.w, 1 },
                        theme_style(focused ? ROLE_SELECTION
                                            : ROLE_SELECTION_DIM));
     }
@@ -189,19 +306,34 @@ static void procs_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
         len += (size_t)snprintf(buf + len, n - len, "user: %s  ", user_of(uid));
     if (len < n && view_hide_kthreads())
         len += (size_t)snprintf(buf + len, n - len, "no kthreads  ");
+    if (len < n && view_only_watched())
+        len += (size_t)snprintf(buf + len, n - len, "watched only  ");
+    if (len < n && ui_tree_mode())
+        len += (size_t)snprintf(buf + len, n - len, "tree  ");
+    if (len < n && ui_follow_pid() > 0)
+        len += (size_t)snprintf(buf + len, n - len, "follow %d%s  ",
+                                ui_follow_pid(),
+                                procs_row_of(s, ui_follow_pid()) < 0
+                                    ? " (hidden)" : "");
+    if (len < n && marks_count() > 0)
+        len += (size_t)snprintf(buf + len, n - len, "%d marked  ",
+                                marks_count());
     if (len >= n)
         return;
     if (view_filtered())
-        snprintf(buf + len, n - len, "(%zu/%zu)", view_count(), s->nprocs);
+        snprintf(buf + len, n - len, "(%zu/%zu)", procs_rows(), s->nprocs);
     else if (idx >= 0)
         snprintf(buf + len, n - len, "%d/%zu", idx + 1, s->nprocs);
     else
         snprintf(buf + len, n - len, "%zu", s->nprocs);
 }
 
+/* Select row idx (clamped). Moving away from a followed process by hand
+ * stops following it. */
 static void select_index(panel_t *p, const snapshot_t *s, int idx)
 {
-    int n = (int)view_count();
+    int n = (int)procs_rows();
+    const proc_t *q;
 
     if (n == 0)
         return;
@@ -209,7 +341,12 @@ static void select_index(panel_t *p, const snapshot_t *s, int idx)
         idx = 0;
     if (idx >= n)
         idx = n - 1;
-    p->sel_pid = view_get(s, (size_t)idx)->pid;
+    q = procs_row(s, (size_t)idx);
+    if (!q)
+        return;
+    p->sel_pid = q->pid;
+    if (ui_follow_pid() > 0 && q->pid != ui_follow_pid())
+        ui_follow_release("follow stopped (selection moved)");
 }
 
 static void move_selection(panel_t *p, const snapshot_t *s, int delta)
@@ -219,6 +356,82 @@ static void move_selection(panel_t *p, const snapshot_t *s, int delta)
     if (idx < 0)
         return;
     select_index(p, s, idx + delta);
+}
+
+static void toggle_mark(panel_t *p, const snapshot_t *s)
+{
+    const proc_t *q = sel_proc(p, s);
+
+    if (!q)
+        return;
+    if (marks_toggle(q->pid, q->starttime) < 0) {
+        ui_message("at most %d processes can be marked", MARKS_MAX);
+        return;
+    }
+    move_selection(p, s, 1);
+}
+
+static void toggle_watch(const proc_t *q)
+{
+    if (!q)
+        return;
+    if (watch_contains(q->pid)) {
+        watch_remove(q->pid);
+        ui_message("stopped watching %d (%s)", q->pid, q->comm);
+        return;
+    }
+    switch (watch_add(q->pid, q->starttime, q->comm)) {
+    case 0:
+        if (layout_shows_watch())
+            ui_message("watching %d (%s)", q->pid, q->comm);
+        else
+            ui_message("watching %d (%s); add the 'watch' panel to the "
+                       "layout to see its history", q->pid, q->comm);
+        break;
+    case 1:
+        break;
+    default:
+        ui_message("the watch list is full (%d processes)", WATCH_MAX);
+        break;
+    }
+}
+
+/*
+ * Left: collapse an open node, else go to the parent. Right: expand a
+ * collapsed node, else go to the first child.
+ */
+static int tree_key(panel_t *p, const snapshot_t *s, int key)
+{
+    int idx = sel_index(p, s);
+    const tree_row_t *r = idx >= 0 ? tree_row((size_t)idx) : NULL;
+    const proc_t *q = idx >= 0 ? procs_row(s, (size_t)idx) : NULL;
+
+    if (!ui_tree_mode()) {
+        ui_message("Left / Right collapse and expand in the tree view (t)");
+        return UI_REQ_NONE;
+    }
+    if (!r || !q)
+        return UI_REQ_NONE;
+    if (key == KEY_LEFT) {
+        if (r->has_kids && !r->collapsed) {
+            tree_set_collapsed(q->pid, q->starttime, 1);
+            return UI_REQ_RESORT;
+        }
+        if (r->depth > 0) {
+            int pi = procs_row_of(s, q->ppid);
+
+            if (pi >= 0)
+                select_index(p, s, pi);
+        }
+        return UI_REQ_NONE;
+    }
+    if (r->has_kids && r->collapsed) {
+        tree_set_collapsed(q->pid, q->starttime, 0);
+        return UI_REQ_RESORT;
+    }
+    if (r->has_kids)
+        move_selection(p, s, 1);
+    return UI_REQ_NONE;
 }
 
 static int procs_key(panel_t *p, const snapshot_t *s, int key)
@@ -242,17 +455,29 @@ static int procs_key(panel_t *p, const snapshot_t *s, int key)
         select_index(p, s, 0);
         return UI_REQ_NONE;
     case 'G': case KEY_END:
-        select_index(p, s, (int)view_count() - 1);
+        select_index(p, s, (int)procs_rows() - 1);
+        return UI_REQ_NONE;
+    case ' ':
+        toggle_mark(p, s);
         return UI_REQ_NONE;
     case 'x':
-        {
-            int idx = sel_index(p, s);
-            const proc_t *q = idx >= 0 ? view_get(s, (size_t)idx) : NULL;
-
-            if (q)
-                ui_ask_kill(q->pid, q->starttime, q->comm);
-        }
+        ui_ask_kill(sel_proc(p, s));
         return UI_REQ_NONE;
+    case KEY_F(9):
+        ui_signal_menu(sel_proc(p, s));
+        return UI_REQ_NONE;
+    case '[':
+        return ui_renice(s, sel_proc(p, s), -1);
+    case ']':
+        return ui_renice(s, sel_proc(p, s), 1);
+    case 'f':
+        ui_follow(sel_proc(p, s));
+        return UI_REQ_NONE;
+    case 'w':
+        toggle_watch(sel_proc(p, s));
+        return UI_REQ_NONE;
+    case KEY_LEFT: case KEY_RIGHT:
+        return tree_key(p, s, key);
     default:
         return -1;
     }
@@ -313,12 +538,17 @@ static int procs_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
     if (row < 0 || row >= p->page)
         return UI_REQ_NONE;
     {
-        const proc_t *q = view_get(s, (size_t)(p->scroll + row));
+        const proc_t *q = procs_row(s, (size_t)(p->scroll + row));
         double now = mono();
 
         if (!q)
             return UI_REQ_NONE;
-        p->sel_pid = q->pid;
+        if (p->gutter && m->x == p->rect.x) {   /* mark column */
+            if (marks_toggle(q->pid, q->starttime) < 0)
+                ui_message("at most %d processes can be marked", MARKS_MAX);
+            return UI_REQ_NONE;
+        }
+        select_index(p, s, p->scroll + row);
         if (q->pid == last_pid && now - last_t < DOUBLE_CLICK_S) {
             ui_message("detail: phase 5 (pid %d)", q->pid);
             last_pid = -1;              /* a third click starts over */

@@ -22,6 +22,9 @@ enum {
     /* list */
     A_QUIT, A_HELP, A_FOCUS_NEXT, A_FOCUS_PREV,
     A_PANEL,                    /* handed to the focused panel */
+    A_PROC,                     /* process action: the focused panel if it
+                                   takes the key, else the process list */
+    A_TREE, A_TREE_EXPAND, A_CLEAR_MARKS, A_FORGET_DEAD,
     A_FILTER, A_CLEAR, A_USER, A_CMDLINE, A_KTHREADS,
     A_SORT_MENU, A_SORT_PREV, A_SORT_NEXT, A_SORT_INVERT,
     A_SORT_CPU, A_SORT_MEM, A_SORT_TIME, A_SORT_PID,

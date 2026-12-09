@@ -55,6 +55,9 @@ struct panel {
     int colw[COL_MAX];
     int hdr_y;              /* procs: column header row (-1 = none)      */
     int hidden;             /* cpu: cores that did not fit              */
+    int gutter;             /* procs: mark/watch column shown (0 or 1)   */
+    /* watch: blocks of the last draw, for clicks */
+    int blk_first, blk_count, blk_h, blk_y;
 };
 
 /* Look up a panel kind by name (len bytes). NULL if unknown. */
@@ -65,10 +68,38 @@ const char *panel_names(void);
 
 /* Panel kinds (panel_*.c). */
 extern const panel_ops_t PANEL_HEADER, PANEL_CPU, PANEL_MEM, PANEL_TOPMEM,
-                         PANEL_PROCS;
+                         PANEL_PROCS, PANEL_WATCH;
 
 /* Services the UI gives panels (ui.c). */
 void ui_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void ui_ask_kill(int pid, unsigned long long starttime, const char *comm);
+
+/*
+ * Process actions on q, or on every marked process when there are marks
+ * (then q may be NULL). Signals ask for confirmation first; the menu
+ * (F9) is its own confirmation for a single process.
+ */
+void ui_ask_kill(const proc_t *q);
+void ui_signal_menu(const proc_t *q);
+/* Nice one step: delta -1 or +1. Returns UI_REQ_* flags. */
+int ui_renice(const snapshot_t *s, const proc_t *q, int delta);
+
+/* Tree view (t) is on. */
+int ui_tree_mode(void);
+
+/* Followed process (f): pid, or -1. */
+int ui_follow_pid(void);
+void ui_follow(const proc_t *q);        /* q NULL or the same: release */
+void ui_follow_release(const char *why);
+
+/* Select pid in every process list (watch panel clicks). Returns 1 if it
+ * is in a list, 0 if hidden (filter, collapsed). */
+int ui_select_pid(const snapshot_t *s, int pid);
+
+/* procs panel helpers shared with the batch output (panel_procs.c). */
+size_t procs_rows(void);                         /* tree or view rows */
+const proc_t *procs_row(const snapshot_t *s, size_t i);
+int procs_row_of(const snapshot_t *s, int pid);   /* -1 if not shown    */
+/* Tree prefix of row i ("│  ├─ "), "" outside tree mode. */
+const char *procs_tree_prefix(size_t i, char *buf, size_t n);
 
 #endif /* MTOP_PANEL_H */

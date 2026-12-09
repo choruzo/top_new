@@ -34,5 +34,18 @@ const char *glyph_arrow_down(void);
 const char *glyph_arrow_up(void);
 const char *glyph_dot(void);       /* separator between status items */
 const char *glyph_check(void);     /* current item in a menu */
+const char *glyph_mark(void);      /* marked process (Space)  */
+const char *glyph_watch(void);     /* watched process (w)     */
+
+/* Tree prefix pieces, each 3 cells wide: a vertical line, a gap, a branch
+ * to a middle child, a branch to the last child. A collapsed node shows
+ * glyph_tree_fold() in place of the horizontal stroke ("├+ "). */
+enum { TREE_VERT, TREE_GAP, TREE_TEE, TREE_ELL };
+const char *glyph_tree(int piece, int collapsed);
+const char *glyph_tree_fold(void); /* collapsed root: "+ " */
+
+/* Sparkline cell for level 0..8 of 8 (0 = blank). ASCII has fewer
+ * steps: " .:-=+*#". */
+uint32_t glyph_spark(int level);
 
 #endif /* MTOP_GLYPHS_H */

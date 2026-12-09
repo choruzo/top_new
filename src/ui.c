@@ -26,10 +26,14 @@
 #include "glyphs.h"
 #include "keys.h"
 #include "layout.h"
+#include "marks.h"
 #include "panel.h"
+#include "sigtab.h"
 #include "theme.h"
+#include "tree.h"
 #include "util.h"
 #include "view.h"
+#include "watch.h"
 
 #define MSG_SECONDS   4.0
 #define JUMP_SECONDS  1.0       /* type-ahead in menus                    */
@@ -47,12 +51,31 @@ static char g_msg[256];
 static double g_msg_time = -100.0;
 static double g_delay_shown = 2.0;
 
+/* A signal waiting for y/N: to one process, or to every mark (multi). */
 static struct {
     int active;
+    int sig;
+    int multi;
     int pid;
     unsigned long long starttime;
     char comm[64];
 } g_confirm;
+
+static int g_tree;              /* tree view (t) */
+
+/* followed process (f) */
+static struct {
+    int pid;                    /* -1 = none */
+    unsigned long long starttime;
+    char comm[64];
+} g_follow = { -1, 0, "" };
+
+/* target of the open signals menu (no marks: one process) */
+static struct {
+    int pid;
+    unsigned long long starttime;
+    char comm[64];
+} g_sigtarget;
 
 enum { MODE_LIST, MODE_FILTER, MODE_MENU, MODE_HELP };
 static int g_mode;
@@ -63,17 +86,18 @@ static int g_elen, g_ecur;
 
 /* pop-up menus */
 #define MENU_MAX 256
-enum { MENU_USER, MENU_SORT };
+enum { MENU_USER, MENU_SORT, MENU_SIGNAL };
 
 typedef struct {
-    char label[48];
-    long long value;            /* uid (-1 = all) or column index */
+    char label[64];
+    long long value;            /* uid (-1 = all), column index or signal */
     int mark;                   /* current choice                 */
 } menu_item_t;
 
 static struct {
     int kind;
     const char *title;
+    char title_buf[80];
     menu_item_t items[MENU_MAX];
     int n, sel, scroll;
     char jump[16];              /* type-ahead prefix */
@@ -110,14 +134,188 @@ void ui_message(const char *fmt, ...)
     g_msg_time = mono();
 }
 
-void ui_ask_kill(int pid, unsigned long long starttime, const char *comm)
+int ui_tree_mode(void)
 {
-    if (pid <= 0)
+    return g_tree;
+}
+
+/* "SIGTERM", or "signal 34" for one the table does not name. */
+static const char *sig_label(int sig, char *buf, size_t n)
+{
+    const char *name = sig_name(sig);
+
+    if (name)
+        snprintf(buf, n, "SIG%s", name);
+    else
+        snprintf(buf, n, "signal %d", sig);
+    return buf;
+}
+
+static const char *err_text(int e)
+{
+    switch (e) {
+    case EPERM: case EACCES: return "permission denied";
+    case ESRCH:              return "process gone or replaced";
+    case ENOSYS:             return "not available";
+    default:                 return strerror(e);
+    }
+}
+
+/* Send sig now: to every mark when there are marks, else to pid. */
+static void send_signal(int sig, int pid, unsigned long long starttime,
+                        const char *comm)
+{
+    char name[32];
+
+    sig_label(sig, name, sizeof name);
+    if (marks_count() > 0) {
+        int i, n = marks_count(), ok = 0, err = 0;
+
+        for (i = 0; i < n; i++) {
+            const mark_t *m = marks_get(i);
+
+            if (proc_signal_checked(m->pid, m->starttime, sig) == 0)
+                ok++;
+            else
+                err = errno;
+        }
+        if (ok == n)
+            ui_message("%s sent to %d marked process%s", name, n,
+                       n == 1 ? "" : "es");
+        else
+            ui_message("%s sent to %d of %d marked processes (%s)", name, ok,
+                       n, err_text(err));
+        return;
+    }
+    if (proc_signal_checked(pid, starttime, sig) == 0)
+        ui_message("%s sent to %d (%s)", name, pid, comm);
+    else
+        ui_message("%s to %d (%s) failed: %s", name, pid, comm,
+                   err_text(errno));
+}
+
+static void ask_signal(int sig, const proc_t *q)
+{
+    if (marks_count() == 0 && !q)
         return;
     g_confirm.active = 1;
-    g_confirm.pid = pid;
-    g_confirm.starttime = starttime;
-    snprintf(g_confirm.comm, sizeof g_confirm.comm, "%s", comm);
+    g_confirm.sig = sig;
+    g_confirm.multi = marks_count() > 0;
+    g_confirm.pid = q ? q->pid : -1;
+    g_confirm.starttime = q ? q->starttime : 0;
+    snprintf(g_confirm.comm, sizeof g_confirm.comm, "%s", q ? q->comm : "");
+}
+
+void ui_ask_kill(const proc_t *q)
+{
+    ask_signal(SIGTERM, q);
+}
+
+int ui_renice(const snapshot_t *s, const proc_t *q, int delta)
+{
+    int n = marks_count(), i, ok = 0, fail = 0, err = 0;
+
+    if (n == 0) {
+        long nv;
+
+        if (!q)
+            return UI_REQ_NONE;
+        nv = q->nice + delta;
+        if (nv < -20 || nv > 19) {
+            ui_message("%d (%s): nice is already %ld", q->pid, q->comm,
+                       q->nice);
+            return UI_REQ_NONE;
+        }
+        if (proc_renice_checked(q->pid, q->starttime, (int)nv) == 0) {
+            ui_message("%d (%s): nice %ld -> %ld", q->pid, q->comm, q->nice,
+                       nv);
+            return UI_REQ_REFRESH;
+        }
+        err = errno;
+        ui_message("renice %d (%s) failed: %s%s", q->pid, q->comm,
+                   err_text(err),
+                   delta < 0 && (err == EPERM || err == EACCES)
+                       ? " (lowering nice needs root)" : "");
+        return UI_REQ_NONE;
+    }
+
+    /* every mark one step from its own value; the snapshot is in column
+     * order here, so this is a linear lookup (only on a key press) */
+    for (i = 0; i < n; i++) {
+        const mark_t *m = marks_get(i);
+        const proc_t *p = snap_find(s, m->pid, m->starttime, 0);
+        long nv;
+
+        if (!p) {
+            fail++;
+            err = ESRCH;
+            continue;
+        }
+        nv = p->nice + delta;
+        if (nv < -20 || nv > 19)
+            continue;                   /* already at the limit */
+        if (proc_renice_checked(p->pid, p->starttime, (int)nv) == 0) {
+            ok++;
+        } else {
+            fail++;
+            err = errno;
+        }
+    }
+    if (fail == 0)
+        ui_message("nice %+d: %d of %d marked processes", delta, ok, n);
+    else
+        ui_message("nice %+d: %d of %d marked processes, %d failed: %s%s",
+                   delta, ok, n, fail, err_text(err),
+                   delta < 0 && (err == EPERM || err == EACCES)
+                       ? " (lowering nice needs root)" : "");
+    return ok ? UI_REQ_REFRESH : UI_REQ_NONE;
+}
+
+int ui_follow_pid(void)
+{
+    return g_follow.pid;
+}
+
+void ui_follow_release(const char *why)
+{
+    if (g_follow.pid <= 0)
+        return;
+    g_follow.pid = -1;
+    if (why)
+        ui_message("%s", why);
+}
+
+void ui_follow(const proc_t *q)
+{
+    if (g_follow.pid > 0 && (!q || q->pid == g_follow.pid)) {
+        ui_follow_release("follow stopped");
+        return;
+    }
+    if (!q)
+        return;
+    g_follow.pid = q->pid;
+    g_follow.starttime = q->starttime;
+    snprintf(g_follow.comm, sizeof g_follow.comm, "%s", q->comm);
+    ui_message("following %d (%s); f again to stop", q->pid, q->comm);
+}
+
+int ui_select_pid(const snapshot_t *s, int pid)
+{
+    int i, found = 0;
+
+    if (procs_row_of(s, pid) < 0)
+        return 0;
+    for (i = 0; i < layout_npanels(); i++) {
+        panel_t *p = layout_panel(i);
+
+        if (p->ops == &PANEL_PROCS) {
+            p->sel_pid = pid;
+            found = 1;
+        }
+    }
+    if (found && g_follow.pid > 0 && pid != g_follow.pid)
+        ui_follow_release("follow stopped (selection moved)");
+    return found;
 }
 
 /* ------------------------------------------------------------------ */
@@ -149,6 +347,7 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
     if (layout_parse(cfg->layout, err, errcap) < 0)
         return -1;
 
+    g_tree = cfg->tree == CONFIG_ON;
     view_set_text("");
     view_set_cmdline(cfg->cmdline == CONFIG_ON);
     view_set_hide_kthreads(cfg->hide_kthreads == CONFIG_ON);
@@ -192,6 +391,7 @@ void ui_free(void)
 {
     cv_free();
     term_buf_free(&g_out);
+    tree_free();
     view_free();
 }
 
@@ -236,6 +436,7 @@ unsigned ui_needs(void)
 
     if (g_batch)
         return columns_need_all();
+    layout_auto_watch(watch_count() > 0);
     /* what is visible depends on the rectangles of the current size */
     if (g_last && g_cols >= UI_MIN_COLS && g_rows >= UI_MIN_ROWS)
         layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, g_last);
@@ -247,13 +448,15 @@ unsigned ui_needs(void)
     return need;
 }
 
-/* The view changed (filter, user, kthreads): rebuild it and let the
- * panels fix their selections. */
+/* The view changed (filter, user, kthreads, tree): rebuild it (and the
+ * tree order over it) and let the panels fix their selections. */
 static void refilter(const snapshot_t *s)
 {
     int i;
 
     view_build(s);
+    if (g_tree)
+        tree_build(s);
     for (i = 0; i < layout_npanels(); i++) {
         panel_t *p = layout_panel(i);
         if (p->ops->refreshed)
@@ -271,10 +474,49 @@ void ui_resort(snapshot_t *s)
         menu_users(s);
 }
 
+/*
+ * Bookkeeping of a fresh snapshot, while it is still in the collector's
+ * pid order: drop marks of processes that are gone, release a follow whose
+ * process died, and show "watched process exited" events.
+ */
+static void housekeeping(const snapshot_t *s)
+{
+    char ev[200], last[200];
+    int nev = 0, sorted = 1;
+
+    if (marks_count() > 0 || g_follow.pid > 0)
+        sorted = snap_pid_sorted(s);
+    marks_prune(s);
+    if (g_follow.pid > 0 &&
+        !snap_find(s, g_follow.pid, g_follow.starttime, sorted)) {
+        char why[128];
+
+        snprintf(why, sizeof why, "followed process %d (%s) exited",
+                 g_follow.pid, g_follow.comm);
+        ui_follow_release(why);
+    }
+    while (watch_take_event(ev, sizeof ev)) {
+        memcpy(last, ev, sizeof last);
+        nev++;
+    }
+    if (nev == 1)
+        ui_message("%s", last);
+    else if (nev > 1)
+        ui_message("%d watched processes exited; last: %s", nev, last);
+}
+
 void ui_snapshot_ready(snapshot_t *s)
 {
     g_last = s;
+    housekeeping(s);
     ui_resort(s);
+}
+
+void ui_set_tree(const snapshot_t *s, int on)
+{
+    g_tree = on != 0;
+    if (s)
+        refilter(s);
 }
 
 void ui_set_filter(const snapshot_t *s, const char *text, int cmdline)
@@ -355,7 +597,7 @@ static void draw_batch(const snapshot_t *s)
     struct tm tmv;
     time_t now = time(NULL);
     double buffcache;
-    size_t i, len, nv = view_count();
+    size_t i, len, nv;
     int k, nc = columns_count();
 
     localtime_r(&now, &tmv);
@@ -400,17 +642,32 @@ static void draw_batch(const snapshot_t *s)
                    columns_get(k)->title, k == 0);
     batch_line(line);
 
-    /* the view applies config_t.user, cmdline and hide_kthreads */
+    /* the view applies config_t.user, cmdline and hide_kthreads; in tree
+     * mode the rows follow the tree and the command gets its prefix */
+    nv = procs_rows();
     for (i = 0; i < nv; i++) {
-        const proc_t *p = view_get(s, i);
+        const proc_t *p = procs_row(s, i);
 
+        if (!p)
+            break;
         len = 0;
         line[0] = '\0';
         for (k = 0; k < nc; k++) {
+            const column_t *c = columns_get(k);
             char cell[BATCH_LINE];
 
-            column_cell(columns_get(k), p, cell, sizeof cell);
-            batch_cell(line, sizeof line, &len, columns_get(k), cell, k == 0);
+            if (g_tree && strcmp(c->id, "command") == 0) {
+                char pre[TREE_DEPTH_MAX * 9 + 8];
+                size_t pl;
+
+                procs_tree_prefix(i, pre, sizeof pre);
+                pl = strlen(pre);
+                memcpy(cell, pre, pl + 1);
+                column_cell(c, p, cell + pl, sizeof cell - pl);
+            } else {
+                column_cell(c, p, cell, sizeof cell);
+            }
+            batch_cell(line, sizeof line, &len, c, cell, k == 0);
         }
         batch_line(line);
     }
@@ -591,8 +848,15 @@ static void draw_status(void)
     if (g_confirm.active) {
         style_t a = theme_style(ROLE_ALERT);
 
-        snprintf(buf, sizeof buf, " Send SIGTERM to %d (%s)? [y/N] ",
-                 g_confirm.pid, g_confirm.comm);
+        char name[32];
+
+        sig_label(g_confirm.sig, name, sizeof name);
+        if (g_confirm.multi)
+            snprintf(buf, sizeof buf, " Send %s to %d marked process%s? [y/N] ",
+                     name, marks_count(), marks_count() == 1 ? "" : "es");
+        else
+            snprintf(buf, sizeof buf, " Send %s to %d (%s)? [y/N] ",
+                     name, g_confirm.pid, g_confirm.comm);
         cv_fill((rect_t){ 0, y, g_cols, 1 }, ' ', a);
         cv_text(0, y, g_cols, buf, a);
         return;
@@ -691,6 +955,45 @@ static void menu_sort(void)
     }
 }
 
+static void menu_signals(void)
+{
+    size_t n, i;
+    const sig_entry_t *t = sig_table(&n);
+
+    g_menu.n = 0;
+    g_menu.sel = 0;
+    for (i = 0; i < n; i++) {
+        char label[64];
+
+        snprintf(label, sizeof label, "%-2d %-6s %s", t[i].sig, t[i].name,
+                 t[i].desc);
+        menu_add(label, t[i].sig, 0);
+    }
+}
+
+void ui_signal_menu(const proc_t *q)
+{
+    int nm = marks_count();
+
+    if (nm == 0 && !q)
+        return;
+    g_sigtarget.pid = q ? q->pid : -1;
+    g_sigtarget.starttime = q ? q->starttime : 0;
+    snprintf(g_sigtarget.comm, sizeof g_sigtarget.comm, "%s", q ? q->comm : "");
+    if (nm > 0)
+        snprintf(g_menu.title_buf, sizeof g_menu.title_buf,
+                 "Signal to %d marked", nm);
+    else
+        snprintf(g_menu.title_buf, sizeof g_menu.title_buf,
+                 "Signal to %d %.40s", q->pid, q->comm);
+    g_menu.kind = MENU_SIGNAL;
+    g_menu.title = g_menu.title_buf;
+    g_menu.scroll = 0;
+    g_menu.jlen = 0;
+    menu_signals();
+    g_mode = MODE_MENU;
+}
+
 static void open_menu(const snapshot_t *s, int kind)
 {
     g_menu.kind = kind;
@@ -715,6 +1018,18 @@ static int menu_accept(const snapshot_t *s)
     g_mode = MODE_LIST;
     if (g_menu.n == 0)
         return UI_REQ_NONE;
+    if (g_menu.kind == MENU_SIGNAL) {
+        int sig = (int)it->value;
+
+        if (marks_count() > 0) {
+            ask_signal(sig, NULL);      /* several processes: ask first */
+        } else if (g_sigtarget.pid > 0) {
+            send_signal(sig, g_sigtarget.pid, g_sigtarget.starttime,
+                        g_sigtarget.comm);
+            return UI_REQ_REFRESH;
+        }
+        return UI_REQ_NONE;
+    }
     if (g_menu.kind == MENU_USER) {
         if (it->value < 0) {
             view_set_user(0, 0);
@@ -783,12 +1098,24 @@ static int menu_key(const snapshot_t *s, int key)
         if (g_menu.jlen < (int)sizeof g_menu.jump - 1)
             g_menu.jump[g_menu.jlen++] = (char)key;
         g_menu.jtime = now;
+        /* the start of a label first, then the start of any word in it
+         * ("K" finds "9  KILL" in the signals menu) */
         for (i = 0; i < g_menu.n; i++)
             if ((int)strlen(g_menu.items[i].label) >= g_menu.jlen &&
                 ieq_prefix(g_menu.items[i].label, g_menu.jump, g_menu.jlen)) {
                 g_menu.sel = i;
-                break;
+                return UI_REQ_NONE;
             }
+        for (i = 0; i < g_menu.n; i++) {
+            const char *l = g_menu.items[i].label, *w;
+
+            for (w = strchr(l, ' '); w; w = strchr(w + 1, ' '))
+                if (w[1] != ' ' && (int)strlen(w + 1) >= g_menu.jlen &&
+                    ieq_prefix(w + 1, g_menu.jump, g_menu.jlen)) {
+                    g_menu.sel = i;
+                    return UI_REQ_NONE;
+                }
+        }
         return UI_REQ_NONE;
     }
 
@@ -924,6 +1251,8 @@ static int help_build(void)
         n = help_add(HL_ENTRY, "double click", "Process details (phase 5)", n);
         n = help_add(HL_ENTRY, "wheel", "Scroll the panel under the pointer", n);
         n = help_add(HL_ENTRY, "header click", "Sort by that column (again: invert)", n);
+        n = help_add(HL_ENTRY, "left edge", "Mark / unmark (while the mark column shows)", n);
+        n = help_add(HL_ENTRY, "watch block", "Select that process in the list", n);
         n = help_add(HL_ENTRY, "bar / menus", "Click an item to run or choose it", n);
         n = help_add(HL_ENTRY, "Shift+drag", "Select text (most terminals)", n);
     } else {
@@ -1090,6 +1419,7 @@ void ui_draw(const snapshot_t *s)
     if (g_cols < UI_MIN_COLS || g_rows < UI_MIN_ROWS) {
         draw_too_small();
     } else {
+        layout_auto_watch(watch_count() > 0);
         layout_compute((rect_t){ 0, 0, g_cols, g_rows - 1 }, s);
         layout_draw(s, g_focus);
         cv_junctions();
@@ -1158,6 +1488,34 @@ static int panel_key(const snapshot_t *s, int key)
     return UI_REQ_NONE;
 }
 
+/*
+ * Process actions (Space, x, F9, [ ], f, w, Left/Right): the focused panel
+ * first if it is not the list and takes the key (the watch panel uses w),
+ * else the focused process list, else the first one in the layout.
+ */
+static int proc_action(const snapshot_t *s, int key)
+{
+    panel_t *fp = layout_panel(g_focus), *pp = NULL;
+    int i, r;
+
+    if (fp && fp->ops != &PANEL_PROCS && fp->ops->key) {
+        r = fp->ops->key(fp, s, key);
+        if (r >= 0)
+            return r;
+    }
+    if (fp && fp->ops == &PANEL_PROCS)
+        pp = fp;
+    for (i = 0; !pp && i < layout_npanels(); i++)
+        if (layout_panel(i)->ops == &PANEL_PROCS)
+            pp = layout_panel(i);
+    if (!pp) {
+        ui_message("there is no process list in this layout");
+        return UI_REQ_NONE;
+    }
+    r = pp->ops->key(pp, s, key);
+    return r > 0 ? r : UI_REQ_NONE;
+}
+
 static int sorted_msg(void)
 {
     ui_message("sort: %s %s", columns_sort_col()->title,
@@ -1191,6 +1549,46 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
     case A_FOCUS_NEXT:  cycle_focus(1); break;
     case A_FOCUS_PREV:  cycle_focus(-1); break;
     case A_PANEL:       return panel_key(s, key);
+    case A_PROC:        return proc_action(s, key);
+    case A_TREE:
+        g_tree = !g_tree;
+        refilter(s);
+        ui_message(g_tree ? "tree view (Left / Right collapse and expand)"
+                          : "flat list");
+        break;
+    case A_TREE_EXPAND:
+        if (!g_tree) {
+            ui_message("the tree view is off (t)");
+            break;
+        }
+        tree_expand_all();
+        refilter(s);
+        ui_message("every node expanded");
+        break;
+    case A_CLEAR_MARKS:
+        if (marks_count() > 0) {
+            ui_message("%d mark%s cleared", marks_count(),
+                       marks_count() == 1 ? "" : "s");
+            marks_clear();
+        } else {
+            ui_message("nothing is marked (Space marks)");
+        }
+        break;
+    case A_FORGET_DEAD:
+        {
+            int i, dead = 0;
+
+            for (i = 0; i < watch_count(); i++)
+                if (!watch_get(i)->alive)
+                    dead++;
+            watch_forget_dead();
+            if (dead)
+                ui_message("forgot %d exited process%s", dead,
+                           dead == 1 ? "" : "es");
+            else
+                ui_message("no exited watched process to forget");
+        }
+        break;
     case A_FILTER:
         snprintf(g_edit, sizeof g_edit, "%s", view_text());
         g_elen = g_ecur = (int)strlen(g_edit);
@@ -1379,7 +1777,7 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
     if (g_confirm.active) {
         if (!wheel) {
             g_confirm.active = 0;
-            ui_message("kill cancelled");
+            ui_message("signal cancelled");
         }
         return UI_REQ_NONE;
     }
@@ -1451,19 +1849,16 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
         return handle_mouse(s, term_mouse(), delay);
 
     if (g_confirm.active) {
-        int pid = g_confirm.pid;
-
         g_confirm.active = 0;
         if (key == 'y' || key == 'Y') {
-            if (proc_signal_checked(pid, g_confirm.starttime, SIGTERM) == 0)
-                ui_message("SIGTERM sent to %d", pid);
-            else if (errno == ESRCH)
-                ui_message("process %d is gone or was replaced, cancelled", pid);
+            if (g_confirm.multi && marks_count() == 0)
+                ui_message("the marked processes are gone, cancelled");
             else
-                ui_message("kill(%d) failed: %s", pid, strerror(errno));
-        } else {
-            ui_message("kill cancelled");
+                send_signal(g_confirm.sig, g_confirm.pid, g_confirm.starttime,
+                            g_confirm.comm);
+            return UI_REQ_REFRESH;
         }
+        ui_message("signal cancelled");
         return UI_REQ_NONE;
     }
 

@@ -27,6 +27,7 @@ static node_t g_nodes[MAX_NODES];
 static int g_nnodes, g_root = -1;
 static panel_t g_panels[LAYOUT_MAX_PANELS];
 static int g_npanels;
+static int g_slot = -1;     /* built-in layout: the topmem/watch panel */
 
 static const char DEFAULT_LAYOUT[] =
     "vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))";
@@ -34,6 +35,37 @@ static const char DEFAULT_LAYOUT[] =
 const char *layout_default(void)
 {
     return DEFAULT_LAYOUT;
+}
+
+/*
+ * Why a slot and not two built-in layouts: the panels keep their state
+ * (the process list selection and scroll, the focus index) when the watch
+ * list fills or empties, and nothing is parsed or allocated at run time.
+ */
+int layout_auto_watch(int on)
+{
+    panel_t *p;
+    const panel_ops_t *want = on ? &PANEL_WATCH : &PANEL_TOPMEM;
+
+    if (g_slot < 0 || g_panels[g_slot].ops == want)
+        return 0;
+    p = &g_panels[g_slot];
+    memset(p, 0, sizeof *p);
+    p->ops = want;
+    p->sel_pid = -1;
+    return 1;
+}
+
+int layout_shows_watch(void)
+{
+    int i;
+
+    if (g_slot >= 0)
+        return 1;
+    for (i = 0; i < g_npanels; i++)
+        if (g_panels[i].ops == &PANEL_WATCH)
+            return 1;
+    return 0;
 }
 
 int layout_npanels(void)
@@ -227,9 +259,10 @@ static int parse_node(parser_t *ps, int depth)
 int layout_parse(const char *expr, char *err, size_t errcap)
 {
     parser_t ps;
-    int root;
+    int root, builtin = !expr || !*expr;
 
-    if (!expr || !*expr)
+    g_slot = -1;
+    if (builtin)
         expr = DEFAULT_LAYOUT;
     ps.src = expr;
     ps.pos = 0;
@@ -253,6 +286,13 @@ int layout_parse(const char *expr, char *err, size_t errcap)
         return -1;
     }
     g_root = root;
+    if (builtin) {
+        int i;
+
+        for (i = 0; i < g_npanels; i++)
+            if (g_panels[i].ops == &PANEL_TOPMEM)
+                g_slot = i;
+    }
     return 0;
 }
 

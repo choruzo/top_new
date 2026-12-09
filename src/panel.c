@@ -7,6 +7,7 @@
 
 static const panel_ops_t *const KINDS[] = {
     &PANEL_HEADER, &PANEL_CPU, &PANEL_MEM, &PANEL_TOPMEM, &PANEL_PROCS,
+    &PANEL_WATCH,
 };
 
 const panel_ops_t *panel_find(const char *name, size_t len)
@@ -22,5 +23,5 @@ const panel_ops_t *panel_find(const char *name, size_t len)
 
 const char *panel_names(void)
 {
-    return "header cpu mem topmem procs";
+    return "header cpu mem topmem procs watch";
 }

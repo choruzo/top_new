@@ -51,6 +51,9 @@ enum {
     ROLE_STATE_RUN,
     ROLE_STATE_BAD,     /* D and Z                                 */
     ROLE_STATE_STOP,
+    ROLE_MARK,          /* marked processes (Space)                */
+    ROLE_WATCHED,       /* watched-process indicator               */
+    ROLE_TREE,          /* tree lines in the command column        */
     ROLE_COUNT
 };
 
