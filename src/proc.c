@@ -583,3 +583,17 @@ void proc_sort(proc_list_t *l, int key)
         return;
     qsort(l->items, l->n, sizeof *l->items, cmp_thunk);
 }
+
+/* Phase 3 contract stubs (to be implemented by the data side). */
+int proc_renice_checked(int pid, unsigned long long starttime, int nice)
+{
+    (void)pid; (void)starttime; (void)nice;
+    errno = ENOSYS;
+    return -1;
+}
+
+int proc_count_fds(int pid)
+{
+    (void)pid;
+    return -1;
+}

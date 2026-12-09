@@ -34,6 +34,11 @@ int view_hide_kthreads(void);
 void view_set_cmdline(int on);
 int view_cmdline(void);
 
+/* Only processes in the watch list (watch.h): mtop -p in batch mode and a
+ * UI toggle. Phase 3. */
+void view_set_only_watched(int on);
+int view_only_watched(void);
+
 /* Any filter that can hide processes is active. */
 int view_filtered(void);
 

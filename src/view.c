@@ -180,3 +180,8 @@ void view_free(void)
     g_idx = NULL;
     g_n = g_cap = 0;
 }
+
+/* Phase 3 contract stub: the data side adds the filter to view_build(). */
+static int only_watched;
+void view_set_only_watched(int on) { only_watched = on; }
+int view_only_watched(void) { return only_watched; }

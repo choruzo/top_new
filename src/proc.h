@@ -20,6 +20,7 @@ typedef struct {
     char state;
     uid_t uid;
     long priority, nice;
+    int nthreads;                         /* stat field 20 (phase 3)  */
     unsigned long long utime, stime;      /* cumulative ticks       */
     unsigned long long starttime;         /* ticks since boot       */
     unsigned long long vsize;             /* bytes                  */
@@ -79,6 +80,17 @@ unsigned long long proc_starttime(int pid);
  * vanished or replaced process gives ESRCH.
  */
 int proc_signal_checked(int pid, unsigned long long starttime, int sig);
+
+/*
+ * setpriority() to nice, with the same starttime check. Returns 0, or -1 and
+ * errno (ESRCH if gone or replaced, EACCES/EPERM when not allowed, e.g. an
+ * unprivileged user lowering the nice value).
+ */
+int proc_renice_checked(int pid, unsigned long long starttime, int nice);
+
+/* Number of open descriptors (entries of /proc/<pid>/fd), -1 if unreadable.
+ * Not part of the per-frame scan: only called for watched processes. */
+int proc_count_fds(int pid);
 
 /*
  * Walk /proc, read every numeric PID and fill l. Also counts task states.

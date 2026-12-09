@@ -415,7 +415,8 @@ temporal que usa el `qsort()` de glibc al ordenar (ya estaban en v0.3).
 
 - **Vista de árbol** (`t`) con el `ppid` que ya se lee. Se pliega y despliega
   con `←`/`→`.
-- **Menú de señales** (`k`), manteniendo la comprobación de `starttime`.
+- **Menú de señales** (`F9`, como htop; `k` sigue siendo «subir»), manteniendo
+  la comprobación de `starttime`. `x` envía SIGTERM con confirmación.
 - **Renice** (`[`/`]`).
 - **Marcar varios** (`espacio`) y aplicar una acción a todos.
 - **Seguimiento de PIDs**:
@@ -568,7 +569,7 @@ Cada uno es un panel que se puede poner en cualquier hueco de la distribución:
 | `H` | mostrar hilos |
 | `Enter` | detalle del proceso |
 | `espacio` | marcar o desmarcar |
-| `k` | menú de señales |
+| `F9` | menú de señales (`k` se queda para moverse) |
 | `x` | SIGTERM rápido (con confirmación) |
 | `[` `]` | renice |
 | `f` | fijar la selección al proceso |

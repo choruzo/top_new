@@ -18,6 +18,8 @@
 #include "term.h"
 #include "ui.h"
 #include "util.h"
+#include "view.h"
+#include "watch.h"
 
 #define VERSION "0.5-dev"
 
@@ -50,6 +52,9 @@ static void usage(FILE *out)
         "  -u USER          only show processes of USER (name or numeric uid)\n"
         "  --cmdline        show the full command line instead of the process name\n"
         "  --hide-kthreads  hide kernel threads\n"
+        "  --tree           start in tree view\n"
+        "  -p PID[,PID...]  watch these processes (in batch mode, list only them)\n"
+        "  --watch-name STR also watch processes whose name contains STR\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
@@ -122,6 +127,47 @@ static int run_bench(long frames)
 /* Collect a frame with only the data the UI shows, then let it sort. */
 static unsigned g_need;
 
+/*
+ * Fill the watch list from watch_pids / watch_name. A PID that does not
+ * exist is an error, like an unknown user. In batch mode the list shows
+ * only the watched processes.
+ */
+static int setup_watch(const config_t *cfg, int batch)
+{
+    const char *q = cfg->watch_pids;
+
+    while (*q) {
+        char *end;
+        long pid;
+        unsigned long long st;
+
+        while (*q == ',' || *q == ' ')
+            q++;
+        if (!*q)
+            break;
+        pid = strtol(q, &end, 10);
+        if (end == q || pid <= 0 || pid > 0x7fffffffL) {
+            fprintf(stderr, "mtop: -p: bad PID list '%s'\n", cfg->watch_pids);
+            return -1;
+        }
+        q = end;
+        st = proc_starttime((int)pid);
+        if (st == 0) {
+            fprintf(stderr, "mtop: -p: no such process %ld\n", pid);
+            return -1;
+        }
+        if (watch_add((int)pid, st, NULL) < 0) {
+            fprintf(stderr, "mtop: -p: at most %d processes can be watched\n",
+                    WATCH_MAX);
+            return -1;
+        }
+    }
+    watch_set_name(cfg->watch_name);
+    if (batch && (cfg->watch_pids[0] || cfg->watch_name[0]))
+        view_set_only_watched(1);
+    return 0;
+}
+
 static void collect(snapshot_t *snap)
 {
     g_need = ui_needs();
@@ -131,6 +177,9 @@ static void collect(snapshot_t *snap)
     /* drop command lines of processes that are gone, before the UI asks
      * for the visible ones */
     cmdline_gc(snap->procs, snap->nprocs);
+    /* samples for watched processes, before the view (which can filter on
+     * the watch list) is rebuilt */
+    watch_update(snap);
     ui_snapshot_ready(snap);
 }
 
@@ -228,7 +277,7 @@ int main(int argc, char **argv)
     enum {
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
-        OPT_HIDE_KTHREADS
+        OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
@@ -243,6 +292,9 @@ int main(int argc, char **argv)
         { "sort",       required_argument, NULL, OPT_SORT       },
         { "cmdline",    no_argument,       NULL, OPT_CMDLINE    },
         { "hide-kthreads", no_argument,    NULL, OPT_HIDE_KTHREADS },
+        { "tree",       no_argument,       NULL, OPT_TREE       },
+        { "pid",        required_argument, NULL, 'p'            },
+        { "watch-name", required_argument, NULL, OPT_WATCH_NAME },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
@@ -250,7 +302,9 @@ int main(int argc, char **argv)
     const char *proc_root_arg = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
-    const char *opt_user = NULL;
+    const char *opt_user = NULL, *opt_watch_name = NULL;
+    char opt_pids[256] = "";
+    int opt_tree = 0;
     int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
@@ -261,12 +315,20 @@ int main(int argc, char **argv)
     int batch = 0, opt;
     snapshot_t snap;
 
-    while ((opt = getopt_long(argc, argv, "bd:n:u:hV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "bd:n:u:p:hV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
         case 'u': opt_user = optarg; break;
+        case 'p':
+            /* -p can be repeated: -p 1 -p 2 is -p 1,2 */
+            if (opt_pids[0] && strlen(opt_pids) + 1 < sizeof opt_pids)
+                strcat(opt_pids, ",");
+            strncat(opt_pids, optarg, sizeof opt_pids - strlen(opt_pids) - 1);
+            break;
+        case OPT_TREE: opt_tree = 1; break;
+        case OPT_WATCH_NAME: opt_watch_name = optarg; break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
@@ -305,6 +367,10 @@ int main(int argc, char **argv)
         (opt_cmdline && apply_opt(&cfg, "--cmdline", "cmdline", "on") != 0) ||
         (opt_hide_kthreads &&
          apply_opt(&cfg, "--hide-kthreads", "hide_kthreads", "on") != 0) ||
+        (opt_tree && apply_opt(&cfg, "--tree", "tree", "on") != 0) ||
+        (opt_pids[0] && apply_opt(&cfg, "-p", "watch_pids", opt_pids) != 0) ||
+        (opt_watch_name &&
+         apply_opt(&cfg, "--watch-name", "watch_name", opt_watch_name) != 0) ||
         (opt_delay && apply_opt(&cfg, "-d", "delay", opt_delay) != 0) ||
         (opt_ascii && apply_opt(&cfg, "--ascii", "ascii", "on") != 0) ||
         (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
@@ -333,6 +399,8 @@ int main(int argc, char **argv)
     }
     if (bench_draw > 0)
         return run_bench_draw(bench_draw);
+    if (setup_watch(&cfg, batch) != 0)
+        return 2;
 
     snapshot_init(&snap);
 
@@ -349,6 +417,7 @@ int main(int argc, char **argv)
         }
         ui_free();
         snapshot_free(&snap);
+        watch_free();
         cmdline_free();
         user_cache_free();
         return 0;
@@ -513,6 +582,7 @@ int main(int argc, char **argv)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    watch_free();
     user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
     return 0;
