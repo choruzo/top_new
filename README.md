@@ -116,7 +116,8 @@ MTOP_PROC_ROOT=/tmp/fakeproc ./mtop --bench 20
 
 Las fixtures de `tests/fixtures/` son árboles de `/proc` mínimos: `basic`,
 `oldkernel` (sin `MemAvailable`) y `vanishing` (procesos que desaparecen entre
-lecturas).
+lecturas). `cores` guarda dos versiones de `stat` para los tests unitarios de
+CPU por núcleo.
 
 ## Teclas
 

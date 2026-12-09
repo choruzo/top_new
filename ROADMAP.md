@@ -251,8 +251,9 @@ paralelo y no se toca aquí:
 - [x] **Pruebas**: `tests/unit/test_config.c` y `tests/unit/test_cores.c`
   integrados en `make test`, con las fixtures `tests/fixtures/cores/{a,b}`
   para el primer frame y el caso de hotplug (desaparecen `cpu1` y `cpu3`).
-- [x] **Rendimiento**: los deltas por núcleo no empeoran `--bench` (se midió
-  contra `main`; ver la tabla de la entrega).
+- [x] **Rendimiento**: los deltas por núcleo no empeoran `--bench`; medido con
+  `--bench 20` y `time`, el tiempo de CPU de main y de esta rama queda dentro
+  del ruido de la máquina.
 
 Pendiente en la parte de interfaz: árbol de divisiones, paneles `cpu`, `mem`,
 `topmem`, `procs` y `header`, tabla de columnas, foco con `Tab`, capa de
