@@ -46,6 +46,9 @@ static void usage(FILE *out)
         "  --columns LIST   process columns, e.g. \"pid user cpu mem res state time command\"\n"
         "  --sort COL       sort column (pid user pri ni virt res shr state cpu mem\n"
         "                   time command); '-' prefix descends, '+' ascends\n"
+        "  -u USER          only show processes of USER (name or numeric uid)\n"
+        "  --cmdline        show the full command line instead of the process name\n"
+        "  --hide-kthreads  hide kernel threads\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
@@ -187,7 +190,8 @@ int main(int argc, char **argv)
 {
     enum {
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
-        OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT
+        OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
+        OPT_HIDE_KTHREADS
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
@@ -200,6 +204,8 @@ int main(int argc, char **argv)
         { "layout",     required_argument, NULL, OPT_LAYOUT     },
         { "columns",    required_argument, NULL, OPT_COLUMNS    },
         { "sort",       required_argument, NULL, OPT_SORT       },
+        { "cmdline",    no_argument,       NULL, OPT_CMDLINE    },
+        { "hide-kthreads", no_argument,    NULL, OPT_HIDE_KTHREADS },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
@@ -207,7 +213,8 @@ int main(int argc, char **argv)
     const char *proc_root_arg = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
-    int opt_ascii = 0, opt_no_mouse = 0;
+    const char *opt_user = NULL;
+    int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
     char err[2048];
@@ -217,11 +224,12 @@ int main(int argc, char **argv)
     int batch = 0, opt;
     snapshot_t snap;
 
-    while ((opt = getopt_long(argc, argv, "bd:n:hV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "bd:n:u:hV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
+        case 'u': opt_user = optarg; break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
@@ -234,6 +242,8 @@ int main(int argc, char **argv)
         case OPT_LAYOUT: opt_layout = optarg; break;
         case OPT_COLUMNS: opt_columns = optarg; break;
         case OPT_SORT: opt_sort = optarg; break;
+        case OPT_CMDLINE: opt_cmdline = 1; break;
+        case OPT_HIDE_KTHREADS: opt_hide_kthreads = 1; break;
         default: usage(stderr); return 1;
         }
     }
@@ -254,6 +264,10 @@ int main(int argc, char **argv)
         (opt_layout && apply_opt(&cfg, "--layout", "layout", opt_layout) != 0) ||
         (opt_columns && apply_opt(&cfg, "--columns", "columns", opt_columns) != 0) ||
         (opt_sort && apply_opt(&cfg, "--sort", "sort", opt_sort) != 0) ||
+        (opt_user && apply_opt(&cfg, "-u", "user", opt_user) != 0) ||
+        (opt_cmdline && apply_opt(&cfg, "--cmdline", "cmdline", "on") != 0) ||
+        (opt_hide_kthreads &&
+         apply_opt(&cfg, "--hide-kthreads", "hide_kthreads", "on") != 0) ||
         (opt_delay && apply_opt(&cfg, "-d", "delay", opt_delay) != 0) ||
         (opt_ascii && apply_opt(&cfg, "--ascii", "ascii", "on") != 0) ||
         (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
