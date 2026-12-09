@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Render a `tmux capture-pane -e -p` dump (SGR colours) to a PNG."""
+"""Render a `tmux capture-pane -e -p` dump (SGR colours) to a PNG.
+
+usage: ansi2png.py DUMP PNG COLS ROWS [light]
+"""
 import re
 import sys
 import unicodedata
@@ -152,4 +155,9 @@ def main(src, dst, cols, nrows):
 
 
 if __name__ == "__main__":
+    # optional 5th argument "light": a light terminal (dark text on white),
+    # for themes that leave the terminal's default colours in place
+    if len(sys.argv) > 5 and sys.argv[5] == "light":
+        BG = (250, 250, 247)
+        FG = (40, 42, 46)
     main(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))

@@ -42,12 +42,23 @@ presión).
 ![Distribución server](docs/screenshots/layout-server.png)
 ![Distribución laptop](docs/screenshots/layout-laptop.png)
 
+Pantalla de configuración (`S` o `F2`): a la izquierda el árbol de la
+distribución y las pestañas de columnas, colores y opciones; a la derecha,
+la distribución real, que cambia al momento. `W` guarda en `mtoprc`.
+
+![Pantalla de configuración](docs/screenshots/setup.png)
+
+Tema `light`, para terminales con fondo claro.
+
+![Tema claro](docs/screenshots/theme-light.png)
+
 Modo ASCII para la consola de Linux (`--ascii`).
 
 ![Modo ASCII](docs/screenshots/ascii.png)
 
 Las capturas salen de `tmux capture-pane -e` convertidas con
-`scripts/ansi2png.py` (Python 3 y Pillow).
+`scripts/ansi2png.py` (Python 3 y Pillow; con `light` como quinto argumento
+simula una terminal de fondo claro).
 
 ## Compilar y ejecutar
 
