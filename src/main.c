@@ -19,7 +19,7 @@
 #include "ui.h"
 #include "util.h"
 
-#define VERSION "0.4"
+#define VERSION "0.5-dev"
 
 /*
  * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
