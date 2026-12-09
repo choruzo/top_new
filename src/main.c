@@ -531,8 +531,8 @@ int main(int argc, char **argv)
     if (opt_guard) {
         int rc;
 
-        if (guard_count() == 0) {
-            fprintf(stderr, "mtop: --guard needs at least one rule\n");
+        if (guard_count() == 0 && !guard_child_pid()) {
+            fprintf(stderr, "mtop: --guard needs at least one rule or a command\n");
             return 1;
         }
         rc = guard_run_headless(cfg.guard_ttl);
