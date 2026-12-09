@@ -18,7 +18,7 @@ DEBUG_OBJ := $(patsubst src/%.c,build/debug/%.o,$(SRC))
 # Unit tests are small C programs with their own main(), linked against the
 # modules under test. `make test BIN=./mtop-debug` builds them with the same
 # sanitizer flags and in a separate directory so the two builds never clash.
-UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/snapshot.c
+UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/snapshot.c src/cmdline.c
 ifeq ($(TESTBIN),mtop-debug)
 UNIT_CFLAGS := $(CFLAGS) $(DEBUG_CFLAGS) -Isrc
 UNIT_DIR := build/unit-debug
@@ -26,7 +26,8 @@ else
 UNIT_CFLAGS := $(CFLAGS) -Isrc
 UNIT_DIR := build/unit
 endif
-UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores $(UNIT_DIR)/test_proc
+UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
+             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -62,6 +63,10 @@ $(UNIT_DIR)/test_cores: tests/unit/test_cores.c $(UNIT_SRC) $(UNIT_HDRS)
 $(UNIT_DIR)/test_proc: tests/unit/test_proc.c src/proc.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_proc.c src/proc.c src/util.c
+
+$(UNIT_DIR)/test_cmdline: tests/unit/test_cmdline.c src/cmdline.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_cmdline.c src/cmdline.c src/util.c
 
 test: $(TESTBIN) $(UNIT_BINS)
 	@BIN="$(TESTBIN)" sh tests/run.sh
