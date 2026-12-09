@@ -270,11 +270,26 @@ detach_failed:
  * still match before a remote process is exposed or signalled. */
 static int same_executable(int pid, unsigned long long starttime)
 {
-    char path[64]; struct stat ours, theirs;
+    char path[64], executable[MTOP_PATH_MAX]; struct stat ours, theirs, owner;
     if (guard_pid_protected(pid) || !starttime || !proc_root_is_procfs() || proc_starttime(pid) != starttime) return 0;
+    snprintf(path, sizeof path, "/proc/%d", pid);
+    if (stat(path, &owner) || owner.st_uid != getuid()) return 0;
     snprintf(path, sizeof path, "/proc/%d/exe", pid);
-    return !stat("/proc/self/exe", &ours) && !stat(path, &theirs) &&
-           ours.st_dev == theirs.st_dev && ours.st_ino == theirs.st_ino;
+    if (stat("/proc/self/exe", &ours) || stat(path, &theirs)) return 0;
+    if (ours.st_dev == theirs.st_dev && ours.st_ino == theirs.st_ino) return 1;
+    /* A rebuild or upgrade replaces the inode while a detached guard is
+     * still alive. Recognise the canonical binaries as well, requiring
+     * both the executable basename and comm, not comm alone. */
+    ssize_t n = readlink(path, executable, sizeof executable - 1);
+    if (n <= 0 || (size_t)n >= sizeof executable - 1) return 0;
+    executable[n] = 0;
+    static const char deleted[] = " (deleted)";
+    if ((size_t)n >= sizeof deleted - 1 && !strcmp(executable + n - (sizeof deleted - 1), deleted))
+        executable[n - (sizeof deleted - 1)] = 0;
+    const char *name = strrchr(executable, '/'); name = name ? name + 1 : executable;
+    if (strcmp(name, "mtop") && strcmp(name, "mtop-debug")) return 0;
+    proc_t p;
+    return !read_one_proc_ex(pid, &p, 0) && p.starttime == starttime && !strcmp(p.comm, name) && !(p.flags & PROC_F_KTHREAD);
 }
 typedef struct { guard_remote_t remote; unsigned long long start; int dry_run; double interval; } state_t;
 static int read_state(int dir, int pid, state_t *out)

@@ -283,6 +283,23 @@ static void detach_tests(void)
         n = guard_remote_list(remotes, 8); check(n == 0, "detached state removed on exit");
     }
     guard_clear();
+    /* A different inode with the canonical executable name remains
+     * recognisable after replacing/rebuilding the original binary. */
+    snprintf(path, sizeof path, "%s/probe", root); assert(!mkdir(path, 0700));
+    char command[16384], probe[8192];
+    snprintf(probe, sizeof probe, "%s/probe/mtop", root);
+    snprintf(command, sizeof command, "cp /proc/%d/exe %s", getpid(), probe); assert(system(command) == 0);
+    char *args[] = {probe, "--remote-probe", NULL};
+    int copied = guard_spawn(args, err, sizeof err); check(copied > 0, "launch copied mtop image");
+    if (copied > 0) {
+        snprintf(path, sizeof path, "%s/mtop/%d.guard", root, copied);
+        FILE *copy_state = fopen(path, "w"); assert(copy_state); assert(!chmod(path, 0600));
+        fprintf(copy_state, "pid=%d\nstarttime=%llu\n", copied, proc_starttime(copied)); fclose(copy_state);
+        check(!guard_remote_stop(copied, err, sizeof err), "remote stop recognises another mtop image inode");
+        for (int i = 0; i < 100 && !guard_child_reaped(text, sizeof text); i++) poll(NULL, 0, 10);
+        check(guard_child_status() == 143, "copied guard was stopped");
+        guard_remote_list(remotes, 8); check(access(path, F_OK) < 0, "copied guard stale state removed");
+    }
     /* A state file pointing to a process we own, but not to mtop, is stale. */
     snprintf(path, sizeof path, "%s/mtop/%d.guard", root, owned);
     FILE *f = fopen(path, "w"); assert(f); chmod(path, 0600);
@@ -312,8 +329,9 @@ static void spawn_tests(void)
     char output[128]; check(slurp(guard_child_log(), output, sizeof output) > 0 && strstr(output, "child-output"), "child output redirected to log");
     unlink(guard_child_log());
 }
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--remote-probe")) { sleep(3); return 0; }
     char template[] = "/tmp/mtop-guard-unit-XXXXXX", cmd[8192];
     char *dir = mkdtemp(template); assert(dir); snprintf(root, sizeof root, "%s", dir);
     snprintf(cmd, sizeof cmd, "cp -R tests/fixtures/guard/. %s", root); assert(system(cmd) == 0);

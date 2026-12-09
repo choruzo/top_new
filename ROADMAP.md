@@ -644,7 +644,9 @@ El TTL no mata automáticamente al comando lanzado: limita al vigilante.
 El desprendido confirma la creación del estado antes de retirar las reglas
 del padre. Directorio privado, ficheros 0600, `O_NOFOLLOW`, escritura por
 renombrado y registro acotado a las últimas 200 líneas. El listado y la parada
-validan PID, `starttime` y el mismo ejecutable; los estados obsoletos se borran.
+validan propietario, PID, `starttime` y el ejecutable mtop
+(misma imagen o nombres canónicos `mtop`/`mtop-debug`, incluso tras reemplazar
+el binario); los estados obsoletos se borran.
 El reenganche recupera el texto de las reglas y preserva `dry-run`, pero
 reinicia la histéresis y el historial de disparos. **No se desprende mientras
 haya un comando lanzado vivo**: el nuevo proceso no puede heredar su
