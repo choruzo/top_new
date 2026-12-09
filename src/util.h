@@ -44,6 +44,13 @@ const char *user_of(uid_t uid);
 void user_cache_free(void);
 
 /*
+ * Resolve config_t.user to a uid once (name via getpwnam_r, or a decimal
+ * uid). Returns 0 on success, -1 when the name does not exist or the number
+ * is malformed/out of range. An empty string is not a valid user (-1).
+ */
+int user_lookup(const char *name_or_uid, uid_t *out);
+
+/*
  * Base directory for all /proc access. It defaults to /proc and is
  * overridden by proc_root_set() (--proc-root) or, lazily, by the
  * MTOP_PROC_ROOT environment variable.

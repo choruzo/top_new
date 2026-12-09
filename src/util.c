@@ -6,6 +6,7 @@
 #include "util.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <stdarg.h>
@@ -271,4 +272,37 @@ void user_cache_free(void)
     g_unames = NULL;
     g_nunames = 0;
     g_capunames = 0;
+}
+
+/*
+ * Resolve a user name or a numeric uid once, so the UI can turn
+ * config_t.user into a uid_t and then filter by comparing uids. Accepts only
+ * a complete decimal number or an existing account; no validation that the
+ * account "should" be there (config.c deliberately allows any string).
+ */
+int user_lookup(const char *name_or_uid, uid_t *out)
+{
+    struct passwd pw, *res = NULL;
+    char buf[1024];
+
+    if (!name_or_uid || !*name_or_uid || !out)
+        return -1;
+
+    if (is_all_digits(name_or_uid)) {
+        char *end;
+        unsigned long v;
+
+        errno = 0;
+        v = strtoul(name_or_uid, &end, 10);
+        if (errno == ERANGE || *end != '\0' ||
+            v > (unsigned long)(uid_t)-1)
+            return -1;
+        *out = (uid_t)v;
+        return 0;
+    }
+
+    if (getpwnam_r(name_or_uid, &pw, buf, sizeof buf, &res) != 0 || !res)
+        return -1;
+    *out = pw.pw_uid;
+    return 0;
 }

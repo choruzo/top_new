@@ -27,7 +27,7 @@ UNIT_CFLAGS := $(CFLAGS) -Isrc
 UNIT_DIR := build/unit
 endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
-             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline
+             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -67,6 +67,10 @@ $(UNIT_DIR)/test_proc: tests/unit/test_proc.c src/proc.c src/util.c $(UNIT_HDRS)
 $(UNIT_DIR)/test_cmdline: tests/unit/test_cmdline.c src/cmdline.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_cmdline.c src/cmdline.c src/util.c
+
+$(UNIT_DIR)/test_util: tests/unit/test_util.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_util.c src/util.c
 
 test: $(TESTBIN) $(UNIT_BINS)
 	@BIN="$(TESTBIN)" sh tests/run.sh
