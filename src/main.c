@@ -184,12 +184,13 @@ static void collect(snapshot_t *snap)
 }
 
 /*
- * One more --bench-draw pass with a filter and/or the command-line mode:
- * the time to rebuild the view (what a keystroke in the filter costs) and
- * to draw a frame by differences after a refresh.
+ * One more --bench-draw pass with a filter, the command-line mode and/or
+ * the tree view: the time to rebuild the view (and the tree: what a
+ * keystroke in the filter costs) and to draw a frame by differences after
+ * a refresh.
  */
 static void bench_draw_mode(snapshot_t *snap, long frames, const char *label,
-                            const char *filter, int cmdline)
+                            const char *filter, int cmdline, int tree)
 {
     double view_ms = 0.0, draw_ms = 0.0, draw_max = 0.0;
     long i;
@@ -197,6 +198,7 @@ static void bench_draw_mode(snapshot_t *snap, long frames, const char *label,
     for (i = 0; i < frames; i++) {
         double t0 = mono(), ms;
 
+        ui_set_tree(NULL, tree);
         ui_set_filter(snap, filter, cmdline);
         view_ms += (mono() - t0) * 1000.0;
         collect(snap);
@@ -258,9 +260,11 @@ static int run_bench_draw(long frames)
            full_ms / (double)frames, full_max, full_bytes / (size_t)frames);
     printf("  diff redraw: mean %.3f ms, max %.3f ms, %zu bytes/frame\n",
            diff_ms / (double)frames, diff_max, diff_bytes / (size_t)frames);
-    bench_draw_mode(&snap, frames, "filter \"s\", names", "s", 0);
-    bench_draw_mode(&snap, frames, "filter \"s\", cmdline", "s", 1);
-    bench_draw_mode(&snap, frames, "no filter, cmdline", "", 1);
+    bench_draw_mode(&snap, frames, "filter \"s\", names", "s", 0, 0);
+    bench_draw_mode(&snap, frames, "filter \"s\", cmdline", "s", 1, 0);
+    bench_draw_mode(&snap, frames, "no filter, cmdline", "", 1, 0);
+    bench_draw_mode(&snap, frames, "tree view", "", 0, 1);
+    ui_set_tree(NULL, 0);
     ui_set_filter(&snap, "", 0);
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);

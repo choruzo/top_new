@@ -142,6 +142,7 @@ MTOP_PROC_ROOT=/tmp/fakeproc ./mtop --bench 20
 ```
 
 Las fixtures de `tests/fixtures/` son árboles de `/proc` mínimos: `basic`,
+`tree` (la misma con una jerarquía de `ppid` para la vista de árbol),
 `oldkernel` (sin `MemAvailable`) y `vanishing` (procesos que desaparecen entre
 lecturas). `cores` guarda dos versiones de `stat` para los tests unitarios de
 CPU por núcleo.
@@ -172,7 +173,6 @@ Lista de procesos:
 | `j` / `k` / flechas | mover la selección |
 | `PgUp` / `PgDn` | saltar una página |
 | `g` / `G` / `Home` / `End` | ir al principio / final |
-| `x` | matar el proceso seleccionado (pide confirmación, manda `SIGTERM`) |
 | `F6` | menú para elegir la columna de orden (elegir la actual invierte) |
 | `<` / `>` | ordenar por la columna anterior / siguiente |
 | `I` | invertir el orden |
@@ -183,6 +183,42 @@ Lista de procesos:
 | `c` | alternar nombre (`comm`) y línea de comandos completa |
 | `K` | ocultar / mostrar los hilos del kernel |
 
+Acciones sobre procesos (si hay procesos marcados, se aplican a **todos los
+marcados** en lugar de al seleccionado):
+
+| Tecla | Acción |
+|---|---|
+| `espacio` | marcar / desmarcar el proceso y bajar una fila |
+| `U` | quitar todas las marcas |
+| `x` | mandar `SIGTERM` (pide confirmación) |
+| `F9` | menú de señales; con un solo proceso el menú es la confirmación, con marcas pide `[y/N]` |
+| `[` / `]` | nice −1 (más prioridad; hace falta ser root) / nice +1, un paso por pulsación |
+| `f` | seguir el proceso: la selección se queda en él aunque cambie el orden; `f` otra vez, mover la selección o que muera lo suelta |
+| `w` | vigilar / dejar de vigilar el proceso (panel `watch`) |
+| `Supr` | olvidar los vigilados que ya terminaron |
+
+Vista de árbol:
+
+| Tecla | Acción |
+|---|---|
+| `t` | activar / desactivar el árbol (`--tree` o `tree = on` para empezar con él) |
+| `←` | plegar el nodo; si ya está plegado o no tiene hijos, ir al padre |
+| `→` | desplegar el nodo; si ya está desplegado, ir al primer hijo |
+| `*` | desplegar todo |
+
+En el árbol, la columna `COMMAND` lleva el prefijo `├─ └─ │` (en ASCII
+`` |- `- | ``) y un nodo plegado se marca con `+` (`├+`, o `+ ` delante de una
+raíz). El orden elegido se aplica entre hermanos. Con árboles muy profundos
+se omiten los niveles más externos para que el nombre conserve al menos la
+mitad de la columna. El modo batch también respeta `--tree`.
+
+Los procesos marcados se ven en amarillo con `●` (`*` en ASCII) en una
+columna a la izquierda, y los vigilados con `◆` (`w`). Esa columna solo
+aparece mientras hay algo marcado o vigilado. Las marcas se guardan por
+`(pid, starttime)` y las de procesos que terminan se borran solas en el
+siguiente refresco. Los resultados (y errores como `permission denied`,
+`process gone or replaced` o `not available`) salen en la línea de estado.
+
 Filtro (`/`): se escribe en la barra inferior y la lista se filtra mientras
 escribes. Es una subcadena sin distinguir mayúsculas (ASCII). `Enter` lo
 mantiene y vuelve a la lista, `Esc` lo borra; `Backspace`, `Supr`,
@@ -191,16 +227,17 @@ editan, y `↑`/`↓`/`PgUp`/`PgDn` siguen moviendo la lista. Con un filtro
 activo el título del panel muestra `filter: xyz  (n/total)`. La selección
 se conserva por PID mientras siga visible.
 
-Menús (`u`, `F6`): cajas centradas que se adaptan al tamaño de la terminal.
+Menús (`u`, `F6`, `F9`): cajas centradas que se adaptan al tamaño de la terminal.
 Flechas, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Enter` y `Esc`. Teclear
-letras salta al primer elemento que empieza por ellas (`j`/`k` mueven,
+letras salta al primer elemento que empieza por ellas, o si no hay
+ninguno al primero con una palabra que empiece por ellas (en `F9`, `9`
+o `K` llevan a `KILL`) (`j`/`k` mueven,
 salvo que ya estés tecleando un prefijo: dentro de 1 s también cuentan
 como letras).
 
-Teclas reservadas para fases futuras (solo muestran un aviso): `espacio`
-(marcar), `t` (árbol), `Enter` (detalle), `H` (hilos), `[`/`]` (renice),
-`f` (fijar), `w` (vigilar), `R` (regla), `D`, `S`/`F2` y `W`. `k` sigue
-siendo "subir" hasta que exista el menú de señales. Respecto a v0.3:
+Teclas reservadas para fases futuras (solo muestran un aviso): `Enter`
+(detalle), `H` (hilos), `R` (regla), `D`, `S`/`F2` y `W`. `k` es "subir"
+(como en vim) y el menú de señales va en `F9`, como en htop. Respecto a v0.3:
 `espacio` ya no pausa (ahora es `z`) y `r` ya no refresca (`Ctrl-L`).
 
 ### Ratón
@@ -212,6 +249,9 @@ Con el ratón activo (protocolo SGR 1006, `\e[?1000h\e[?1006h`):
 - rueda: desplaza 3 filas el panel que hay debajo del puntero;
 - clic en un panel: le da el foco;
 - clic en una cabecera de columna: ordena por ella; otro clic invierte;
+- clic en la columna de marcas (borde izquierdo de la lista, cuando se
+  ve): marca o desmarca esa fila;
+- clic en un bloque del panel `watch`: selecciona ese proceso en la lista;
 - clic en un elemento de un menú lo elige y fuera del menú lo cierra;
   clic en un atajo de la barra inferior lo ejecuta.
 
@@ -262,7 +302,7 @@ configuración):
 node  := split | panel
 split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
-panel := header | cpu | mem | topmem | procs
+panel := header | cpu | mem | topmem | procs | watch
 ```
 
 `vsplit` apila sus dos hijos (arriba y abajo) y `hsplit` los pone uno al
@@ -281,7 +321,25 @@ vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))
 | `cpu` | barra media y una barra con % por núcleo, en 1–4 columnas según el ancho y el número de núcleos | 16×2 |
 | `mem` | barras de RAM (usada + caché) y swap | 20×3 |
 | `topmem` | los procesos con más RSS, con barras relativas al mayor | 16×2 |
-| `procs` | la lista de procesos | 30×3 |
+| `procs` | la lista de procesos (o el árbol) | 30×3 |
+| `watch` | los procesos vigilados: nombre, PID, estado (`alive` o `exited at HH:MM:SS`) y sparklines de CPU, RSS, hilos y descriptores con el último valor | 20×2 |
+
+Con la distribución por defecto, el hueco de `topmem` muestra `watch`
+mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
+`--watch-name`, o al pulsar `w`) y vuelve a `topmem` cuando se vacía. Es un
+solo panel que cambia de tipo, así que la lista conserva selección y foco.
+Una distribución propia sin `watch` funciona igual: `w` marca la fila como
+vigilada y un aviso recuerda que hace falta el panel para ver el historial.
+
+El panel `watch` se adapta a su tamaño: cuatro líneas de métricas por
+proceso, dos líneas de dos métricas si es ancho (≥ 64 columnas), menos
+métricas si falta alto y, al final, una línea por proceso con la CPU. Las
+sparklines usan `▁▂▃▄▅▆▇█` (en ASCII ` .:-=+*#`); la CPU va de 0 al máximo
+de la ventana (mínimo 5 %) y RSS, hilos y descriptores del mínimo al máximo,
+para que una fuga lenta se note. Cuando un vigilado termina, la línea de
+estado lo avisa y su bloque queda en gris hasta `Supr`. Con el foco en el
+panel, `↑`/`↓` eligen bloque (y seleccionan el proceso en la lista) y `w`
+deja de vigilar el elegido.
 
 Los mínimos incluyen la fila de título. Si un panel no llega a su mínimo
 se pliega a su título; por debajo de 40×10 se muestra
@@ -461,7 +519,6 @@ arrancar. A partir del segundo frame todo son deltas reales.
 
 ## Limitaciones (a propósito, para la primera versión)
 
-- Sin vista de árbol (`/proc/<pid>/stat` da el `ppid`, es fácil añadirlo).
 - Sin hilos: se muestra el proceso, no cada `task`.
 - Sin cgroups ni detección de contenedores.
 - Sin I/O por proceso (`/proc/<pid>/io`).
@@ -492,6 +549,8 @@ datos y dibujo:
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
+| `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |
+| `src/panel_watch.c` | el panel `watch`: bloques con sparklines de los vigilados. |
 | `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos, solo vigilados) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
 | `src/tree.c/.h` | orden en profundidad sobre la vista para la vista de árbol: raíces cuando falta el padre (o `ppid` 0), orden de hermanos de la vista, plegado por `(pid, starttime)`, profundidad, marca de último hijo y bits de continuación. Sin acceso a `/proc`. |
 | `src/watch.c/.h` | lista fija de procesos vigilados, identificados por `(pid, starttime)`, con historial circular de CPU, RSS, hilos y descriptores, detección de muerte con aviso, regla por nombre y lista de ignorados. |

@@ -470,6 +470,67 @@ casos batch `basic-watch` y `basic-threads`. Pasan con `make test` y con
   - Aviso cuando un vigilado muere, con su código de salida si es hijo, o al
     menos la hora.
 
+### Estado de la fase 3: interfaz
+
+Hecho en la rama de interfaz, contra los contratos de la fase 3 y probado
+después del merge con las implementaciones reales de `tree.c`, `watch.c`,
+`sigtab.c` y renice:
+
+- [x] vista de árbol con `t` (estado inicial de `--tree`/`tree = on`): el
+  panel de procesos recorre `tree_row()` en lugar de la vista y la columna
+  `COMMAND` lleva el prefijo `├─ └─ │` (ASCII `` |- `- | ``) a partir de
+  `depth`, `last` y `cont`; un nodo plegado se marca con `+`. `←` pliega o
+  va al padre, `→` despliega o baja al primer hijo, `*` despliega todo. Con
+  árboles muy profundos se omiten los niveles externos para dejar al menos
+  media columna al nombre. El modo batch respeta `--tree`;
+- [x] filas abstraídas (`procs_rows()`/`procs_row()`/`procs_row_of()`), de
+  modo que selección por PID, desplazamiento, rueda y clics son el mismo
+  código en lista plana y en árbol;
+- [x] marcas con `espacio` en `src/marks.c` (tabla fija de 256 por
+  `(pid, starttime)`), `U` las quita, se purgan tras cada recolección con
+  búsqueda binaria mientras la foto sigue en orden de PID; columna de
+  marcas `●`/`*` (y `◆`/`w` para vigilados) que solo aparece cuando hace
+  falta; clic en ella marca;
+- [x] `x`, `F9` y `[`/`]` se aplican a todos los marcados si hay alguno
+  (la confirmación dice «N marked processes»); el menú de señales sale de
+  `sig_table()` y reutiliza la maquinaria de menús (teclado, ratón y salto
+  por palabra: `K` lleva a `KILL`); errores `EPERM`/`EACCES`, `ESRCH` y
+  `ENOSYS` como texto en la línea de estado;
+- [x] `f` sigue un proceso por `(pid, starttime)`: recupera la selección
+  tras cada reordenación o refresco, se suelta con `f`, al mover la
+  selección o cuando muere (con aviso); el título muestra `follow PID`;
+- [x] `w` y el panel `watch` (sparklines de CPU, RSS, hilos y
+  descriptores que se adaptan al rectángulo, bloque gris para los que
+  terminaron, `Supr` los olvida, clic o `↑`/`↓` seleccionan el proceso en
+  la lista); los avisos de `watch_take_event()` van a la línea de estado;
+- [x] distribución por defecto: el hueco de `topmem` es un panel que cambia
+  de tipo a `watch` mientras la lista de vigilados no está vacía
+  (`layout_auto_watch()`). Se eligió frente a dos distribuciones
+  integradas porque conserva el estado de los paneles (selección, foco) y
+  no reconstruye nada en tiempo de ejecución; una distribución propia no se
+  toca;
+- [x] ayuda, barra inferior y tabla de teclas del README salen de la misma
+  tabla (`src/keys.c`); las entradas reservadas de espacio, `t`, `[`/`]`,
+  `f` y `w` desaparecen;
+- [x] nueva fixture `tree` (la de `basic` con `ppid` jerárquicos, ya que en
+  `basic` cada proceso es su propio padre y el árbol sale plano) con los
+  casos `tree` y `tree-tree`; `basic-tree` se mantiene como caso de árbol
+  sin jerarquía; `--bench-draw` añade una pasada en árbol.
+
+Coste del dibujo (`--bench-draw 200`, 200×60, ~460 procesos reales,
+mediana de 3 ejecuciones, 2026-12-09):
+
+| Medida | Antes | Después |
+|---|---|---|
+| frame completo | 0.130 ms | 0.127 ms |
+| frame por diferencias | 0.135 ms | 0.130 ms |
+| árbol: reconstruir vista + árbol | — | 0.010 ms |
+| árbol: frame por diferencias | — | 0.142 ms |
+| 5000 procesos sintéticos: vista + árbol | — | 0.081 ms |
+
+Sin reservas nuevas por frame: marcas, seguimiento y prefijos usan búferes
+fijos o de pila, y el árbol reutiliza su array.
+
 ## Fase 4 — Vigilante con reglas (v0.6)
 
 Lo de "si un PID acapara X, matarlo", hecho con cuidado.

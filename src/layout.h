@@ -6,7 +6,7 @@
  *   node  := split | panel
  *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
  *   size  := INT "%" | INT | "auto"
- *   panel := "header" | "cpu" | "mem" | "topmem" | "procs"
+ *   panel := "header" | "cpu" | "mem" | "topmem" | "procs" | "watch"
  *
  * vsplit stacks its two children top and bottom, hsplit puts them side by
  * side (with a one-column separator). The size is that of the first child
@@ -29,6 +29,17 @@
 
 /* The built-in layout. */
 const char *layout_default(void);
+
+/*
+ * The built-in layout has one switchable slot: it shows `topmem` while the
+ * watch list is empty and `watch` otherwise. ui.c calls this before each
+ * layout pass; it does nothing for a layout the user wrote, and nothing
+ * when the slot already shows the right panel. Returns 1 if it switched.
+ */
+int layout_auto_watch(int on);
+
+/* A watch panel is in the layout or can appear in the switchable slot. */
+int layout_shows_watch(void);
 
 /*
  * Parse expr ("" or NULL = default) and create its panels. On a syntax

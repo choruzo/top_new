@@ -90,4 +90,8 @@ double ui_redraw_due(void);
  */
 void ui_set_filter(const snapshot_t *s, const char *text, int cmdline);
 
+/* Tree view on or off as the t key would, rebuilding if s is given (for
+ * --bench-draw). */
+void ui_set_tree(const snapshot_t *s, int on);
+
 #endif /* MTOP_UI_H */
