@@ -151,7 +151,7 @@ CPU por núcleo.
 
 El mapa de teclas está en una sola tabla (`src/keys.c`); la ayuda (`?`) y
 la barra inferior se generan a partir de ella. La barra cambia según el
-contexto (lista, línea de filtro, menú, ayuda) y, en terminales estrechas,
+contexto (lista, línea de filtro, formulario de reglas, menú, ayuda) y, en terminales estrechas,
 oculta primero los atajos menos importantes.
 
 Generales:
@@ -193,9 +193,39 @@ marcados** en lugar de al seleccionado):
 | `x` | mandar `SIGTERM` (pide confirmación) |
 | `F9` | menú de señales; con un solo proceso el menú es la confirmación, con marcas pide `[y/N]` |
 | `[` / `]` | nice −1 (más prioridad; hace falta ser root) / nice +1, un paso por pulsación |
-| `f` | seguir el proceso: la selección se queda en él aunque cambie el orden; `f` otra vez, mover la selección o que muera lo suelta |
-| `w` | vigilar / dejar de vigilar el proceso (panel `watch`) |
-| `Supr` | olvidar los vigilados que ya terminaron |
+| `f` | seguir el proceso: la selección se queda en él aunque cambie el orden; `f` otra vez, mover la selección o que muera lo suelta. En el árbol, si un antepasado plegado lo ocultaría, se despliega |
+| `w` | vigilar / dejar de vigilar el proceso (panel `watch`); con marcas, vigila todos los marcados (o deja de vigilarlos si ya lo estaban todos) |
+| `Supr` | olvidar los vigilados que ya terminaron (con el foco en el panel `guard`, quita la regla elegida) |
+| `R` | nueva regla del vigilante para el proceso (formulario; con marcas, una regla por cada proceso marcado) |
+
+Vigilante (reglas, fase 4):
+
+| Tecla | Acción |
+|---|---|
+| `a` | escribir una regla nueva (formulario vacío; `Tab` propone plantillas) |
+| `d` | activar / desactivar el modo de prueba (*dry run*: se evalúa y se registra, nunca se actúa) |
+| `D` | dejar las reglas funcionando en segundo plano: pregunta el `ttl` (por defecto `guard_ttl`, 1 h) |
+| `↑` / `↓`, `Home` / `End` | (panel `guard`) elegir regla |
+| `espacio` | (panel `guard`) encender / apagar la regla elegida |
+| `Supr` | (panel `guard`) quitar la regla elegida (pide `[y/N]`) |
+| `g` | (panel `guard`) vigilantes en segundo plano: elegir uno y pararlo o traer sus reglas aquí |
+
+`a`, `d` y `D` funcionan desde cualquier panel; el resto, con el foco en el
+panel `guard` (`Tab`).
+
+Formulario de reglas (`R`, `a`): una caja sobre la línea de estado con la
+regla en una línea. `R` la rellena para el proceso elegido con
+`pid:<PID> rss > <2 × su RSS, redondeado> for 5s -> term` y el cursor al
+final. Se edita como el filtro (`Ctrl-U`, `Ctrl-W`, flechas, `Home`/`End`),
+cada cambio se valida con el analizador del vigilante y el error sale debajo
+del texto; `Enter` la añade, `Esc` cancela y `Tab` / `Shift-Tab` recorren
+plantillas (RSS, CPU y `%mem` con `term`, `notify`, `stop` o
+`term, kill after 5s`; sin proceso, plantillas con `name:`, `user:` y
+`system`). **Con procesos marcados**, `R` añade una regla por cada marcado:
+el texto empieza por `pid:<PID> ` del seleccionado y, al aceptar, ese
+selector se cambia por el de cada marca (el umbral es el mismo para todos).
+Si se edita el selector, solo se añade la regla tal cual. `D` usa la misma
+caja para pedir el `ttl` (`3600`, `90s`, `30m`, `2h`, `1d`; de 1 s a 7 días).
 
 Vista de árbol:
 
@@ -236,7 +266,7 @@ salvo que ya estés tecleando un prefijo: dentro de 1 s también cuentan
 como letras).
 
 Teclas reservadas para fases futuras (solo muestran un aviso): `Enter`
-(detalle), `H` (hilos), `R` (regla), `D`, `S`/`F2` y `W`. `k` es "subir"
+(detalle), `H` (hilos), `S`/`F2` y `W`. `k` es "subir"
 (como en vim) y el menú de señales va en `F9`, como en htop. Respecto a v0.3:
 `espacio` ya no pausa (ahora es `z`) y `r` ya no refresca (`Ctrl-L`).
 
@@ -252,6 +282,8 @@ Con el ratón activo (protocolo SGR 1006, `\e[?1000h\e[?1006h`):
 - clic en la columna de marcas (borde izquierdo de la lista, cuando se
   ve): marca o desmarca esa fila;
 - clic en un bloque del panel `watch`: selecciona ese proceso en la lista;
+- clic en una regla del panel `guard`: la elige; la rueda sobre ese panel
+  desplaza el registro;
 - clic en un elemento de un menú lo elige y fuera del menú lo cierra;
   clic en un atajo de la barra inferior lo ejecuta.
 
@@ -302,7 +334,7 @@ configuración):
 node  := split | panel
 split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
-panel := header | cpu | mem | topmem | procs | watch
+panel := header | cpu | mem | topmem | procs | watch | guard
 ```
 
 `vsplit` apila sus dos hijos (arriba y abajo) y `hsplit` los pone uno al
@@ -312,8 +344,11 @@ hijo: un porcentaje del espacio, un número fijo de filas o columnas, o
 `hsplit`, `auto` es 50 %). La distribución por defecto es:
 
 ```
-vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))
+vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), vsplit(70%, procs, guard)))
 ```
+
+(La franja `guard` de abajo no ocupa nada mientras no haya reglas; ver más
+abajo).
 
 | Panel | Qué muestra | Mínimo (ancho×alto) |
 |---|---|---|
@@ -323,6 +358,7 @@ vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))
 | `topmem` | los procesos con más RSS, con barras relativas al mayor | 16×2 |
 | `procs` | la lista de procesos (o el árbol) | 30×3 |
 | `watch` | los procesos vigilados: nombre, PID, estado (`alive` o `exited at HH:MM:SS`) y sparklines de CPU, RSS, hilos y descriptores con el último valor | 20×2 |
+| `guard` | las reglas del vigilante: estado, procesos que casan, peor valor y texto; debajo, el registro de acciones | 30×2 |
 
 Con la distribución por defecto, el hueco de `topmem` muestra `watch`
 mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
@@ -330,6 +366,30 @@ mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
 solo panel que cambia de tipo, así que la lista conserva selección y foco.
 Una distribución propia sin `watch` funciona igual: `w` marca la fila como
 vigilada y un aviso recuerda que hace falta el panel para ver el historial.
+
+La distribución por defecto tiene además una **franja `guard`** bajo la
+lista de procesos. Sin reglas no tiene filas (la lista ocupa todo); en
+cuanto hay alguna (en `mtoprc`, con `--rule`, con `R`/`a` o al reengancharse
+a un vigilante con `g`) o una prueba lanzada con `mtop ... -- CMD`, aparece
+con su altura cómoda (estado + una fila por regla + hasta 4 líneas de
+registro), como mucho el 40 % de ese espacio y sin dejar la lista por debajo
+de su mínimo. Si se vacía, se cierra y el foco vuelve a la lista. Como en el
+hueco de `watch`, el panel existe desde el principio y conserva su estado.
+Con una distribución propia sin `guard` las reglas funcionan igual: los
+avisos salen en la línea de estado y un mensaje recuerda que hay que añadir
+`guard` para verlas.
+
+El panel `guard` tiene una fila de estado (`DRY RUN` en rojo o `acting`, el
+intervalo de muestreo y, si se lanzó una prueba, `test <PID> running` o su
+resumen al terminar), una fila por regla y el registro (lo más nuevo abajo).
+Cada regla muestra su estado: `ARMED` (vigilando, condición falsa),
+`PENDING 3.2s/5s` (condición cierta desde hace 3,2 s de los 5 s pedidos),
+`FIRED x2` (actuó dos veces), `OFF` (apagada con `espacio`) o `IDLE`
+(ningún proceso casa); después, cuántos procesos casan, el peor valor con
+su unidad y su PID, y el texto de la regla recortado. Las columnas opcionales
+solo ocupan lo que necesitan y desaparecen si el texto de la regla se
+quedaría con menos de 28 columnas. La pantalla solo se redibuja tras un tick
+del vigilante si cambia algo de lo que se ve.
 
 El panel `watch` se adapta a su tamaño: cuatro líneas de métricas por
 proceso, dos líneas de dos métricas si es ancho (≥ 64 columnas), menos
@@ -551,6 +611,7 @@ datos y dibujo:
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
 | `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |
 | `src/panel_watch.c` | el panel `watch`: bloques con sparklines de los vigilados. |
+| `src/panel_guard.c` | el panel `guard`: estado, reglas con su insignia y el registro del vigilante; su firma (`guard_panel_signature()`) evita redibujar si nada cambia. |
 | `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos, solo vigilados) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
 | `src/tree.c/.h` | orden en profundidad sobre la vista para la vista de árbol: raíces cuando falta el padre (o `ppid` 0), orden de hermanos de la vista, plegado por `(pid, starttime)`, profundidad, marca de último hijo y bits de continuación. Sin acceso a `/proc`. |
 | `src/watch.c/.h` | lista fija de procesos vigilados, identificados por `(pid, starttime)`, con historial circular de CPU, RSS, hilos y descriptores, detección de muerte con aviso, regla por nombre y lista de ignorados. |

@@ -599,6 +599,85 @@ rule = system          memavail < 300M for 2s -> kill largest rss of user:ai
 > opción portátil que funciona sin systemd ni root. En la documentación se
 > explicarán ambas.
 
+### Estado de la fase 4: interfaz
+
+Hecho en la rama de interfaz contra el contrato de `src/guard.h`, probado
+con el *stub* (que guarda las reglas como texto y nunca las evalúa) y con un
+motor falso local que devuelve estados, valores y registro, para ver todas
+las insignias. Con el motor real todo se enciende sin tocar la UI.
+
+- **Ticks en el bucle interactivo**: `ui_guard_due()` da el plazo del
+  siguiente `guard_tick()` (0 si no hay reglas ni prueba lanzada) y entra en
+  el `timeout` de `poll()` junto al refresco, el redimensionado y la
+  caducidad de mensajes; el vigilante sigue a su ritmo con la pantalla en
+  pausa (`z`) y sin bucle activo. `ui_guard_tick()` vacía
+  `guard_take_event()` en la línea de estado (`guard: ...`, o `N events;
+  last: ...`), sondea `guard_child_reaped()` mientras hay una prueba
+  lanzada y deja su resumen en la línea de estado y en el panel; mtop sigue
+  abierto cuando la prueba termina. Solo pide redibujar si hubo eventos o si
+  cambia la firma del panel (`guard_panel_signature()`: el texto de cada
+  insignia, columna y regla, el número de líneas del registro y la última).
+  También se llama a `guard_tick()` sin reglas mientras corre una prueba, por
+  si el motor muestrea ahí los picos del resumen.
+- **Panel `guard`** (`src/panel_guard.c`, `PANEL_GUARD`, nombre `guard` en
+  la distribución): fila de estado (`DRY RUN`/`acting`, intervalo, prueba
+  lanzada), una fila por regla (`ARMED`, `PENDING 3.2s/5s`, `FIRED x2`,
+  `OFF`, `IDLE`; procesos que casan; peor valor con unidad y PID; texto
+  recortado) y el registro con lo más nuevo abajo. Columnas opcionales de
+  ancho variable que se caen antes que el texto de la regla. Teclas con foco:
+  `↑ ↓ Home End PgUp PgDn`, `espacio` (encender/apagar), `Supr` (quitar, con
+  `[y/N]` que comprueba que la regla sigue siendo la misma), `g` (lista de
+  vigilantes en segundo plano con *attach* y *stop*). Ratón: clic elige
+  regla, rueda desplaza el registro. Colores nuevos `ROLE_GUARD_ARMED`,
+  `ROLE_GUARD_PENDING` y `ROLE_GUARD_FIRED` (en monocromo, vídeo inverso).
+  Las insignias son texto, así que no necesitan glifos ASCII aparte.
+- **Distribución por defecto**: franja `guard` bajo `procs`
+  (`vsplit(70%, procs, guard)`), que en la integrada no ocupa filas sin
+  reglas y, con reglas o con una prueba lanzada, toma su altura cómoda (como
+  mucho el 40 %). Elegida frente a cambiar el hueco de arriba a la derecha
+  porque ese ya alterna `topmem`/`watch` y las reglas suelen usarse a la vez
+  que los vigilados; la franja deja `procs` con todo el ancho. Si el foco
+  estaba en la franja y se cierra, vuelve a la lista. Con una distribución
+  propia sin `guard`, un aviso al primer tick lo recuerda.
+- **`R`** sobre el proceso (sustituye la tecla reservada): formulario de una
+  línea encima de la barra con `pid:<PID> rss > <2 × RSS> for 5s -> term`,
+  el mismo editor que el filtro (ahora compartido: `edit_action()`,
+  `edit_insert()`, `draw_field()`), validación en vivo con `guard_check()`
+  y el error debajo, `Tab`/`Shift-Tab` con cinco plantillas. Con marcas, una
+  regla por proceso marcado (se sustituye el `pid:` inicial). `a` abre el
+  formulario vacío y `d` cambia el modo de prueba, desde cualquier panel.
+- **`D`** pregunta el `ttl` (por defecto `guard_ttl`) en la misma caja, con
+  validación (`90s`, `30m`, `2h`, `1d`; 1 s a 7 días) y llama a
+  `guard_detach()`; el resultado o el error va a la línea de estado. **`g`**
+  abre un menú con `guard_remote_list()` y, al elegir uno, *Attach* o *Stop*.
+- **Pendientes de la fase 3**: `w` con marcas vigila todos los marcados (o
+  los deja si ya lo estaban todos); seguir un proceso (`f`) despliega los
+  antepasados plegados que lo ocultarían en el árbol.
+- **Ayuda, barra y README** generados desde la tabla de teclas (`R rule` en
+  la barra, contexto propio `KCTX_FORM`). La ayuda, si no cabe entera en
+  varias columnas, ahora desplaza esas columnas juntas en vez de pasar a una
+  sola.
+
+Mediciones de `--bench-draw 300` a 200×60 (~460 procesos, mismas
+condiciones, intercalando binarios):
+
+| Medida | Antes | Después |
+|---|---|---|
+| frame completo | 0.127–0.128 ms | 0.133–0.135 ms |
+| frame por diferencias | 0.128–0.131 ms | 0.134–0.136 ms |
+| franja `guard` con 3 reglas, por diferencias | — | 0.133 ms |
+
+La diferencia (~5 µs) aparece también con la distribución antigua en el
+binario nuevo, así que no es la franja. Con 3 reglas y el *stub* mtop no
+gasta CPU apreciable (0 ticks de CPU en 10 s con `-d 60`); con el motor falso
+redibujando a 4 Hz por una regla `PENDING`, unos 2 ticks en 10 s.
+
+Pendiente o a revisar con el motor real: el formato exacto de los mensajes
+de error de `guard_check()` (se muestran tal cual), el aspecto de
+`PENDING` con duraciones largas, y el comportamiento de
+`guard_child_pid()` después de `guard_child_reaped()` (la UI guarda el PID
+por su cuenta).
+
 ## Fase 5 — Detalle de un proceso (v0.7)
 
 `Enter` abre un panel de detalle (o lo pone en una división):
@@ -677,7 +756,9 @@ Cada uno es un panel que se puede poner en cualquier hueco de la distribución:
 | `f` | fijar la selección al proceso |
 | `w` | añadir o quitar de vigilados |
 | `R` | crear una regla para el proceso seleccionado |
-| `D` | (en el panel `guard`) dejar las reglas en segundo plano de forma temporal |
+| `D` | dejar las reglas en segundo plano de forma temporal (pregunta el `ttl`) |
+| `a` / `d` | escribir una regla / modo de prueba (*dry run*) |
+| `g`, `espacio`, `Supr` | (en el panel `guard`) vigilantes en segundo plano, encender/apagar y quitar regla |
 | `Alt+←↑↓→` | redimensionar el panel con foco |
 | `z` | pausar el refresco |
 | `+` `-` | cambiar el intervalo |
