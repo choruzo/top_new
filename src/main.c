@@ -24,7 +24,7 @@
 #include "view.h"
 #include "watch.h"
 
-#define VERSION "0.8"
+#define VERSION "0.9-dev"
 
 /*
  * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
