@@ -1,9 +1,10 @@
 /*
- * theme.c - colour level detection, the default dark theme and colour
- * quantization.
+ * theme.c - colour level detection, the built-in themes (dark, light,
+ * high-contrast), color.<role> overrides and colour quantization.
  */
 #include "theme.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,7 +22,8 @@ typedef struct {
 #define D COLOR_DEFAULT
 
 /* The default dark theme. Backgrounds stay at the terminal default except
- * for highlighted rows, so it sits on top of whatever the user has. */
+ * for highlighted rows, so it sits on top of whatever the user has. The
+ * mono column (what is used without colours) is shared by every theme. */
 static const role_def_t DARK[ROLE_COUNT] = {
     [ROLE_DEFAULT]       = { D,                 D,                 0, 0 },
     [ROLE_DIM]           = { C(0x7f, 0x84, 0x8e), D,               0, 0 },
@@ -71,12 +73,325 @@ static const role_def_t DARK[ROLE_COUNT] = {
     [ROLE_LINK_DOWN]     = { C(0xe0, 0x6c, 0x75), D,               0, ATTR_DIM },
 };
 
-/* Gradient stops for bars: green, yellow, red. */
-static const uint32_t GRAD[3] = { C(0x98, 0xc3, 0x79), C(0xe5, 0xc0, 0x7b),
-                                  C(0xe0, 0x6c, 0x75) };
+/* For light terminal backgrounds: dark text, saturated but darker hues so
+ * they read on white, coloured bars and highlights with white text. */
+static const role_def_t LIGHT[ROLE_COUNT] = {
+    [ROLE_DEFAULT]       = { D,                 D,                 0, 0 },
+    [ROLE_DIM]           = { C(0x6e, 0x77, 0x81), D,               0, 0 },
+    [ROLE_LABEL]         = { C(0x05, 0x50, 0xae), D,               0, 0 },
+    [ROLE_VALUE]         = { C(0x1f, 0x23, 0x28), D,      ATTR_BOLD, 0 },
+    [ROLE_BORDER]        = { C(0x8c, 0x95, 0x9f), D,               0, 0 },
+    [ROLE_BORDER_FOCUS]  = { C(0x09, 0x69, 0xda), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE]         = { C(0x42, 0x4a, 0x53), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE_FOCUS]   = { C(0xff, 0xff, 0xff), C(0x09, 0x69, 0xda), ATTR_BOLD, 0 },
+    [ROLE_COL_HEADER]    = { C(0x1f, 0x23, 0x28), C(0xb4, 0xe2, 0xbd), 0, 0 },
+    [ROLE_COL_SORTED]    = { C(0xff, 0xff, 0xff), C(0x09, 0x69, 0xda), ATTR_BOLD, 0 },
+    [ROLE_SELECTION]     = { C(0xff, 0xff, 0xff), C(0x09, 0x69, 0xda), 0, 0 },
+    [ROLE_SELECTION_DIM] = { C(0x1f, 0x23, 0x28), C(0xd0, 0xd7, 0xde), 0, 0 },
+    [ROLE_STATUS]        = { C(0x24, 0x29, 0x2f), C(0xe1, 0xe5, 0xea), 0, 0 },
+    [ROLE_STATUS_KEY]    = { C(0x05, 0x50, 0xae), C(0xe1, 0xe5, 0xea), ATTR_BOLD, 0 },
+    [ROLE_ALERT]         = { C(0xff, 0xff, 0xff), C(0xcf, 0x22, 0x2e), ATTR_BOLD, 0 },
+    [ROLE_CPU_LOW]       = { C(0x1a, 0x7f, 0x37), D,               0, 0 },
+    [ROLE_CPU_MID]       = { C(0xa0, 0x6a, 0x00), D,               0, 0 },
+    [ROLE_CPU_HIGH]      = { C(0xcf, 0x22, 0x2e), D,      ATTR_BOLD, 0 },
+    [ROLE_MEM_USED]      = { C(0x1a, 0x7f, 0x37), D,               0, 0 },
+    [ROLE_MEM_CACHE]     = { C(0xa0, 0x6a, 0x00), D,               0, 0 },
+    [ROLE_SWAP]          = { C(0xcf, 0x22, 0x2e), D,               0, 0 },
+    [ROLE_BAR_TRACK]     = { D,                 C(0xe1, 0xe5, 0xea), 0, 0 },
+    [ROLE_STATE_RUN]     = { C(0x1a, 0x7f, 0x37), D,      ATTR_BOLD, 0 },
+    [ROLE_STATE_BAD]     = { C(0xcf, 0x22, 0x2e), D,      ATTR_BOLD, 0 },
+    [ROLE_STATE_STOP]    = { C(0x82, 0x50, 0xdf), D,               0, 0 },
+    [ROLE_MARK]          = { C(0xa0, 0x6a, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_WATCHED]       = { C(0x09, 0x69, 0xda), D,      ATTR_BOLD, 0 },
+    [ROLE_TREE]          = { C(0x8c, 0x95, 0x9f), D,               0, 0 },
+    [ROLE_GUARD_ARMED]   = { C(0x1a, 0x7f, 0x37), D,      ATTR_BOLD, 0 },
+    [ROLE_GUARD_PENDING] = { C(0x1f, 0x23, 0x28), C(0xf2, 0xc9, 0x4c), ATTR_BOLD, 0 },
+    [ROLE_GUARD_FIRED]   = { C(0xff, 0xff, 0xff), C(0xcf, 0x22, 0x2e), ATTR_BOLD, 0 },
+    [ROLE_RX]            = { C(0x09, 0x69, 0xda), D,               0, 0 },
+    [ROLE_TX]            = { C(0x82, 0x50, 0xdf), D,               0, 0 },
+    [ROLE_GRAPH]         = { C(0x0a, 0x7e, 0xa4), D,               0, 0 },
+    [ROLE_LINK_UP]       = { C(0x1a, 0x7f, 0x37), D,      ATTR_BOLD, 0 },
+    [ROLE_LINK_DOWN]     = { C(0xcf, 0x22, 0x2e), D,               0, 0 },
+};
+
+/* High contrast (for dark backgrounds): pure, bright colours, bold text
+ * and solid highlight bars, readable on poor screens and projectors. */
+static const role_def_t CONTRAST[ROLE_COUNT] = {
+    [ROLE_DEFAULT]       = { D,                 D,                 0, 0 },
+    [ROLE_DIM]           = { C(0xc0, 0xc0, 0xc0), D,               0, 0 },
+    [ROLE_LABEL]         = { C(0x00, 0xff, 0xff), D,      ATTR_BOLD, 0 },
+    [ROLE_VALUE]         = { C(0xff, 0xff, 0xff), D,      ATTR_BOLD, 0 },
+    [ROLE_BORDER]        = { C(0xff, 0xff, 0xff), D,               0, 0 },
+    [ROLE_BORDER_FOCUS]  = { C(0xff, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE]         = { C(0xff, 0xff, 0xff), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE_FOCUS]   = { C(0x00, 0x00, 0x00), C(0xff, 0xff, 0x00), ATTR_BOLD, 0 },
+    [ROLE_COL_HEADER]    = { C(0x00, 0x00, 0x00), C(0xff, 0xff, 0xff), ATTR_BOLD, 0 },
+    [ROLE_COL_SORTED]    = { C(0x00, 0x00, 0x00), C(0x00, 0xff, 0xff), ATTR_BOLD, 0 },
+    [ROLE_SELECTION]     = { C(0x00, 0x00, 0x00), C(0xff, 0xff, 0x00), ATTR_BOLD, 0 },
+    [ROLE_SELECTION_DIM] = { C(0x00, 0x00, 0x00), C(0xc0, 0xc0, 0xc0), 0, 0 },
+    [ROLE_STATUS]        = { C(0x00, 0x00, 0x00), C(0xff, 0xff, 0xff), 0, 0 },
+    [ROLE_STATUS_KEY]    = { C(0x00, 0x00, 0xc0), C(0xff, 0xff, 0xff), ATTR_BOLD, 0 },
+    [ROLE_ALERT]         = { C(0xff, 0xff, 0xff), C(0xff, 0x00, 0x00), ATTR_BOLD, 0 },
+    [ROLE_CPU_LOW]       = { C(0x00, 0xff, 0x00), D,               0, 0 },
+    [ROLE_CPU_MID]       = { C(0xff, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_CPU_HIGH]      = { C(0xff, 0x00, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_MEM_USED]      = { C(0x00, 0xff, 0x00), D,               0, 0 },
+    [ROLE_MEM_CACHE]     = { C(0xff, 0xff, 0x00), D,               0, 0 },
+    [ROLE_SWAP]          = { C(0xff, 0x00, 0x00), D,               0, 0 },
+    [ROLE_BAR_TRACK]     = { D,                 C(0x40, 0x40, 0x40), 0, 0 },
+    [ROLE_STATE_RUN]     = { C(0x00, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_STATE_BAD]     = { C(0xff, 0x00, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_STATE_STOP]    = { C(0xff, 0x00, 0xff), D,      ATTR_BOLD, 0 },
+    [ROLE_MARK]          = { C(0xff, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_WATCHED]       = { C(0x00, 0xff, 0xff), D,      ATTR_BOLD, 0 },
+    [ROLE_TREE]          = { C(0xc0, 0xc0, 0xc0), D,               0, 0 },
+    [ROLE_GUARD_ARMED]   = { C(0x00, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_GUARD_PENDING] = { C(0x00, 0x00, 0x00), C(0xff, 0xff, 0x00), ATTR_BOLD, 0 },
+    [ROLE_GUARD_FIRED]   = { C(0xff, 0xff, 0xff), C(0xff, 0x00, 0x00), ATTR_BOLD, 0 },
+    [ROLE_RX]            = { C(0x00, 0xff, 0xff), D,               0, 0 },
+    [ROLE_TX]            = { C(0xff, 0x00, 0xff), D,               0, 0 },
+    [ROLE_GRAPH]         = { C(0x00, 0xff, 0xff), D,               0, 0 },
+    [ROLE_LINK_UP]       = { C(0x00, 0xff, 0x00), D,      ATTR_BOLD, 0 },
+    [ROLE_LINK_DOWN]     = { C(0xff, 0x00, 0x00), D,      ATTR_BOLD, 0 },
+};
 
 #undef C
 #undef D
+
+static const struct {
+    const char *name;
+    const role_def_t *roles;
+    int light;          /* meant for a light background (16/8 colours) */
+} THEMES[] = {
+    { "dark",          DARK,     0 },
+    { "light",         LIGHT,    1 },
+    { "high-contrast", CONTRAST, 0 },
+};
+#define NTHEMES ((int)(sizeof THEMES / sizeof THEMES[0]))
+
+/* Stable lowercase names of the roles, as used by color.<role> lines. */
+static const char *const ROLE_NAMES[ROLE_COUNT] = {
+    [ROLE_DEFAULT] = "default",         [ROLE_DIM] = "dim",
+    [ROLE_LABEL] = "label",             [ROLE_VALUE] = "value",
+    [ROLE_BORDER] = "border",           [ROLE_BORDER_FOCUS] = "border_focus",
+    [ROLE_TITLE] = "title",             [ROLE_TITLE_FOCUS] = "title_focus",
+    [ROLE_COL_HEADER] = "col_header",   [ROLE_COL_SORTED] = "col_sorted",
+    [ROLE_SELECTION] = "selection",     [ROLE_SELECTION_DIM] = "selection_dim",
+    [ROLE_STATUS] = "status",           [ROLE_STATUS_KEY] = "status_key",
+    [ROLE_ALERT] = "alert",             [ROLE_CPU_LOW] = "cpu_low",
+    [ROLE_CPU_MID] = "cpu_mid",         [ROLE_CPU_HIGH] = "cpu_high",
+    [ROLE_MEM_USED] = "mem_used",       [ROLE_MEM_CACHE] = "mem_cache",
+    [ROLE_SWAP] = "swap",               [ROLE_BAR_TRACK] = "bar_track",
+    [ROLE_STATE_RUN] = "state_run",     [ROLE_STATE_BAD] = "state_bad",
+    [ROLE_STATE_STOP] = "state_stop",   [ROLE_MARK] = "mark",
+    [ROLE_WATCHED] = "watched",         [ROLE_TREE] = "tree",
+    [ROLE_GUARD_ARMED] = "guard_armed", [ROLE_GUARD_PENDING] = "guard_pending",
+    [ROLE_GUARD_FIRED] = "guard_fired", [ROLE_RX] = "rx",
+    [ROLE_TX] = "tx",                   [ROLE_GRAPH] = "graph",
+    [ROLE_LINK_UP] = "link_up",         [ROLE_LINK_DOWN] = "link_down",
+};
+
+/* The active table: the theme plus the color.<role> overrides. */
+static role_def_t g_cur[ROLE_COUNT];
+static int g_theme;
+static struct {
+    int role;
+    role_def_t def;
+    int has_attr;       /* the spec named attributes (also for mono) */
+} g_over[ROLE_COUNT];
+static int g_nover;
+
+/* Gradient stops for bars: the theme's cpu_low, cpu_mid and cpu_high. */
+static uint32_t GRAD[3];
+
+static int g_built;
+
+static void rebuild(void)
+{
+    int i;
+
+    g_built = 1;
+    memcpy(g_cur, THEMES[g_theme].roles, sizeof g_cur);
+    for (i = 0; i < ROLE_COUNT; i++)
+        g_cur[i].mono = DARK[i].mono;
+    for (i = 0; i < g_nover; i++) {
+        role_def_t *d = &g_cur[g_over[i].role];
+        uint8_t mono = d->mono;
+
+        *d = g_over[i].def;
+        d->mono = g_over[i].has_attr ? g_over[i].def.attr : mono;
+    }
+    GRAD[0] = g_cur[ROLE_CPU_LOW].fg ? g_cur[ROLE_CPU_LOW].fg : DARK[ROLE_CPU_LOW].fg;
+    GRAD[1] = g_cur[ROLE_CPU_MID].fg ? g_cur[ROLE_CPU_MID].fg : DARK[ROLE_CPU_MID].fg;
+    GRAD[2] = g_cur[ROLE_CPU_HIGH].fg ? g_cur[ROLE_CPU_HIGH].fg : DARK[ROLE_CPU_HIGH].fg;
+}
+
+int theme_set(const char *name)
+{
+    int i;
+
+    if (!name || !*name)
+        name = "dark";
+    for (i = 0; i < NTHEMES; i++)
+        if (strcmp(THEMES[i].name, name) == 0) {
+            g_theme = i;
+            rebuild();
+            return 0;
+        }
+    return -1;
+}
+
+const char *theme_name(void)
+{
+    return THEMES[g_theme].name;
+}
+
+int theme_count(void)
+{
+    return NTHEMES;
+}
+
+const char *theme_name_at(int i)
+{
+    return i >= 0 && i < NTHEMES ? THEMES[i].name : NULL;
+}
+
+const char *theme_names(void)
+{
+    return "dark light high-contrast";
+}
+
+const char *theme_role_name(int role)
+{
+    return role >= 0 && role < ROLE_COUNT ? ROLE_NAMES[role] : NULL;
+}
+
+int theme_role_find(const char *name)
+{
+    int i;
+
+    for (i = 0; i < ROLE_COUNT; i++)
+        if (strcmp(ROLE_NAMES[i], name) == 0)
+            return i;
+    return -1;
+}
+
+/* "#rrggbb" or "default" (n bytes). */
+static int parse_color(const char *s, size_t n, uint32_t *out)
+{
+    unsigned v = 0;
+    size_t i;
+
+    if (n == 7 && strncmp(s, "default", 7) == 0) {
+        *out = COLOR_DEFAULT;
+        return 0;
+    }
+    if (n != 7 || s[0] != '#')
+        return -1;
+    for (i = 1; i < 7; i++) {
+        int c = (unsigned char)s[i], d;
+
+        if (c >= '0' && c <= '9')       d = c - '0';
+        else if (c >= 'a' && c <= 'f')  d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F')  d = c - 'A' + 10;
+        else return -1;
+        v = v * 16 + (unsigned)d;
+    }
+    *out = 0x01000000u | v;
+    return 0;
+}
+
+static int parse_spec(const char *spec, role_def_t *d, int *has_attr)
+{
+    const char *p = spec;
+    int word = 0, want_bg = 0, have_bg = 0;
+
+    memset(d, 0, sizeof *d);
+    *has_attr = 0;
+    for (;;) {
+        const char *w;
+        size_t n;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        w = p;
+        while (*p && *p != ' ' && *p != '\t')
+            p++;
+        n = (size_t)(p - w);
+        if (want_bg) {
+            if (parse_color(w, n, &d->bg) < 0)
+                return -1;
+            want_bg = 0;
+            have_bg = 1;
+        } else if (word == 0 && parse_color(w, n, &d->fg) == 0) {
+            /* the foreground */
+        } else if (n == 2 && strncmp(w, "on", 2) == 0 && !have_bg &&
+                   !*has_attr) {
+            want_bg = 1;
+        } else if (n == 4 && strncmp(w, "bold", 4) == 0) {
+            d->attr |= ATTR_BOLD;
+            *has_attr = 1;
+        } else if (n == 3 && strncmp(w, "dim", 3) == 0) {
+            d->attr |= ATTR_DIM;
+            *has_attr = 1;
+        } else if (n == 7 && strncmp(w, "reverse", 7) == 0) {
+            d->attr |= ATTR_REVERSE;
+            *has_attr = 1;
+        } else {
+            return -1;
+        }
+        word++;
+    }
+    return word == 0 || want_bg ? -1 : 0;
+}
+
+int theme_override(const char *role, const char *spec, char *err, size_t n)
+{
+    role_def_t d;
+    int r = theme_role_find(role), has_attr, i;
+
+    if (r < 0) {
+        char known[512];
+        size_t k = 0;
+
+        known[0] = '\0';
+        for (i = 0; i < ROLE_COUNT && k < sizeof known; i++)
+            k += (size_t)snprintf(known + k, sizeof known - k, "%s%s",
+                                  i ? " " : "", ROLE_NAMES[i]);
+        snprintf(err, n, "color.%s: unknown role '%s' (known: %s)",
+                 role, role, known);
+        return -1;
+    }
+    if (parse_spec(spec, &d, &has_attr) < 0) {
+        snprintf(err, n, "color.%s: bad colour '%s' (expected \"#rrggbb "
+                 "[on #rrggbb] [bold] [dim] [reverse]\" or \"default\")",
+                 role, spec);
+        return -1;
+    }
+    for (i = 0; i < g_nover; i++)
+        if (g_over[i].role == r)
+            break;
+    if (i == g_nover)
+        g_nover++;
+    g_over[i].role = r;
+    g_over[i].def = d;
+    g_over[i].has_attr = has_attr;
+    rebuild();
+    return 0;
+}
+
+void theme_clear_overrides(void)
+{
+    g_nover = 0;
+    rebuild();
+}
+
+int theme_overrides(void)
+{
+    return g_nover;
+}
 
 /* ------------------------------------------------------------------ */
 /* detection                                                           */
@@ -147,7 +462,9 @@ style_t theme_style(int role)
 
     if (role < 0 || role >= ROLE_COUNT)
         role = ROLE_DEFAULT;
-    d = &DARK[role];
+    if (!g_built)
+        rebuild();              /* theme_set() not called yet */
+    d = &g_cur[role];
     if (g_level == LEVEL_NONE) {
         st.fg = st.bg = COLOR_DEFAULT;
         st.attr = d->mono;
@@ -247,6 +564,16 @@ static int to_ansi(int r, int g, int b, int sixteen, int is_fg)
     static const int hue_to_ansi[6] = { 1, 3, 2, 6, 4, 5 };
 
     if (chroma < 40 || (mx > 0 && chroma * 100 / mx < 25)) {
+        if (THEMES[g_theme].light && is_fg) {
+            /* dark text on a light background: black and grey stay */
+            if (mx < 60)
+                idx = 0;
+            else if (mx < 200)
+                idx = sixteen ? 8 : 0;
+            else
+                idx = 7;
+            return idx;
+        }
         if (mx < 60)
             idx = is_fg ? (sixteen ? 8 : 7) : 0;
         else if (mx < 150)

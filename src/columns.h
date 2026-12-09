@@ -84,4 +84,17 @@ int column_cell(const column_t *c, const proc_t *p, char *buf, size_t n);
  */
 int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n);
 
+/*
+ * Phase 7 (the setup screen): every known column in table order, where a
+ * column is in the active list (-1: not active), and the active list as a
+ * columns_configure() spec ("pid user cpu command"), which is also what
+ * columns = in mtoprc takes. columns_is_default(): the list is the
+ * built-in one.
+ */
+int columns_table_count(void);
+const column_t *columns_table_get(int i);
+int columns_active_pos(const column_t *c);
+const char *columns_spec(char *buf, size_t n);
+int columns_is_default(void);
+
 #endif /* MTOP_COLUMNS_H */

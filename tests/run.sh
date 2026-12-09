@@ -34,6 +34,7 @@ if [ ! -d "$FIXTURES" ]; then
     exit 1
 fi
 
+cd "$ROOT" || exit 1    # cases name files relative to the tree
 mkdir -p "$EXPECTED"
 TMP=${TMPDIR:-/tmp}
 out=$TMP/mtop-test-out.$$

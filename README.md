@@ -146,6 +146,9 @@ cabe en su campo, es un error.
 | `mouse` | igual que `ascii` | `auto` |
 | `theme` | nombre del tema de color | integrado |
 | `color.<papel>` | redefinición de un papel: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` | la del tema |
+
+| `theme` | tema de color: `dark`, `light` o `high-contrast` | `dark` |
+| `color.<papel>` | cambia un color del tema (ver [Colores y glifos](#colores-y-glifos)) | el del tema |
 | `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
@@ -250,6 +253,20 @@ La variable `MTOP_FAKE_TIME` (segundos desde la época) sustituye el campo
 `time` del JSON. La usan `tests/run.sh` y las pruebas para que la salida sea
 reproducible; no hace falta en el uso normal.
 
+### Guardar desde la interfaz (`W`)
+
+`W` (en la pantalla principal o en la de configuración) escribe en `mtoprc`
+(o en el fichero de `--config`) **solo los ajustes cuyo valor actual es
+distinto del que tenía mtop al arrancar** (fichero + línea de comandos) o
+del último guardado: `layout`, `columns`, `sort`, `theme`, `delay`, `tree`,
+`cmdline`, `hide_kthreads`, `threads`, `mouse` y `ascii`. Así, una opción
+de la línea de comandos que no se tocó no acaba en el fichero, y un valor
+que se cambió y se devolvió a como estaba tampoco. El resto del fichero
+(comentarios, reglas, líneas `color.*`, claves no nombradas) se conserva
+tal cual. La distribución se guarda por su nombre si coincide con una
+predefinida (`layout = server`) y si no como expresión completa. La línea
+de estado dice qué claves se guardaron y en qué ruta, o el error.
+
 ## Pruebas y compilaciones especiales
 
 ```bash
@@ -292,6 +309,9 @@ Generales:
 | `+` / `-` | subir / bajar el intervalo |
 | `Ctrl-L` | recolectar ya y repintar toda la pantalla |
 | `Ctrl-Z` | suspender (devuelve la terminal; `fg` para volver) |
+| `S` / `F2` | pantalla de configuración (distribución, columnas, colores y opciones; ver abajo) |
+| `W` | guardar en `mtoprc` los ajustes cambiados (ver [Guardar desde la interfaz](#guardar-desde-la-interfaz-w)) |
+| `Alt+←↑↓→` | redimensionar el panel con foco: `↓`/`→` lo agrandan, `↑`/`←` lo encogen (mueve la división más cercana en esa dirección) |
 
 Lista de procesos:
 
@@ -411,10 +431,37 @@ o `K` llevan a `KILL`) (`j`/`k` mueven,
 salvo que ya estés tecleando un prefijo: dentro de 1 s también cuentan
 como letras).
 
-Teclas reservadas para fases futuras (solo muestran un aviso): `S`/`F2`
-y `W`. `k` es "subir"
+Ya no quedan teclas reservadas. `k` es "subir"
 (como en vim) y el menú de señales va en `F9`, como en htop. Respecto a v0.3:
 `espacio` ya no pausa (ahora es `z`) y `r` ya no refresca (`Ctrl-L`).
+
+### Pantalla de configuración (`S`, `F2`)
+
+A la izquierda, un panel con cuatro pestañas; a la derecha, la distribución
+real, que se actualiza en cada cambio (con menos de 75 columnas el panel
+ocupa toda la pantalla). Todo se aplica al momento; `Esc` (o `q`, `S`,
+`F2`) cierra y `W` guarda. `Tab`/`Shift-Tab` o `1`–`4` cambian de pestaña,
+`↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` se mueven por la lista.
+
+| Pestaña | Teclas |
+|---|---|
+| **Layout**: el árbol de divisiones como esquema sangrado; el nodo elegido se resalta en la distribución de la derecha (el título de un panel o la línea de una división) | `h` / `v` parten el panel y añaden uno nuevo a la derecha / debajo (se elige de una lista; `graph` pregunta la métrica); `c` cambia el tipo del panel; `Supr`/`x` quitan el panel o la división (el otro lado ocupa su sitio); `s` intercambia los dos lados de una división; `+`/`-` cambian su tamaño (5 % o una fila/columna; `auto` pasa al porcentaje que daba); `e` lo escribe (`40%`, `12` o `auto`); `p` carga una predefinida; `Enter` cambia el tipo de un panel o escribe el tamaño de una división; `Alt+flechas` redimensionan el panel elegido |
+| **Columns**: todas las columnas, primero las visibles en su orden, con `[✓]` y la flecha de orden | `espacio`/`Enter` muestran u ocultan; `[`/`]` (o `-`/`+`) la mueven a la izquierda / derecha; `s` ordena por ella (otra vez: invierte) |
+| **Colors**: los temas y una muestra de cada papel con su nombre | `↑`/`↓` cambian de tema al momento; `[`/`]` desplazan la muestra |
+| **General**: intervalo, árbol, línea de comandos, hilos del kernel, una fila por hilo, ratón y ASCII | `espacio`/`Enter` alternan; `+`/`-`, `←`/`→` cambian el intervalo |
+
+En las listas para elegir panel, métrica o predefinida: flechas, `Enter`,
+`Esc` (volver sin cambiar nada) y una letra salta al siguiente nombre que
+empieza por ella. Cada edición del árbol se hace escribiendo el árbol
+editado con la gramática y volviéndolo a analizar; los paneles que siguen
+conservan su estado (selección, desplazamiento, métrica) y el foco.
+
+Con ratón: clic en una pestaña, en una fila (en Columns, clic en `[ ]`
+muestra u oculta; en General, clic alterna) o en un panel de la derecha
+(lo elige en el esquema); la rueda mueve la selección.
+
+En la consola de Linux, `Alt+←`/`Alt+→` cambian de consola virtual y no
+llegan a mtop: ahí se usa `+`/`-` sobre la división en la pestaña Layout.
 
 ### Ratón
 
@@ -432,7 +479,14 @@ Con el ratón activo (protocolo SGR 1006, `\e[?1000h\e[?1006h`):
 - clic en una regla del panel `guard`: la elige; la rueda sobre ese panel
   desplaza el registro;
 - clic en un elemento de un menú lo elige y fuera del menú lo cierra;
-  clic en un atajo de la barra inferior lo ejecuta.
+  clic en un atajo de la barra inferior lo ejecuta;
+- **arrastrar un borde** redimensiona: la columna que separa dos paneles
+  uno al lado del otro, o la fila de título del panel de abajo en una
+  división vertical (el clic también le da el foco). Mientras se arrastra,
+  y solo entonces, se piden los movimientos con el botón pulsado
+  (`\e[?1002h`); al soltar se apagan. Si la terminal no los manda, el
+  borde salta al punto donde se suelta. Las franjas `guard:auto` no se
+  arrastran (se ajustan solas).
 
 Con el ratón activo, `Shift` + arrastrar sigue seleccionando texto en la
 mayoría de terminales.
@@ -444,7 +498,7 @@ si `TERM` empieza por `xterm`, `screen`, `tmux`, `rxvt`, `alacritty`,
 `gnome`, `vte`, `iterm`, `mintty` o `putty`. En la consola de Linux
 (`linux`), `vt100`/`vt102`, `dumb` o una `TERM` desconocida no se activa:
 todo se hace con el teclado. Al salir por cualquier camino (`q`, `Ctrl-Z`,
-señales, fallos) se envía `\e[?1006l\e[?1000l`.
+señales, fallos) se envía `\e[?1006l\e[?1002l\e[?1000l`.
 
 ## Columnas
 
@@ -487,12 +541,20 @@ configuración):
 node  := split | panel
 split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
-panel := header | cpu | mem | topmem | procs | watch | guard | detail
-       | disk | net | psi | temp | cgroups | graph [":" métrica]
+panel := header | cpu | mem | topmem [":watch"] | procs | watch
+       | guard [":auto"] | detail | disk | net | psi | temp | cgroups
+       | graph [":" métrica]
 ```
 
-Solo `graph` lleva argumento: la métrica cuyo historial dibuja, pegada con
-dos puntos (`graph:cpu`, `graph:net.rx`); `graph` a secas es `graph:cpu`.
+Tres paneles llevan argumento, pegado con dos puntos. `graph` lleva la
+métrica cuyo historial dibuja (`graph:cpu`, `graph:net.rx`); `graph` a secas
+es `graph:cpu`. `topmem:watch` es un `topmem` que pasa a `watch` mientras
+haya procesos vigilados, y `guard:auto`, como segundo hijo de un `vsplit`,
+es una franja que solo aparece mientras hay reglas (el tamaño de esa
+división se ignora); en otro sitio es un `guard` normal. Son el hueco y la
+franja de la distribución por defecto, escritos en la gramática para que
+una distribución editada en la pantalla de configuración y guardada los
+conserve.
 Las métricas son `cpu` (CPU total, %), `mem` y `swap` (% usado), `load`
 (carga a 1 minuto), `net.rx` y `net.tx` (bytes/s de todas las interfaces
 salvo `lo`), `disk.rd` y `disk.wr` (bytes/s de todos los discos),
@@ -511,7 +573,7 @@ hijo: un porcentaje del espacio, un número fijo de filas o columnas, o
 `hsplit`, `auto` es 50 %). La distribución por defecto es:
 
 ```
-vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), vsplit(70%, procs, guard)))
+vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem:watch), vsplit(70%, procs, guard:auto)))
 ```
 
 (La franja `guard` de abajo no ocupa nada mientras no haya reglas; ver más
@@ -534,14 +596,14 @@ abajo).
 | `cgroups` | tabla de cgroups con procesos, %CPU y RSS sumados, en el orden que da la parte de datos | 24×2 |
 | `graph` | historial de una métrica ocupando todo el panel (ver arriba) | 12×3 |
 
-Con la distribución por defecto, el hueco de `topmem` muestra `watch`
+Con la distribución por defecto (o cualquier `topmem:watch`), el hueco de `topmem` muestra `watch`
 mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
 `--watch-name`, o al pulsar `w`) y vuelve a `topmem` cuando se vacía. Es un
 solo panel que cambia de tipo, así que la lista conserva selección y foco.
 Una distribución propia sin `watch` funciona igual: `w` marca la fila como
 vigilada y un aviso recuerda que hace falta el panel para ver el historial.
 
-La distribución por defecto tiene además una **franja `guard`** bajo la
+La distribución por defecto tiene además una **franja `guard`** (`guard:auto`) bajo la
 lista de procesos. Sin reglas no tiene filas (la lista ocupa todo); en
 cuanto hay alguna (en `mtoprc`, con `--rule`, con `R`/`a` o al reengancharse
 a un vigilante con `g`) o una prueba lanzada con `mtop ... -- CMD`, aparece
@@ -691,11 +753,32 @@ fila es la línea de estado (atajos, mensajes y confirmaciones).
   terminales conocidas (`xterm`, `linux`, `screen`, `tmux`...) → 16; el
   resto (`vt100`...) → 8. `--colors` lo fuerza.
 - **Tema**: los paneles piden colores por papel (`cpu_high`, `selection`,
-  `border`...). El tema oscuro está definido en 24 bits y se cuantiza al
-  nivel disponible: a 256 por el color más cercano del cubo o la rampa de
+  `border`...). Hay tres temas integrados, `theme = dark` (el de siempre),
+  `light` (para terminales de fondo claro: texto oscuro y tonos más
+  oscuros; a 16/8 colores el texto gris va a negro en vez de a blanco) y
+  `high-contrast` (colores puros, negrita y barras de selección sólidas,
+  para fondo oscuro). Se elige también en la pestaña Colors de `S`. Todos
+  están definidos en 24 bits y se cuantizan al nivel disponible: a 256 por el color más cercano del cubo o la rampa de
   grises, a 16/8 por tono (la distancia RGB pura manda los colores suaves a
   blanco). Las barras de CPU llevan un degradado verde → amarillo → rojo
-  en 24 bits y 256 colores; con 16/8 se colorean por umbral.
+  en 24 bits y 256 colores; con 16/8 se colorean por umbral. El degradado
+  usa los colores `cpu_low`, `cpu_mid` y `cpu_high` del tema.
+- **Cambiar un color**: `color.<papel> = <spec>` en `mtoprc`, encima de
+  cualquier tema. `<spec>` es `FG [on BG] [bold] [dim] [reverse]`, donde FG
+  y BG son `#rrggbb` o `default` (el color de la terminal); `default` solo
+  deja los colores de la terminal sin atributos. Los atributos que se den
+  sustituyen también a los que se usan sin color. Un papel desconocido o un
+  valor mal escrito es un error al arrancar (código 2) que lista los
+  papeles. Ejemplo: `color.cpu_high = #ff5555 bold`,
+  `color.selection = #000000 on #ffd75f`.
+
+  Papeles: `default`, `dim`, `label`, `value`, `border`, `border_focus`,
+  `title`, `title_focus`, `col_header`, `col_sorted`, `selection`,
+  `selection_dim`, `status`, `status_key`, `alert`, `cpu_low`, `cpu_mid`,
+  `cpu_high`, `mem_used`, `mem_cache`, `swap`, `bar_track`, `state_run`,
+  `state_bad`, `state_stop`, `mark`, `watched`, `tree`, `guard_armed`,
+  `guard_pending`, `guard_fired`, `rx`, `tx`, `graph`, `link_up` y
+  `link_down`.
 
 ## Cómo funciona
 
@@ -975,6 +1058,7 @@ datos y dibujo:
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
+| `src/setup.c/.h` | la pantalla de configuración (`S`, `F2`): pestañas Layout, Columns, Colors y General sobre la distribución en vivo. |
 | `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |
 | `src/panel_watch.c` | el panel `watch`: bloques con sparklines de los vigilados. |
 | `src/panel_detail.c` | el panel `detail`: secciones del proceso abierto con `Enter` (a partir de `procinfo.h`), desplazamiento, entorno plegable y acciones sobre ese proceso. |
@@ -984,7 +1068,7 @@ datos y dibujo:
 | `src/guard.c/.h`, `src/guard_rule.c`, `src/guard_bg.c` | vigilante de reglas: parser, muestras propias, histéresis, señales con protecciones, ejecución de pruebas, modo sin interfaz, desprendido temporal y estados remotos. `guard_internal.h` es privado. |
 | `src/watch.c/.h` | lista fija de procesos vigilados, identificados por `(pid, starttime)`, con historial circular de CPU, RSS, hilos y descriptores, detección de muerte con aviso, regla por nombre y lista de ignorados. |
 | `src/sigtab.c/.h` | tabla de señales en orden de menú con nombre y descripción, y `sig_from_name()` para aceptar `TERM`, `SIGTERM`, `term` o un número. |
-| `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
+| `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. Desde la fase 7 también la escribe de vuelta (`layout_to_string()`), la edita (partir, cambiar, quitar, intercambiar, cargar una predefinida) y la redimensiona (`+`/`-`, `Alt+flechas`, arrastrar bordes). |
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
 | `src/panel_stats.c`, `src/panel_graph.c` | paneles de la fase 6: `disk`, `net`, `psi`, `temp` y `cgroups`; `graph` (historial de una métrica). |
 | `src/procinfo.c/.h`, `src/procdata.h` | detalle de un proceso con tasas de E/S y CPU por hilo, memoria proporcional, cgroup/contenedor y entorno limitado al uid real del usuario; lectores privados compartidos con el recolector. |
@@ -998,6 +1082,8 @@ datos y dibujo:
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
 | `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser y guardado de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales, motor del vigilante y salida JSON/CSV). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `test_sysstats.c` usa `tests/fixtures/sysdata/` (disco, red, PSI, hwmon y cgroups) y reescribe los ficheros entre refrescos para probar tasas, reinicios e historial. `test_output.c` valida el JSON con un analizador RFC 8259 y el CSV con comillas. `bench_data.c` mide los flags opcionales con `make bench-data`; `bench_sysstats.c` mide cada fuente de la fase 6 con `make bench-sysstats`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
+
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `test_procinfo.c` cubre el detalle, archivos ausentes, contenedores, tasas e hilos; `test_sysstats.c` usa `tests/fixtures/sysdata/` (disco, red, PSI, hwmon y cgroups) y reescribe los ficheros entre refrescos para probar tasas, reinicios e historial. `bench_data.c` mide los flags opcionales con `make bench-data`; `bench_sysstats.c` mide cada fuente de la fase 6 con `make bench-sysstats`. `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. `test_layout.c` comprueba que `parse(to_string(parse(x)))` da el mismo árbol para las predefinidas y los ejemplos, y las ediciones del árbol. Los casos `tests/cases/*.errargs` con `--config tests/cases/*.rc` prueban temas y colores mal escritos. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 

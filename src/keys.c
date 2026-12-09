@@ -1,10 +1,9 @@
 /*
  * keys.c - the key map table (see keys.h).
  *
- * Planned keys of later phases (layout editor, saving the configuration)
- * are listed with A_RESERVED so nothing else takes them; pressing one only
- * shows a message. 'k' is "move up" (vim); the signals
- * menu is F9, as in htop.
+ * Keys planned for later phases would be listed with A_RESERVED so nothing
+ * else takes them (pressing one only shows a message); none are left. 'k'
+ * is "move up" (vim); the signals menu is F9, as in htop.
  */
 #include "keys.h"
 
@@ -25,7 +24,12 @@ static const char S_FORM[]    = "While typing a rule or a ttl";
 static const char S_EDIT[]    = "While typing a filter";
 static const char S_MENU[]    = "In menus";
 static const char S_HELPW[]   = "In this help";
-static const char S_LATER[]   = "Planned (not available yet)";
+static const char S_SETUP[]   = "Setup screen (S F2): any tab";
+static const char S_SLAYOUT[] = "Setup: Layout tab";
+static const char S_SCOLS[]   = "Setup: Columns tab";
+static const char S_SCOLORS[] = "Setup: Colors tab";
+static const char S_SGEN[]    = "Setup: General tab";
+static const char S_SLIST[]   = "Setup: choosing a panel, metric or size";
 
 static const keybind_t TABLE[] = {
     /* ctx         action        keys                                   section    keyname           help                                               bar      hint      prio */
@@ -38,6 +42,9 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_DELAY_DOWN,  { '-', '_' },                           S_GENERAL, "-",              "Refresh more often (-0.5 s)",                      NULL,    NULL,       0 },
     { KCTX_LIST, A_REDRAW,      { CTRL('l') },                          S_GENERAL, "Ctrl-L",         "Refresh now and repaint the screen",               NULL,    NULL,       0 },
     { KCTX_LIST, A_SUSPEND,     { CTRL('z') },                          S_GENERAL, "Ctrl-Z",         "Suspend (type fg in the shell to come back)",      NULL,    NULL,       0 },
+    { KCTX_LIST, A_SETUP,       { 'S', KEY_F(2) },                      S_GENERAL, "S F2",           "Setup: layout, columns, colours, options",         "S",     "setup",    6 },
+    { KCTX_LIST, A_SAVE,        { 'W' },                                S_GENERAL, "W",              "Save the settings changed here into mtoprc",       NULL,    NULL,       0 },
+    { KCTX_LIST, A_GROW,        { KEY_ALT_UP, KEY_ALT_DOWN, KEY_ALT_LEFT, KEY_ALT_RIGHT }, S_GENERAL, "Alt+arrows", "Resize the focused panel (Down Right: bigger)", NULL, NULL,      0 },
 
     { KCTX_LIST, A_PANEL,       { KEY_UP, KEY_DOWN, 'k', 'j' },         S_LIST,    "Up Down k j",    "Move the selection",                               NULL,    NULL,       0 },
     { KCTX_LIST, A_PANEL,       { KEY_PGUP, KEY_PGDN },                 S_LIST,    "PgUp PgDn",      "Move one page",                                    NULL,    NULL,       0 },
@@ -134,8 +141,47 @@ static const keybind_t TABLE[] = {
     { KCTX_HELP, A_H_LAST,      { KEY_END, 'G' },                       S_HELPW,   NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_HELP, A_NONE,        { 0 },                                  S_HELPW,   NULL,             NULL,                                               "Esc",   "close (any key)", 1 },
 
-    { KCTX_LIST, A_RESERVED,    { 'S', KEY_F(2) },                      S_LATER,   "S F2",           "Configure panels and columns",                     NULL,    NULL,       0 },
-    { KCTX_LIST, A_RESERVED,    { 'W' },                                S_LATER,   "W",              "Save the configuration",                           NULL,    NULL,       0 },
+
+    { KCTX_SETUP, A_S_CLOSE,    { KEY_ESC, 'q', 'S', KEY_F(2) },        S_SETUP,   "Esc q S F2",     "Close the setup screen (changes stay)",            "Esc",   "close",    1 },
+    { KCTX_SETUP, A_SAVE,       { 'W' },                                S_SETUP,   "W",              "Save the settings changed into mtoprc",            "W",     "save",     1 },
+    { KCTX_SETUP, A_S_TAB_NEXT, { '\t' },                               S_SETUP,   "Tab Shift-Tab",  "Next / previous tab (also 1 2 3 4)",               "Tab",   "tab",      2 },
+    { KCTX_SETUP, A_S_TAB_PREV, { KEY_BTAB },                           S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_TAB,      { '1', '2', '3', '4' },                 S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_UP,       { KEY_UP, 'k' },                        S_SETUP,   "Up Down k j",    "Move in the list (PgUp PgDn Home End too)",        NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_DOWN,     { KEY_DOWN, 'j' },                      S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_PGUP,     { KEY_PGUP },                           S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_PGDN,     { KEY_PGDN },                           S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_FIRST,    { KEY_HOME, 'g' },                      S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_LAST,     { KEY_END, 'G' },                       S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_GROW,       { KEY_ALT_UP, KEY_ALT_DOWN, KEY_ALT_LEFT, KEY_ALT_RIGHT }, S_SETUP, "Alt+arrows", "Resize the selected panel",            NULL,    NULL,       0 },
+
+    { KCTX_SETUP_LAYOUT, A_S_SPLIT_H, { 'h' },                          S_SLAYOUT, "h v",            "Split the panel: new panel right / below",         "h/v",   "split",    1 },
+    { KCTX_SETUP_LAYOUT, A_S_SPLIT_V, { 'v' },                          S_SLAYOUT, NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_LAYOUT, A_S_KIND,  { 'c' },                            S_SLAYOUT, "c",              "Change the kind of the panel",                     "c",     "kind",     2 },
+    { KCTX_SETUP_LAYOUT, A_S_REMOVE, { KEY_DEL, 'x' },                  S_SLAYOUT, "Del x",          "Remove the panel or split (the other side grows)", "Del",   "remove",   2 },
+    { KCTX_SETUP_LAYOUT, A_S_BIGGER, { '+', '=' },                      S_SLAYOUT, "+ -",            "Split size: first side bigger / smaller",          "+/-",   "size",     3 },
+    { KCTX_SETUP_LAYOUT, A_S_SMALLER, { '-', '_' },                     S_SLAYOUT, NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_LAYOUT, A_S_SIZE,  { 'e' },                            S_SLAYOUT, "e",              "Type the split size (40%, 12 rows/cols or auto)",  NULL,    NULL,       0 },
+    { KCTX_SETUP_LAYOUT, A_S_SWAP,  { 's' },                            S_SLAYOUT, "s",              "Swap the two sides of the split",                  "s",     "swap",     4 },
+    { KCTX_SETUP_LAYOUT, A_S_PRESET, { 'p' },                           S_SLAYOUT, "p",              "Load a preset (default server laptop)",            "p",     "preset",   4 },
+    { KCTX_SETUP_LAYOUT, A_S_ENTER, { '\r', '\n' },                     S_SLAYOUT, "Enter",          "Panel: change its kind; split: type its size",     NULL,    NULL,       0 },
+
+    { KCTX_SETUP_COLUMNS, A_S_TOGGLE, { ' ', '\r', '\n' },              S_SCOLS,   "Space Enter",    "Show / hide the column",                           "Space", "on/off",   1 },
+    { KCTX_SETUP_COLUMNS, A_S_MOVE_UP, { '[', '-' },                    S_SCOLS,   "[ ]",            "Move the column left / right (also - +)",          "[ ]",   "move",     2 },
+    { KCTX_SETUP_COLUMNS, A_S_MOVE_DOWN, { ']', '+' },                  S_SCOLS,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLUMNS, A_S_SORT, { 's' },                            S_SCOLS,   "s",              "Sort by the column (again: invert)",               "s",     "sort",     3 },
+
+    { KCTX_SETUP_COLORS, A_S_TOGGLE, { ' ', '\r', '\n' },               S_SCOLORS, "Up Down",        "Choose the theme (applied at once)",               "Up/Dn", "theme",    1 },
+    { KCTX_SETUP_COLORS, A_S_MORE,  { ']', '+' },                       S_SCOLORS, "[ ]",            "Scroll the role preview",                          "[ ]",   "roles",    2 },
+    { KCTX_SETUP_COLORS, A_S_LESS,  { '[', '-' },                       S_SCOLORS, NULL,             NULL,                                               NULL,    NULL,       0 },
+
+    { KCTX_SETUP_GENERAL, A_S_TOGGLE, { ' ', '\r', '\n' },              S_SGEN,    "Space Enter",    "Switch the option on / off",                       "Space", "toggle",   1 },
+    { KCTX_SETUP_GENERAL, A_S_MORE, { '+', '=', KEY_RIGHT },            S_SGEN,    "+ - Left Right", "Refresh delay +0.5 s / -0.5 s",                    "+/-",   "delay",    2 },
+    { KCTX_SETUP_GENERAL, A_S_LESS, { '-', '_', KEY_LEFT },             S_SGEN,    NULL,             NULL,                                               NULL,    NULL,       0 },
+
+    { KCTX_SETUP_LIST, A_S_ACCEPT, { '\r', '\n', ' ' },                  S_SLIST,   "Enter",          "Use it",                                           "Enter", "ok",       1 },
+    { KCTX_SETUP_LIST, A_S_CANCEL, { KEY_ESC },                         S_SLIST,   "Esc",            "Back without changing anything",                   "Esc",   "back",     1 },
+    { KCTX_SETUP_LIST, A_NONE,      { 0 },                              S_SLIST,   "Up Down letters", "Move; letters jump to a name",                    "Up/Dn", "move",     2 },
 };
 
 const keybind_t *keys_table(size_t *n)

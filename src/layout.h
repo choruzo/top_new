@@ -6,12 +6,16 @@
  *   node  := split | panel
  *   split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
  *   size  := INT "%" | INT | "auto"
- *   panel := "header" | "cpu" | "mem" | "topmem" | "procs" | "watch"
- *          | "guard" | "detail" | "disk" | "net" | "psi" | "temp"
- *          | "cgroups" | "graph" [ ":" METRIC ]
+ *   panel := "header" | "cpu" | "mem" | "topmem" [ ":watch" ] | "procs"
+ *          | "watch" | "guard" [ ":auto" ] | "detail" | "disk" | "net"
+ *          | "psi" | "temp" | "cgroups" | "graph" [ ":" METRIC ]
  *
  * METRIC is a history metric name (sysstats.h: cpu, mem, net.rx...); a
- * bare "graph" shows cpu. The whole expression may also be the name of a
+ * bare "graph" shows cpu. "topmem:watch" shows topmem while no process
+ * is watched and watch otherwise (layout_auto_watch()). "guard:auto" as
+ * the second child of a vsplit is a strip: no rows while there are no
+ * rules, its comfortable height (at most 40%) otherwise; the split's size
+ * is ignored (layout_auto_guard()). Elsewhere it is a plain guard panel. The whole expression may also be the name of a
  * preset (layout_presets()): "default" (the built-in layout), "server",
  * "laptop".
  *
@@ -41,10 +45,10 @@ const char *layout_default(void);
 const char *layout_presets(void);
 
 /*
- * The built-in layout has one switchable slot: it shows `topmem` while the
- * watch list is empty and `watch` otherwise. ui.c calls this before each
- * layout pass; it does nothing for a layout the user wrote, and nothing
- * when the slot already shows the right panel. Returns 1 if it switched.
+ * topmem:watch panels (the built-in layout has one) show `topmem` while
+ * the watch list is empty and `watch` otherwise. ui.c calls this before
+ * each layout pass; it does nothing when they already show the right
+ * panel. Returns 1 if one switched.
  */
 int layout_auto_watch(int on);
 
@@ -52,10 +56,10 @@ int layout_auto_watch(int on);
 int layout_shows_watch(void);
 
 /*
- * The built-in layout also has a guard strip under the process list: no
- * rows while on is 0, its comfortable height (at most 40% of the area)
- * otherwise. ui.c turns it on while there are rules or a launched test.
- * Nothing for a layout the user wrote. Returns 1 if it switched.
+ * guard:auto strips (the built-in layout has one under the process list):
+ * no rows while on is 0, their comfortable height (at most 40% of the
+ * area) otherwise. ui.c turns them on while there are rules or a launched
+ * test. Returns 1 if that changed what a strip shows.
  */
 int layout_auto_guard(int on);
 
@@ -102,5 +106,76 @@ panel_t *layout_panel(int i);
 
 /* Index of the panel whose rectangle holds (x, y), or -1. */
 int layout_panel_at(int x, int y);
+
+/*
+ * Phase 7: the layout as text and editing it (the setup screen).
+ *
+ * layout_to_string() writes the tree back in the grammar above, so that
+ * parsing it gives the same tree (sizes, graph metrics and the :watch /
+ * :auto arguments included; the detail overlay is not in the tree). The
+ * built-in layout comes out exactly as its text. Returns -1 if it did not
+ * fit in n bytes. layout_preset_name() is the preset whose text that is,
+ * or NULL.
+ */
+int layout_to_string(char *buf, size_t n);
+const char *layout_preset_name(void);
+
+/* One node of the tree in preorder; node indices are preorder too. */
+typedef struct {
+    int node, depth;
+    int split;                  /* 'v', 'h' or 0 for a panel           */
+    int panel;                  /* panel index, -1 for a split         */
+    char text[48];              /* "hsplit 50%", "graph:net.rx"...     */
+} layout_item_t;
+
+int layout_items(layout_item_t *out, int max);  /* returns the count  */
+int layout_node_of_panel(int panel);            /* the overlay: host  */
+int layout_node_panel(int node);                /* -1 for a split     */
+rect_t layout_node_rect(int node);
+int layout_node_vertical(int node);
+int layout_node_child(int node, int second);    /* -1 for a panel */
+
+/*
+ * Edits. Each one writes the edited tree as text and parses it again;
+ * panels that stay keep their state (selection, scroll, metric) and
+ * layout_remap() gives the new index of an old panel (-1: gone) until
+ * the next edit. leaf is a panel as in the grammar ("cpu",
+ * "graph:net.rx"). They return the node to select afterwards (the new
+ * panel, the changed one, the sibling that took the place of a removed
+ * one, the swapped split) or -1 with a message, leaving the layout as it
+ * was.
+ */
+int layout_edit_split(int node, int vertical, const char *leaf,
+                      char *err, size_t errcap);
+int layout_edit_replace(int node, const char *leaf, char *err, size_t errcap);
+int layout_edit_remove(int node, char *err, size_t errcap);
+int layout_edit_swap(int node, char *err, size_t errcap);
+/* Another layout or preset; panels of the same kind keep their state. */
+int layout_load(const char *expr, char *err, size_t errcap);
+int layout_remap(int old);
+
+/*
+ * Sizes, changed in place (no parse). layout_split_step(): +/- one step
+ * (5% or one row/column; auto becomes the percentage it gives now).
+ * layout_split_set(): "40%", "12" or "auto". layout_split_size(): the
+ * size as text. These return 1 / 0 or -1 with a message.
+ *
+ * layout_grow(): Alt+arrows on a panel - the nearest split above it that
+ * runs across that direction moves one cell so the panel gets dx/dy
+ * bigger (negative: smaller). Fixed sizes stay fixed, the rest become
+ * percentages; minimums are kept. Returns 1 changed, 0 could not, -1 no
+ * such split, with a message for the status line.
+ *
+ * layout_border_at(): the split whose border is at (x, y) (the separator
+ * column of an hsplit, the first row of the second child of a vsplit),
+ * or -1. layout_drag(): put that border at (x, y). Guard strips are not
+ * resizable.
+ */
+int layout_split_step(int node, int delta);
+int layout_split_set(int node, const char *text, char *err, size_t errcap);
+int layout_split_size(int node, char *buf, size_t n);
+int layout_grow(int panel, int dx, int dy, char *msg, size_t n);
+int layout_border_at(int x, int y);
+int layout_drag(int node, int x, int y);
 
 #endif /* MTOP_LAYOUT_H */

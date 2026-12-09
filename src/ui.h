@@ -35,6 +35,9 @@ enum {
  */
 int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap);
 
+/* The --config FILE given (NULL = the default location): W saves there. */
+void ui_set_config_file(const char *path);
+
 /*
  * batch != 0 means plain text: no ANSI sequences, no truncation to the
  * terminal width and no selection. In interactive mode cols/rows come from

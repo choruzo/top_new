@@ -30,6 +30,12 @@
 #define KEY_ESC   0x1b   /* a lone Esc (no byte followed within ~25 ms) */
 #define KEY_F(n)  (1100 + (n))   /* F1..F12 */
 #define KEY_MOUSE 1200   /* details in term_mouse()                     */
+/* Alt+arrows: ESC [ 1 ; 3 A (also ;9) and ESC ESC [ A / ESC ESC O A.
+ * The Linux console keeps Alt+Left/Right to switch consoles. */
+#define KEY_ALT_UP    1020
+#define KEY_ALT_DOWN  1021
+#define KEY_ALT_RIGHT 1022
+#define KEY_ALT_LEFT  1023
 /* Alt+key (ESC followed by a printable byte); the UI ignores these. */
 #define KEY_ALT(c) (0x10000 | (c))
 
@@ -73,6 +79,11 @@ int term_mouse_wanted(int cfg);
  * and again on every resume. Restoring always turns it off. */
 void term_set_mouse(int on);
 int term_mouse_on(void);
+
+/* Motion reports while a button is held (DEC mode 1002), turned on only
+ * while a border is being dragged so moving the mouse costs nothing the
+ * rest of the time. Off again on restore; ignored without mouse. */
+void term_mouse_drag(int on);
 
 /* The event behind the last KEY_MOUSE. */
 const term_mouse_t *term_mouse(void);

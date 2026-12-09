@@ -25,15 +25,18 @@
  * (0x18), which aborts an escape sequence the crash may have cut in half.
  */
 static const char SEQ_ENTER[] = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J";
-static const char SEQ_LEAVE[] = "\x1b[?1006l\x1b[?1000l"
+static const char SEQ_LEAVE[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
                                 "\x1b[0m\x1b[?25h\x1b[?1049l";
-static const char SEQ_FATAL[] = "\x18\x1b[?1006l\x1b[?1000l"
+static const char SEQ_FATAL[] = "\x18\x1b[?1006l\x1b[?1002l\x1b[?1000l"
                                 "\x1b[0m\x1b[?25h\x1b[?1049l";
 /* Button press/release reports (1000) in SGR encoding (1006). Mouse off is
  * part of every leave sequence above, whether it was turned on or not:
  * terminals ignore resetting a mode that is not set. */
 static const char SEQ_MOUSE_ON[]  = "\x1b[?1000h\x1b[?1006h";
-static const char SEQ_MOUSE_OFF[] = "\x1b[?1006l\x1b[?1000l";
+static const char SEQ_MOUSE_OFF[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+/* Motion reports while a button is down (1002), only during a drag. */
+static const char SEQ_DRAG_ON[]   = "\x1b[?1002h";
+static const char SEQ_DRAG_OFF[]  = "\x1b[?1002l";
 
 static struct termios g_orig_tio;
 static int g_have_tio;          /* g_orig_tio is valid */
@@ -42,6 +45,7 @@ static volatile sig_atomic_t g_raw_on, g_alt_on;
 static volatile sig_atomic_t g_winch, g_quit, g_quit_sig, g_tstp, g_cont;
 static int g_pipe[2] = { -1, -1 };
 static int g_mouse;             /* mouse reporting wanted */
+static int g_drag;              /* motion reports while dragging */
 
 static int write_all(int fd, const void *data, size_t len, int bail_on_quit);
 
@@ -176,6 +180,7 @@ static void leave(void)
     if (g_alt_on) {
         write_all(STDOUT_FILENO, SEQ_LEAVE, sizeof SEQ_LEAVE - 1, 0);
         g_alt_on = 0;
+        g_drag = 0;
     }
 }
 
@@ -358,6 +363,16 @@ static int final_key(int f)
     }
 }
 
+static int alt_arrow(int f)
+{
+    switch (f) {
+    case 'A': return KEY_ALT_UP;
+    case 'B': return KEY_ALT_DOWN;
+    case 'C': return KEY_ALT_RIGHT;
+    default:  return KEY_ALT_LEFT;
+    }
+}
+
 static void set_mouse(int b, int x, int y, int release)
 {
     memset(&g_mev, 0, sizeof g_mev);
@@ -462,7 +477,10 @@ static int parse_csi(size_t *len)
     }
     if (c == '~')
         return np >= 2 && p[1] > 1 ? KEY_NONE : tilde_key(p[0]);
-    /* modified keys ("1;5A", "1;2P") are left for later phases */
+    /* Alt+arrows: "1;3A" (xterm), "1;9A" (meta in some terminals); other
+     * modified keys ("1;5A", "1;2P") are not used */
+    if (np >= 2 && (p[1] == 3 || p[1] == 9) && c >= 'A' && c <= 'D')
+        return alt_arrow(c);
     if (np >= 2 && p[1] > 1)
         return KEY_NONE;
     return final_key(c);
@@ -510,8 +528,17 @@ int term_read_key(void)
         consume(2);
         return KEY_NONE;
     }
-    if (c == 0x1b) {                    /* Esc Esc: the first is a key */
-        consume(1);
+    if (c == 0x1b) {
+        /* ESC-prefixed arrows (rxvt, and terminals set to send Alt as an
+         * Esc prefix): ESC ESC [ A, ESC ESC O A */
+        int k = peek(2, SEQ_WAIT_MS), f = k == '[' || k == 'O'
+                ? peek(3, SEQ_WAIT_MS) : -1;
+
+        if (f >= 'A' && f <= 'D') {
+            consume(4);
+            return alt_arrow(f);
+        }
+        consume(1);                     /* Esc Esc: the first is a key */
         return KEY_ESC;
     }
     consume(2);
@@ -564,6 +591,8 @@ void term_set_mouse(int on)
     if (on == g_mouse)
         return;
     g_mouse = on;
+    if (!on)
+        g_drag = 0;             /* SEQ_MOUSE_OFF turns 1002 off too */
     if (g_alt_on) {
         if (on)
             write_all(STDOUT_FILENO, SEQ_MOUSE_ON, sizeof SEQ_MOUSE_ON - 1, 0);
@@ -575,6 +604,20 @@ void term_set_mouse(int on)
 int term_mouse_on(void)
 {
     return g_mouse;
+}
+
+void term_mouse_drag(int on)
+{
+    on = on != 0 && g_mouse;
+    if (on == g_drag)
+        return;
+    g_drag = on;
+    if (g_alt_on) {
+        if (on)
+            write_all(STDOUT_FILENO, SEQ_DRAG_ON, sizeof SEQ_DRAG_ON - 1, 0);
+        else
+            write_all(STDOUT_FILENO, SEQ_DRAG_OFF, sizeof SEQ_DRAG_OFF - 1, 0);
+    }
 }
 
 /* ------------------------------------------------------------------ */

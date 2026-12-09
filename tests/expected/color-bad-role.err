@@ -1,0 +1,1 @@
+mtop: color.cpu_hgh: unknown role 'cpu_hgh' (known: default dim label value border border_focus title title_focus col_header col_sorted selection selection_dim status status_key alert cpu_low cpu_mid cpu_high mem_used mem_cache swap bar_track state_run state_bad state_stop mark watched tree guard_armed guard_pending guard_fired rx tx graph link_up link_down)
