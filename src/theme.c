@@ -64,6 +64,11 @@ static const role_def_t DARK[ROLE_COUNT] = {
                              ATTR_REVERSE },
     [ROLE_GUARD_FIRED]   = { C(0x1e, 0x22, 0x2a), C(0xe0, 0x6c, 0x75), ATTR_BOLD,
                              ATTR_REVERSE | ATTR_BOLD },
+    [ROLE_RX]            = { C(0x61, 0xaf, 0xef), D,               0, 0 },
+    [ROLE_TX]            = { C(0xc6, 0x78, 0xdd), D,               0, 0 },
+    [ROLE_GRAPH]         = { C(0x56, 0xb6, 0xc2), D,               0, 0 },
+    [ROLE_LINK_UP]       = { C(0x98, 0xc3, 0x79), D,      ATTR_BOLD, ATTR_BOLD },
+    [ROLE_LINK_DOWN]     = { C(0xe0, 0x6c, 0x75), D,               0, ATTR_DIM },
 };
 
 /* Gradient stops for bars: green, yellow, red. */

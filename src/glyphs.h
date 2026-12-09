@@ -37,6 +37,7 @@ const char *glyph_check(void);     /* current item in a menu */
 const char *glyph_mark(void);      /* marked process (Space)  */
 const char *glyph_watch(void);     /* watched process (w)     */
 const char *glyph_ellipsis(void);  /* text cut short: "…" or "~" */
+const char *glyph_degree(void);    /* before C in temperatures: "°" or "" */
 
 /* Tree prefix pieces, each 3 cells wide: a vertical line, a gap, a branch
  * to a middle child, a branch to the last child. A collapsed node shows

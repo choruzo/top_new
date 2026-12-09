@@ -20,6 +20,7 @@ static const char S_PROC[]    = "Process actions (all marked ones if any)";
 static const char S_TREE[]    = "Tree view";
 static const char S_GUARD[]   = "Guard rules";
 static const char S_DETAIL[]  = "Process detail";
+static const char S_SYSP[]    = "System panels (disk net temp cgroups graph)";
 static const char S_FORM[]    = "While typing a rule or a ttl";
 static const char S_EDIT[]    = "While typing a filter";
 static const char S_MENU[]    = "In menus";
@@ -65,6 +66,10 @@ static const keybind_t TABLE[] = {
     { KCTX_DETAIL, A_PROC,      { 'R' },                                S_DETAIL,  NULL,             NULL,                                               "R",     "rule",     6 },
     { KCTX_DETAIL, A_HELP,      { '?', KEY_F(1) },                      S_DETAIL,  NULL,             NULL,                                               "?",     "help",     1 },
     { KCTX_DETAIL, A_FOCUS_NEXT, { '\t' },                              S_DETAIL,  NULL,             NULL,                                               "Tab",   "focus",    7 },
+
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "Up Down PgUp PgDn", "Scroll the focused list (also g G Home End, wheel)", NULL, NULL,     0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "[ ] Left Right", "Graph panel: previous / next metric",              NULL,    NULL,       0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "Enter",          "Cgroups panel: show the selected cgroup",          NULL,    NULL,       0 },
 
     { KCTX_LIST, A_TREE,        { 't' },                                S_TREE,    "t",              "Tree view on / off",                               "t",     "tree",     3 },
     { KCTX_LIST, A_PROC,        { KEY_LEFT, KEY_RIGHT },                S_TREE,    "Left Right",     "Collapse (or go to the parent) / expand",          NULL,    NULL,       0 },

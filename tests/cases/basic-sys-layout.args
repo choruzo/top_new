@@ -1,0 +1,1 @@
+basic --layout vsplit(50%,procs,vsplit(50%,graph:net.rx,hsplit(50%,cgroups,vsplit(50%,disk,vsplit(50%,net,hsplit(50%,psi,temp))))))

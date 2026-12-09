@@ -1046,6 +1046,101 @@ sumas por cgroup y el anillo del historial (incluido el primer frame de red
 sin muestra). Está enganchado a `make test`; `make debug` y
 `make test BIN=./mtop-debug` pasan con ASan/UBSan.
 
+### Estado de la fase 6: interfaz
+
+Hecho en la rama de interfaz contra el contrato de `src/sysstats.h`, probado
+con el *stub* (todas las fuentes vacías y sin historial: cada panel muestra
+su estado vacío) y con un `sysstats` falso local, no incluido en la rama,
+que inventa discos, interfaces, PSI, sensores, cgroups e historial para ver
+los paneles con valores. Con la parte de datos real todo se enciende sin
+tocar la interfaz.
+
+- **Paneles nuevos** (`src/panel_stats.c`): `disk`, `net`, `psi`, `temp` y
+  `cgroups`, cada uno con `needs()` que devuelve su `SYS_NEED_*` (`cgroups`
+  también `PROC_NEED_CGROUP`) solo mientras tiene sitio: antes de la
+  primera distribución siempre, plegado o tapado nunca. `pref_h` es título
+  + cabecera + una fila por elemento. Sin datos todavía, `collecting…`; sin
+  elementos, `no disks`, `no interfaces`, `no sensors`, `no cgroup data` o
+  `PSI not available (kernel without CONFIG_PSI)` (en dos líneas si no cabe).
+  Las tasas negativas (primera lectura) salen como `-`. Las columnas
+  secundarias se caen por prioridad con el ancho: IOPS y barra en `disk`,
+  estado del enlace y barras en `net`, chip y barra en `temp`, procesos en
+  `cgroups`, avg60/avg300 en `psi`.
+- **Listas**: `disk`, `net`, `temp` y `cgroups` se desplazan con las
+  teclas de movimiento y la rueda; cuando no caben todas las filas, el
+  título añade `3-8/12` (al principio se probó una flecha en el borde
+  derecho, pero tapaba el último carácter de los valores). `cgroups` tiene
+  selección guardada por nombre, así que sigue a su cgroup aunque cambie el
+  orden, y clic para elegir fila. `net` escala sus barras al máximo de
+  todas las interfaces salvo `lo`, con un decaimiento de 0,9 por
+  instantánea (no por dibujo: se mira el cambio de `uptime`) y suelo de
+  4 KB/s; `lo` sale en gris. `temp` colorea con `high`/`crit` del sensor
+  (o 80/95 °C) y `psi` con umbrales propios (5 % y 25 %).
+- **Panel `graph`** (`src/panel_graph.c`): una columna por muestra, lo nuevo
+  a la derecha, rellena con octavos de bloque `▁…█` (8·h niveles; en ASCII
+  `#` y ` .:-=+*#`). Eje con la escala arriba, la mitad (desde 5 filas) y 0;
+  `cpu`, `mem` y `swap` de 0 a 100, el resto al máximo visible redondeado a
+  1/2/5 (los bytes/s en la unidad que se imprime, para que salga `2.0M` y no
+  `1.9M`; `temp` a decenas, mínimo 50). Las métricas en % llevan degradado
+  vertical (o los tres colores de CPU sin degradado). Se eligieron los
+  octavos frente al braille porque dan relleno de área, se leen en la
+  consola y ya estaban en `glyph_spark()`.
+- **Gramática**: `graph:METRICA` (dos puntos, sin paréntesis, para que no se
+  confunda con una división; `graph` solo es `graph:cpu`). Una métrica
+  desconocida, `graph:` vacío, `disk:x` o `graph(cpu)` son errores con
+  columna y circunflejo; el de métrica lista `hist_name()` de
+  `hist_metrics()`. Con el foco en la gráfica, `[`/`]` o `←`/`→` cambian de
+  métrica. `graph_attach()` mantiene `hist_enable()`/`hist_disable()`
+  equilibrados: la distribución activa las métricas solo cuando el análisis
+  termina bien y las libera antes de volver a analizar, y cambiar de
+  métrica libera la vieja.
+- **Distribuciones predefinidas**: `--layout default|server|laptop` (también
+  `layout =` en `mtoprc`), resueltas en `layout_parse()` con una tabla; el
+  mensaje de panel desconocido en el nivel superior las menciona. La
+  distribución por defecto no cambia.
+- **Ayuda y README**: sección *System panels* en la tabla de teclas, sección
+  *Layout* en la ayuda (paneles, `graph:M`, métricas generadas con
+  `hist_name()`, predefinidas), `--help` y README con la gramática, las
+  métricas, los paneles y tres distribuciones de ejemplo. Temas: papeles
+  nuevos `ROLE_RX`, `ROLE_TX`, `ROLE_GRAPH`, `ROLE_LINK_UP` y
+  `ROLE_LINK_DOWN`; `fmt_rate()` en `format.c` y `glyph_degree()`.
+- **Pruebas**: caso `basic-sys-layout` (todos los paneles nuevos en batch;
+  la salida es la de `basic`) y casos de error nuevos en `tests/run.sh`
+  (`tests/cases/*.errargs`: código 2, nada en la salida y el mensaje de
+  error comparado con `tests/expected/*.err`): `layout-bad-metric` y
+  `layout-panel-arg`. Si la parte de datos cambia la lista de métricas, hay
+  que regenerar `layout-bad-metric.err` (`UPDATE=1 tests/run.sh`).
+
+Mediciones de `--bench-draw 300` a 200×60 (~475 procesos, 3 ejecuciones
+intercaladas, 2026-12-09):
+
+| Medida | Antes | Después |
+|---|---|---|
+| frame completo, distribución por defecto | 0.133–0.136 ms | 0.132–0.135 ms |
+| frame por diferencias, distribución por defecto | 0.135–0.138 ms | 0.135–0.137 ms |
+| frame completo, los seis paneles nuevos con datos falsos | — | 0.124–0.126 ms, ≈ 10.2 KB |
+| frame por diferencias, ídem | — | 0.142–0.145 ms, ≈ 6.4 KB |
+
+La distribución con todos los paneles es la tercera de ejemplo del README
+(`graph:net.rx`, `psi`, `temp`, `net`, `disk`, `cgroups` y `procs`). Su frame
+completo es más barato que el de la distribución por defecto porque la lista
+de procesos ocupa menos filas. Con el *stub* el frame por diferencias baja a
+≈ 1.9 KB (los paneles vacíos no cambian).
+
+Pendiente o a revisar con la parte de datos:
+
+- `Enter` en `cgroups` no filtra la lista: `view.c` solo filtra por texto y
+  usuario, así que de momento lo dice en la línea de estado. Hace falta un
+  `view_set_cgroup()` (comparando con `cgroup_get()`) para hacerlo bien.
+- El contrato no dice si `hist_count()` vuelve a 0 al desactivar una
+  métrica ni si una métrica recién activada tiene historial: la gráfica
+  dibuja lo que haya y `collecting…` mientras no hay muestras.
+- `net_stat_t.up = -1` (desconocido) sale como `?`. `lo` se dibuja en gris
+  donde venga; el contrato lo pone al final y la interfaz no reordena.
+- Con `cgroups` en pantalla, cada recolección pide `PROC_NEED_CGROUP` para
+  todos los procesos: el coste es de la parte de datos (caché de
+  `cgroup_get()`), no del dibujo.
+
 ## Fase 7 — Personalización desde la UI y salida para scripts (v0.9)
 
 - Editor de distribución y columnas dentro de la propia UI (`F2` o `S`):
