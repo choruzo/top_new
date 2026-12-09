@@ -315,6 +315,52 @@ tamaño y el búfer de salida se reutiliza.
   activo, `Shift` + arrastrar sigue permitiendo seleccionar texto en la
   mayoría de terminales; esto se explica en la ayuda.
 
+### Estado de la fase 2 (parte de datos)
+
+Hecho en la rama de datos; las teclas, filtros, ayuda y ratón van en la rama
+de interfaz en paralelo:
+
+- [x] `ppid` (campo 4) y `flags` (campo 9) en `proc_t`, del mismo parseo de
+  `stat`; `PF_KTHREAD` se publica como `PROC_F_KTHREAD`. La fixture `basic`
+  incluye un `kthreadd` (pid 2) con `ppid` 0 y ese bit, sin cambiar la salida
+  batch.
+- [x] `cmdline.c` real: caché por `(pid, starttime)` con tabla hash abierta,
+  1024 entradas y dos arenas estáticas de 1 MiB que se compactan en
+  `cmdline_gc()` (una vez por frame). Texto acotado a 1 KiB, NUL → espacio,
+  caracteres de control → `?`, separadores finales fuera y corte en un límite
+  de carácter UTF-8 con `...`. Una sola `openat()` + `read()` por lectura;
+  `NULL` si el fichero está vacío o no se puede leer. Sin `malloc` en régimen
+  estable.
+- [x] Configuración: `cmdline` (on/off, por defecto `off`), `hide_kthreads`
+  (on/off, por defecto `off`) y `user` (nombre o uid, máx. 63 caracteres,
+  vacío = todos).
+- [x] Opciones `-u USER`, `--cmdline` y `--hide-kthreads`, con la misma
+  precedencia defaults < mtoprc < línea de comandos.
+- [x] `user_lookup()` en `util.c` resuelve `config_t.user` a `uid_t` una sola
+  vez (`getpwnam_r` o número).
+- [x] Pruebas unitarias `test_proc`, `test_cmdline` y `test_util` integradas en
+  `make test`, sin avisos con ASan/UBSan (`make test BIN=./mtop-debug`).
+
+#### Rendimiento
+
+`--bench 30`, 16 CPUs, ~497 procesos reales, mediana de 3 ejecuciones
+(2026-12-09):
+
+| Escenario | Antes (media) | Después (media) |
+|---|---|---|
+| vista por defecto (con SHR) | 7.73 ms | 7.42 ms |
+| sin SHR | 4.78 ms | 4.59 ms |
+| RSS máximo | 2.0–2.1 MB | 2.0 MB |
+
+`ppid`/`flags` no añaden lecturas y `cmdline_gc()` sale enseguida mientras la
+caché está vacía, así que la diferencia es ruido. Coste de `cmdline_get()`
+para 50 procesos con línea de comandos (mediana de 3 ejecuciones):
+
+| Caso | 50 procesos | Por proceso |
+|---|---|---|
+| primer frame (caché fría, `openat` + `read`) | 275 µs | 5.5 µs |
+| siguientes (caché caliente) | 0.21 µs | ~0.004 µs |
+
 ## Fase 3 — Árbol, control y seguimiento de PIDs (v0.5)
 
 - **Vista de árbol** (`t`) con el `ppid` que ya se lee. Se pliega y despliega

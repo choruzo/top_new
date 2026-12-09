@@ -35,6 +35,12 @@ Opciones:
      ids de columna separados por espacios
 --sort COL
      columna de orden; el prefijo - ordena descendente y + ascendente
+-u USER
+     solo los procesos de USER (nombre o uid numérico)
+--cmdline
+     muestra la línea de comandos completa en lugar del nombre
+--hide-kthreads
+     oculta los hilos del kernel
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
@@ -91,11 +97,15 @@ cabe en su campo, es un error.
 | `ascii` | `auto`, `on`, `off`, `yes`, `no`, `true` o `false` | `auto` |
 | `mouse` | igual que `ascii` | `auto` |
 | `theme` | nombre del tema de color | integrado |
+| `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
+| `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
+| `user` | nombre o uid numérico; vacío = todos (máx. 63 caracteres) | vacío |
 
 La precedencia es: valores integrados < fichero < línea de comandos. Las
 opciones de la línea de comandos (`-d`, `--colors`, `--ascii`,
-`--no-mouse`, `--layout`, `--columns`, `--sort`) se aplican después del
-fichero, sin importar el orden en que aparezcan.
+`--no-mouse`, `--layout`, `--columns`, `--sort`, `-u`, `--cmdline`,
+`--hide-kthreads`) se aplican después del fichero, sin importar el orden en
+que aparezcan.
 
 Ejemplo de `mtoprc`:
 
@@ -109,10 +119,15 @@ colors = 256
 ascii = auto
 mouse = on
 theme = dark
+cmdline = off
+hide_kthreads = off
 ```
 
 `sort = -cpu` fija el orden descendente; `sort = +cpu` lo fija ascendente y
-`sort = cpu` deja que la columna decida su orden natural.
+`sort = cpu` deja que la columna decida su orden natural. `user = alice` (o
+`user = 1000`) limita la lista a ese usuario; vacío no filtra. `cmdline = on`
+muestra la línea de comandos completa y `hide_kthreads = on` quita los hilos
+del kernel de la lista.
 
 ## Pruebas y compilaciones especiales
 
@@ -255,12 +270,16 @@ Cada frame se lee esto:
 | `/proc/meminfo` | `MemTotal`, `MemFree`, `MemAvailable`, `Buffers`, `Cached`, `SReclaimable`, `Swap*` |
 | `/proc/loadavg` | los tres load averages |
 | `/proc/uptime` | segundos desde el arranque |
-| `/proc/<pid>/stat` | estado, nice, prioridad, ticks de CPU, `starttime`, `vsize`, `rss` |
+| `/proc/<pid>/stat` | estado, `ppid`, `flags` (hilo del kernel), nice, prioridad, ticks de CPU, `starttime`, `vsize`, `rss` |
 | `/proc/<pid>/statm` | páginas `size` / `resident` / `shared`, **solo si el colector pide SHR** |
 | `/proc/<pid>/status` | la línea `Uid:`, **solo con una raíz falsa** (`--proc-root`) |
+| `/proc/<pid>/cmdline` | la línea de comandos completa, **solo si la UI la pide** (columna `cmdline` o filtro) |
 
 La lista de PIDs sale de recorrer el directorio de la raíz con `getdents64` y
-quedarse con los nombres numéricos.
+quedarse con los nombres numéricos. `ppid` (campo 4) y `flags` (campo 9) se
+parsean de la misma línea de `stat` que el resto, sin ninguna lectura extra;
+`PF_KTHREAD` (0x00200000) se publica como `PROC_F_KTHREAD` para que la UI
+pueda ocultar los hilos del kernel.
 
 `/proc/stat` se lee **una sola vez por frame**. De esa misma lectura salen la
 línea agregada `cpu` y todas las líneas `cpuN`; el delta por núcleo se calcula
@@ -290,11 +309,23 @@ comprueba el tipo de sistema de ficheros (`statfs`); si no es procfs se sigue
 parseando `Uid:` de `status`, que es lo que verifican los tests.
 
 Qué se lee de cada proceso lo decide un conjunto de flags del colector
-(`PROC_NEED_SHR`, con `PROC_NEED_CMDLINE` y `PROC_NEED_IO` reservados para
-fases futuras). `VIRT` y `RES` ya vienen en `stat`; `statm` solo aporta `SHR`.
-La UI calcula las flags a partir de las columnas visibles y `main` se las
-pasa a `snapshot_refresh_ex()`: la vista por defecto no muestra `SHR` y no
-lee `statm`. `--bench` mide los dos casos.
+(`PROC_NEED_SHR`, con `PROC_NEED_IO` reservado para fases futuras). `VIRT` y
+`RES` ya vienen de `stat`; `statm` solo aporta `SHR`. La UI calcula las flags
+a partir de las columnas visibles y `main` se las pasa a
+`snapshot_refresh_ex()`: la vista por defecto no muestra `SHR` y no lee
+`statm`. `--bench` mide los dos casos.
+
+La línea de comandos no viaja en `proc_t` ni se lee en cada frame: `cmdline.c`
+la guarda en una caché por `(pid, starttime)` con una tabla hash abierta,
+1024 entradas como máximo y dos arenas estáticas que se compactan en
+`cmdline_gc()` (una vez por frame, con la lista de procesos de ese frame).
+Cada lectura es un único `openat()` + `read()` a través del descriptor de la
+raíz, así que funciona igual con `--proc-root`. Los NUL se convierten en
+espacios, los caracteres de control en `?`, se quitan los separadores finales
+y el texto se corta a 1 KiB en un límite de carácter UTF-8 añadiendo `...`.
+Un fichero vacío o ilegible (hilos del kernel, zombis, sin permiso) da `NULL`
+y la UI vuelve a `comm`. En régimen estable cada fila visible es solo una
+consulta a la tabla: sin `malloc`, sin `openat()` y sin crecer.
 
 ### Las dos fórmulas que importan
 
@@ -385,10 +416,11 @@ datos y dibujo:
 
 | Fichero | Responsabilidad |
 |---|---|
-| `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
+| `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`, `user_lookup()` para resolver `config_t.user`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
 | `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
-| `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
-| `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
+| `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `ppid` y `flags`/`PROC_F_KTHREAD` del mismo `stat`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
+| `src/cmdline.c/.h` | línea de comandos completa (`/proc/<pid>/cmdline`) con caché acotada por `(pid, starttime)`, tabla hash abierta, arena compactable y `cmdline_gc()` una vez por frame. |
+| `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, limpia la caché de cmdlines, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, línea de estado, teclas globales, salida batch y el búfer del frame. Solo lee el snapshot. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
@@ -398,7 +430,7 @@ datos y dibujo:
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc` y `run.sh`, que compara la salida batch con `tests/expected/`. |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines y `user_lookup`). |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 
