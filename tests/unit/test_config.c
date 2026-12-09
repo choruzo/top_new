@@ -381,6 +381,21 @@ int main(void)
         check(c.sort[0] == '\0', "NULL removed the missing key silently");
         check(c.mouse == CONFIG_ON, "missing key appended with CRLF");
 
+        /* An unknown key is not our business: it survives untouched. */
+        join(path, sizeof path, dir, "keep.rc");
+        check(write_file(path, "# c\nunknown_key = keep  \ntheme = dark\n") == 0,
+              "write keep.rc");
+        {
+            static const char *const keys[] = { "theme" };
+            static const char *const values[] = { "light" };
+
+            check(config_write_keys(path, keys, values, 1, err,
+                                   sizeof err) == 0, "write keep.rc keys");
+        }
+        check(read_file(path, out, sizeof out) >= 0, "read keep.rc");
+        check_str(out, "# c\nunknown_key = keep  \ntheme = light\n",
+                  "unknown keys survive byte for byte");
+
         /* A file without a final newline gets one before appended keys. */
         join(path, sizeof path, dir, "append.rc");
         check(write_file(path, "columns = pid") == 0, "write append.rc");
@@ -545,6 +560,8 @@ int main(void)
     join(path, sizeof path, dir, "save.rc");
     unlink(path);
     join(path, sizeof path, dir, "append.rc");
+    unlink(path);
+    join(path, sizeof path, dir, "keep.rc");
     unlink(path);
     join(path, sizeof path, dir, "remove.rc");
     unlink(path);
