@@ -133,29 +133,84 @@ CPU por núcleo.
 
 ## Teclas
 
-Globales:
+El mapa de teclas está en una sola tabla (`src/keys.c`); la ayuda (`?`) y
+la barra inferior se generan a partir de ella. La barra cambia según el
+contexto (lista, línea de filtro, menú, ayuda) y, en terminales estrechas,
+oculta primero los atajos menos importantes.
+
+Generales:
 
 | Tecla | Acción |
 |---|---|
-| `q` / `Ctrl-C` | salir |
+| `?` / `F1` | ayuda (en varias columnas si caben; flechas y `PgUp`/`PgDn` para desplazarse, cualquier otra tecla la cierra) |
+| `q` / `F10` / `Ctrl-C` | salir |
 | `Tab` / `Shift-Tab` | pasar el foco al panel siguiente / anterior |
-| `espacio` | pausar / reanudar el refresco |
+| `z` | pausar / reanudar el refresco |
 | `+` / `-` | subir / bajar el intervalo |
-| `r` | refrescar ya |
-| `Ctrl-L` | repintar toda la pantalla |
+| `Ctrl-L` | recolectar ya y repintar toda la pantalla |
 | `Ctrl-Z` | suspender (devuelve la terminal; `fg` para volver) |
 
-En el panel `procs` (tiene el foco al arrancar):
+Lista de procesos:
 
 | Tecla | Acción |
 |---|---|
-| `P` / `M` / `T` / `N` | ordenar por CPU / memoria / tiempo / PID |
-| `<` / `>` | ordenar por la columna anterior / siguiente |
-| `I` | invertir el orden |
 | `j` / `k` / flechas | mover la selección |
 | `PgUp` / `PgDn` | saltar una página |
-| `g` / `G` | ir al principio / final |
+| `g` / `G` / `Home` / `End` | ir al principio / final |
 | `x` | matar el proceso seleccionado (pide confirmación, manda `SIGTERM`) |
+| `F6` | menú para elegir la columna de orden (elegir la actual invierte) |
+| `<` / `>` | ordenar por la columna anterior / siguiente |
+| `I` | invertir el orden |
+| `P` / `M` / `T` / `N` | ordenar por CPU / memoria / tiempo / PID |
+| `/` | filtrar por nombre (y por línea de comandos si `c` está activo) |
+| `Esc` | quitar el filtro de texto; si no hay, el de usuario |
+| `u` | menú de usuarios: solo los procesos de uno |
+| `c` | alternar nombre (`comm`) y línea de comandos completa |
+| `K` | ocultar / mostrar los hilos del kernel |
+
+Filtro (`/`): se escribe en la barra inferior y la lista se filtra mientras
+escribes. Es una subcadena sin distinguir mayúsculas (ASCII). `Enter` lo
+mantiene y vuelve a la lista, `Esc` lo borra; `Backspace`, `Supr`,
+`Ctrl-U` (borrar todo), `Ctrl-W` (borrar palabra), flechas, `Home`/`End`
+editan, y `↑`/`↓`/`PgUp`/`PgDn` siguen moviendo la lista. Con un filtro
+activo el título del panel muestra `filter: xyz  (n/total)`. La selección
+se conserva por PID mientras siga visible.
+
+Menús (`u`, `F6`): cajas centradas que se adaptan al tamaño de la terminal.
+Flechas, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Enter` y `Esc`. Teclear
+letras salta al primer elemento que empieza por ellas (`j`/`k` mueven,
+salvo que ya estés tecleando un prefijo: dentro de 1 s también cuentan
+como letras).
+
+Teclas reservadas para fases futuras (solo muestran un aviso): `espacio`
+(marcar), `t` (árbol), `Enter` (detalle), `H` (hilos), `[`/`]` (renice),
+`f` (fijar), `w` (vigilar), `R` (regla), `D`, `S`/`F2` y `W`. `k` sigue
+siendo "subir" hasta que exista el menú de señales. Respecto a v0.3:
+`espacio` ya no pausa (ahora es `z`) y `r` ya no refresca (`Ctrl-L`).
+
+### Ratón
+
+Con el ratón activo (protocolo SGR 1006, `\e[?1000h\e[?1006h`):
+
+- clic en una fila: la selecciona; doble clic (< 400 ms, misma fila):
+  reservado para el detalle (fase 5);
+- rueda: desplaza 3 filas el panel que hay debajo del puntero;
+- clic en un panel: le da el foco;
+- clic en una cabecera de columna: ordena por ella; otro clic invierte;
+- clic en un elemento de un menú lo elige y fuera del menú lo cierra;
+  clic en un atajo de la barra inferior lo ejecuta.
+
+Con el ratón activo, `Shift` + arrastrar sigue seleccionando texto en la
+mayoría de terminales.
+
+Cuándo se activa: `mouse = off` o `--no-mouse` lo desactivan; `mouse = on`
+lo fuerza (salvo con `TERM=dumb`); con `auto` (por defecto) solo se activa
+si `TERM` empieza por `xterm`, `screen`, `tmux`, `rxvt`, `alacritty`,
+`foot`, `kitty`, `wezterm`, `st-` (o es `st`), `contour`, `konsole`,
+`gnome`, `vte`, `iterm`, `mintty` o `putty`. En la consola de Linux
+(`linux`), `vt100`/`vt102`, `dumb` o una `TERM` desconocida no se activa:
+todo se hace con el teclado. Al salir por cualquier camino (`q`, `Ctrl-Z`,
+señales, fallos) se envía `\e[?1006l\e[?1000l`.
 
 ## Columnas
 
@@ -357,10 +412,24 @@ arrancar. A partir del segundo frame todo son deltas reales.
   y en modo ASCII también cualquier carácter no ASCII.
 - La salida batch es texto plano sin escapes: el resumen tipo `top` y la
   tabla con las columnas configuradas (por defecto sin `SHR`), sin recortar.
+  Aplica el usuario (`user`), la línea de comandos (`cmdline`) y la
+  ocultación de hilos del kernel (`hide_kthreads`) de la configuración; el
+  resumen sigue contando todas las tareas. El filtro de texto `/` es solo
+  interactivo.
+- La entrada se lee con un búfer: una ráfaga (texto pegado, la rueda del
+  ratón) se procesa entera y se dibuja una vez. Un `Esc` aislado se
+  distingue del inicio de una secuencia esperando 25 ms al siguiente byte;
+  una secuencia ya empezada espera hasta 100 ms por byte, y las
+  desconocidas o malformadas se descartan sin bloquear. Se entienden las
+  teclas de función de xterm (`ESC O P`, `ESC [ 21 ~`), VT220
+  (`ESC [ 11 ~`) y la consola de Linux (`ESC [ [ A`).
+- La línea de comandos (`c`) solo se pide (`cmdline_get()`) para las filas
+  visibles; para todas, solo si además hay un filtro de texto. La caché se
+  limpia una vez por frame (`cmdline_gc()`) tras recolectar. El filtro usa
+  una tabla KMP precalculada, así que cada cadena se recorre una vez.
 
 ## Limitaciones (a propósito, para la primera versión)
 
-- Sin búsqueda ni filtro.
 - Sin vista de árbol (`/proc/<pid>/stat` da el `ppid`, es fácil añadirlo).
 - Sin hilos: se muestra el proceso, no cada `task`.
 - Sin cgroups ni detección de contenedores.
@@ -371,12 +440,11 @@ arrancar. A partir del segundo frame todo son deltas reales.
 
 ## Ideas para la siguiente iteración
 
-1. **Buscar/filtrar** con `/` y un buffer de texto sobre `comm`.
-2. **Árbol de procesos** usando el `ppid` que ya se parsea (campo 4) y dibujar
+1. **Árbol de procesos** usando el `ppid` que ya se parsea (campo 4) y dibujar
    con `├─`/`└─`.
-3. **I/O y memoria detallada** desde `/proc/<pid>/io` y `/proc/<pid>/smaps_rollup`.
-4. **Hilos** leyendo `/proc/<pid>/task/`.
-5. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
+2. **I/O y memoria detallada** desde `/proc/<pid>/io` y `/proc/<pid>/smaps_rollup`.
+3. **Hilos** leyendo `/proc/<pid>/task/`.
+4. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
 
 ## Estructura
 
@@ -389,8 +457,10 @@ datos y dibujo:
 | `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
 | `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `prev_t`, cálculo de `%CPU` y `%MEM`, `starttime` y ordenación (`cmp_proc` con el criterio explícito). |
 | `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
-| `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), `read_key()` y manejadores de señal. |
-| `src/ui.c/.h` | orquesta el dibujo: configuración, foco, línea de estado, teclas globales, salida batch y el búfer del frame. Solo lee el snapshot. |
+| `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
+| `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
+| `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
+| `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
 | `src/panel.h`, `src/panel*.c` | interfaz común de panel (`needs`, `pref_h`, `draw`, `key`...) y los paneles `header`, `cpu`, `mem`, `topmem` y `procs`. |
 | `src/columns.c/.h` | tabla de columnas: formateo, comparadores, ocultación por prioridad y orden. |
