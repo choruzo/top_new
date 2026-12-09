@@ -34,6 +34,9 @@ typedef struct {
     int ascii;          /* CONFIG_AUTO (from locale), OFF = UTF-8, ON      */
     int mouse;          /* CONFIG_AUTO / OFF / ON (used from phase 2)      */
     char theme[32];     /* theme name; "" = default                        */
+    int cmdline;        /* OFF = show comm, ON = full command line (phase 2) */
+    int hide_kthreads;  /* OFF = show kernel threads, ON = hide them        */
+    char user[64];      /* only this user's processes; "" = everyone       */
 } config_t;
 
 /* Fill c with the built-in defaults. */

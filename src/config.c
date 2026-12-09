@@ -35,6 +35,8 @@ void config_defaults(config_t *c)
     c->colors = CONFIG_COLOR_AUTO;
     c->ascii = CONFIG_AUTO;
     c->mouse = CONFIG_AUTO;
+    c->cmdline = CONFIG_OFF;
+    c->hide_kthreads = CONFIG_OFF;
 }
 
 /* Trim leading and trailing ASCII whitespace in place; returns the start. */

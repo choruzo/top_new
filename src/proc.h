@@ -9,8 +9,13 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+/* proc_t.flags */
+#define PROC_F_KTHREAD (1u << 0)   /* kernel thread (PF_KTHREAD in stat flags) */
+
 typedef struct {
     int pid;
+    int ppid;                             /* parent pid, stat field 4 */
+    unsigned flags;                       /* PROC_F_*                 */
     char comm[64];
     char state;
     uid_t uid;
