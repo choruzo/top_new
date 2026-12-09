@@ -550,10 +550,11 @@ rule = user:ai         rss   > 70%  for 3s  -> term, kill after 5s
 rule = system          memavail < 300M for 2s -> kill largest rss of user:ai
 ```
 
-- **Selectores**: `pid:`, `name:` (comm o regex simple), `user:`, `cgroup:`,
-  `children-of:PID` y `system` (para métricas globales).
-- **Métricas**: `cpu`, `rss`, `%mem`, `threads`, `fds`, `io_rate`, y a nivel de
-  sistema `memavail`, `swap` y `psi_mem`.
+- **Selectores**: `pid:`, `name:` (subcadena de comm, con anclas `^`/`$`),
+  `user:`, `children-of:PID` y `system` (para métricas globales). `cgroup:`
+  queda aplazado.
+- **Métricas**: `cpu`, `rss`, `mem`, `threads`, `fds`, `io`, y a nivel de
+  sistema `memavail`, `swap` y `psi`.
 - **Acciones**: `notify` (barra de estado + registro), `stop` (SIGSTOP, se
   puede reanudar), `term`, `kill`, `term, kill after Ns` y `exec "comando"`.
 - **Dónde se definen**: en `mtoprc`, con `--rule` en la línea de comandos o
@@ -598,6 +599,90 @@ rule = system          memavail < 300M for 2s -> kill largest rss of user:ai
 > cgroup (`systemd-run --scope -p MemoryMax=2G ./prueba`). El vigilante es la
 > opción portátil que funciona sin systemd ni root. En la documentación se
 > explicarán ambas.
+
+### Estado de la fase 4 (parte de datos)
+
+Implementados el parser y el motor de `guard.h`, sin cambiar su API pública.
+Los módulos son `guard_rule.c` (gramática y errores con columna), `guard.c`
+(muestras, histéresis, acciones y registro) y `guard_bg.c` (hijos, ejecución sin
+interfaz, desprendido y estados remotos). Se admiten los cinco selectores,
+las nueve métricas, unidades binarias y porcentajes, las cuatro comparaciones,
+duraciones en segundos/milisegundos/minutos, notificaciones, señales,
+escalado TERM→KILL y `exec` con las variables `MTOP_*`.
+
+Cada proceso tiene muestras propias de CPU e I/O y una identidad
+`(pid, starttime)`. Se conserva el historial de disparos aunque desaparezca
+un proceso; las tablas crecen únicamente al aparecer nuevas identidades.
+El muestreo estable no reserva memoria. Las reglas solapadas comparten
+las lecturas de PID, descriptores e I/O dentro del tick. Nombre, usuario y candidatos de
+`largest` comparten una exploración de `/proc` como máximo cada segundo;
+entre exploraciones se actualizan los PID conocidos. Los selectores por PID
+leen ese proceso, y `children-of` recorre los ficheros `task/*/children` de
+la rama, incluidos los hijos creados por hilos distintos del principal.
+Si esos ficheros no son accesibles, no se puede descubrir esa rama.
+Los descriptores y `/proc/PID/io` solo se consultan para coincidencias que
+necesiten esas métricas. Una métrica ausente no autoriza ninguna acción.
+CPU e I/O necesitan dos muestras válidas; PSI usa `some avg10` de memoria.
+
+Las señales vuelven a verificar identidad y protecciones inmediatamente
+antes del envío con `proc_signal_checked()`. Se protegen PID 1, mtop, todos
+sus antecesores y los hilos del kernel; si no se puede establecer la cadena
+de antecesores, se desactivan las señales. Una raíz sintética de `/proc` solo
+puede recibir señales mediante el hook de pruebas. El modo `dry-run` tampoco
+ejecuta comandos; un TERM simulado nunca acaba en un KILL real al cambiar
+ese modo. Desactivar una regla cancela el escalado pendiente.
+
+El hijo lanzado tiene grupo de procesos propio, entrada de `/dev/null`,
+salida en `PID.log` y comunicación de errores de `exec` por pipe `CLOEXEC`.
+Su resumen incluye picos **muestreados** de RSS/CPU: una prueba más breve que
+el intervalo puede tener picos que no se observen. El modo sin interfaz devuelve
+el estado del hijo; sin hijo termina cuando desaparecen todas las identidades
+que llegaron a coincidir, o por TTL. Sin coincidencias previas, y para reglas
+puramente globales, espera al TTL. SIGINT/SIGTERM devuelven 130/143.
+El TTL no mata automáticamente al comando lanzado: limita al vigilante.
+
+El desprendido confirma la creación del estado antes de retirar las reglas
+del padre. Directorio privado, ficheros 0600, `O_NOFOLLOW`, escritura por
+renombrado y registro acotado a las últimas 200 líneas. El listado y la parada
+validan propietario, PID, `starttime` y el ejecutable mtop
+(misma imagen o nombres canónicos `mtop`/`mtop-debug`, incluso tras reemplazar
+el binario); los estados obsoletos se borran.
+El reenganche recupera el texto de las reglas y preserva `dry-run`, pero
+reinicia la histéresis y el historial de disparos. **No se desprende mientras
+haya un comando lanzado vivo**: el nuevo proceso no puede heredar su
+`waitpid`. Es una restricción segura de esta implementación del contrato.
+Los logs de salida de comandos se conservan para consultarlos.
+
+Validación: `make test` y `make debug && make test BIN=./mtop-debug`, con
+pruebas de parser (más de 70 casos), reloj falso y fixtures mutables,
+protecciones, reciclado, I/O, escalado, ejecución, estado remoto y pruebas
+reales que solo señalizan hijos creados por ellas. Build GCC con
+`-Wall -Wextra -Werror` y enlace estático glibc comprobados. El enlazador glibc
+avisa de las funciones NSS de usuarios que ya usa `util.c`; musl y clang no
+están instalados en esta máquina, así que esos builds quedan sin verificar.
+No se han añadido dependencias de bibliotecas.
+
+Medición con `make bench-guard`, Linux x86_64, GCC 15.2, glibc 2.43,
+gobernador `powersave` y unos 486 procesos visibles (máquina compartida).
+2000 ticks vencidos por caso, después de calentar las tablas, intervalo
+simulado de 250 ms. Las reglas por PID observan hijos distintos; las de
+nombre no tienen coincidencias y el promedio incluye una exploración cada
+cuatro ticks:
+
+| Reglas | PID: coste por tick | Nombre: coste medio por tick |
+|---|---:|---:|
+| 0 | < 0,01 µs | < 0,01 µs |
+| 1 | 8,83 µs | 1060,07 µs |
+| 5 | 42,61 µs | 1067,99 µs |
+
+Un vigilante sin interfaz, con un PID inactivo y 250 ms de intervalo, consumió
+0,00237 s de CPU en 4,001 s: **0,0592 % de un núcleo**. Son medidas orientativas,
+no cotas; el redescubrimiento depende del número de procesos del sistema.
+
+Pendientes explícitos: selector `cgroup:` y disparadores PSI por `poll()`.
+PSI ya se puede evaluar por muestreo. El límite duro de memoria sigue siendo
+el cgroup (`systemd-run --scope -p MemoryMax=2G ./prueba`). La interfaz del
+panel, el formulario `R` y la tecla `D` se desarrollan en la parte de UI.
 
 ## Fase 5 — Detalle de un proceso (v0.7)
 

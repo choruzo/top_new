@@ -1,115 +1,649 @@
-/*
- * guard.c - the rule guard. Phase 4 contract stub: rules are stored as text
- * and never evaluated; nothing is ever signalled. The data side replaces it.
- */
+/* Guard sampling and actions. Tables only grow when new identities arrive. */
+#define _GNU_SOURCE
+#include "guard_internal.h"
+#include "sysinfo.h"
+#include "util.h"
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
-#include "guard.h"
-
-static char rules[GUARD_RULES_MAX][GUARD_TEXT_MAX];
-static int enabled[GUARD_RULES_MAX];
+typedef struct { double since, escalation; unsigned pending:1, fired:1, kill_pending:1, simulated:1; } evaluation_t;
+typedef struct {
+    proc_t p;
+    unsigned long long ticks, io_bytes;
+    double at, io_at, cpu, io;
+    unsigned generation, io_generation, fd_generation;
+    uint32_t members;
+    int used, have_cpu, have_io, ever, gone, uncertain, fds;
+    evaluation_t eval[GUARD_RULES_MAX];
+} sample_t;
+static guard_rule_t rules[GUARD_RULES_MAX];
 static int nrules, dry_run;
-static double interval = GUARD_INTERVAL_DEFAULT;
-
-void guard_init(void) {}
-void guard_free(void) { nrules = 0; }
-
-int guard_check(const char *text, char *err, size_t errcap)
+static double interval = GUARD_INTERVAL_DEFAULT, next_tick, next_scan;
+static unsigned generation;
+/* Direct-mapped tick cache: collisions only cause another read, never a
+ * stale sample. This shares PID reads across overlapping selectors. */
+static struct { int pid; unsigned generation; unsigned long long starttime; } pid_cache[256];
+static int active_child(void) { return guard_child_status() < 0 ? guard_child_pid() : 0; }
+static sample_t *table;
+static size_t capacity, occupied;
+static proc_list_t scan;
+static int *queue;
+static size_t queue_cap, queue_n;
+static int *protected_pids, nprotected, protected_cap, protection_failed, own_pid;
+static guard_kill_fn kill_fn;
+static char logs[GUARD_LOG_MAX][GUARD_LINE_MAX];
+static unsigned long long log_total, event_next;
+static int alive_count, ever_matched;
+static pid_t *retired;
+static size_t nretired, retired_cap;
+static void reap_helpers(void)
 {
-    if (!text || !*text) {
-        snprintf(err, errcap, "empty rule");
-        return -1;
+    for (size_t i = 0; i < nretired;) {
+        pid_t rc = waitpid(retired[i], NULL, WNOHANG);
+        if (rc > 0 || (rc < 0 && errno == ECHILD)) retired[i] = retired[--nretired];
+        else i++;
     }
-    return 0;
+}
+static void retire_helper(pid_t pid)
+{
+    if (pid <= 0) return;
+    /* Removing a rule does not undo a command it already launched. Keep
+     * its helper tracked for non-blocking reaping while mtop is alive. */
+    if (waitpid(pid, NULL, WNOHANG) != 0) return;
+    reap_helpers();
+    if (nretired == retired_cap) {
+        size_t nc = retired_cap ? retired_cap * 2 : 32;
+        pid_t *np = realloc(retired, nc * sizeof *np);
+        if (!np) { guard_log("helper cleanup: out of memory"); return; }
+        retired = np; retired_cap = nc;
+    }
+    retired[nretired++] = pid;
 }
 
-int guard_add(const char *text, char *err, size_t errcap)
+void guard_log(const char *fmt, ...)
 {
-    if (guard_check(text, err, errcap) != 0)
-        return -1;
-    if (nrules >= GUARD_RULES_MAX) {
-        snprintf(err, errcap, "at most %d rules", GUARD_RULES_MAX);
+    char *line = logs[log_total % GUARD_LOG_MAX];
+    struct tm tm; time_t t = time(NULL); va_list ap;
+    localtime_r(&t, &tm); strftime(line, 10, "%H:%M:%S ", &tm);
+    va_start(ap, fmt); vsnprintf(line + 9, GUARD_LINE_MAX - 9, fmt, ap); va_end(ap);
+    for (char *p = line + 9; *p; p++) if ((unsigned char)*p < 32 || *p == 127) *p = ' ';
+    log_total++;
+    if (log_total - event_next > GUARD_LOG_MAX) event_next = log_total - GUARD_LOG_MAX;
+}
+int guard_log_count(void) { return log_total < GUARD_LOG_MAX ? (int)log_total : GUARD_LOG_MAX; }
+const char *guard_log_line(int i)
+{
+    int n = guard_log_count();
+    if (i < 0 || i >= n) return "";
+    return logs[(log_total - (unsigned)n + (unsigned)i) % GUARD_LOG_MAX];
+}
+int guard_take_event(char *buf, size_t n)
+{
+    if (event_next == log_total) return 0;
+    if (n) snprintf(buf, n, "%s", logs[event_next % GUARD_LOG_MAX]);
+    event_next++; return 1;
+}
+void guard_protect(int pid)
+{
+    if (pid <= 0) return;
+    for (int i = 0; i < nprotected; i++) if (protected_pids[i] == pid) return;
+    if (nprotected == protected_cap) {
+        int nc = protected_cap ? protected_cap * 2 : 32;
+        int *np = realloc(protected_pids, (size_t)nc * sizeof *np);
+        if (!np) { protection_failed = 1; return; }
+        protected_pids = np; protected_cap = nc;
+    }
+    protected_pids[nprotected++] = pid;
+}
+int guard_pid_protected(int pid)
+{
+    if (protection_failed || pid <= 1 || pid == own_pid) return 1;
+    for (int i = 0; i < nprotected; i++) if (pid == protected_pids[i]) return 1;
+    return 0;
+}
+static int protected(const proc_t *p)
+{
+    return guard_pid_protected(p->pid) || (p->flags & PROC_F_KTHREAD);
+}
+void guard_after_fork(void)
+{
+    own_pid = getpid();
+    for (int i = 0; i < nrules; i++) rules[i].exec_pid = 0;
+    nretired = 0;
+}
+
+void guard_init(void)
+{
+    int pid = getpid();
+    own_pid = pid;
+    if (sysconst()->hz <= 0) sysconst_init();
+    guard_protect(1);
+    while (pid > 1 && !protection_failed) {
+        char path[64], buf[4096], *rp, state; int parent;
+        guard_protect(pid);
+        /* Protection always follows the real ancestry, including in tests. */
+        snprintf(path, sizeof path, "/proc/%d/stat", pid);
+        if (slurp(path, buf, sizeof buf) <= 0 || !(rp = strrchr(buf, ')')) ||
+            sscanf(rp + 2, "%c %d", &state, &parent) != 2 || parent <= 0 || parent == pid) {
+            protection_failed = 1;
+            guard_log("cannot establish ancestry; signal actions are disabled");
+            break;
+        }
+        pid = parent;
+    }
+    guard_protect(getppid());
+}
+void guard_clear(void)
+{
+    for (int i = 0; i < nrules; i++) retire_helper(rules[i].exec_pid);
+    nrules = 0; occupied = 0; memset(pid_cache, 0, sizeof pid_cache);
+    if (table) memset(table, 0, capacity * sizeof *table);
+    next_tick = next_scan = 0; alive_count = ever_matched = 0;
+}
+void guard_free(void)
+{
+    guard_clear(); free(table); table = NULL; capacity = 0;
+    free(queue); queue = NULL; queue_cap = queue_n = 0;
+    reap_helpers(); free(retired); retired = NULL; nretired = retired_cap = 0;
+    proc_list_free(&scan); free(protected_pids); protected_pids = NULL;
+    nprotected = protected_cap = protection_failed = own_pid = 0; generation = 0;
+    log_total = event_next = 0; kill_fn = NULL; dry_run = 0;
+    interval = GUARD_INTERVAL_DEFAULT; guard_bg_reset();
+}
+int guard_check(const char *text, char *err, size_t cap)
+{
+    guard_rule_t r; return guard_parse(text, &r, err, cap);
+}
+int guard_add(const char *text, char *err, size_t cap)
+{
+    guard_rule_t r;
+    if (guard_parse(text, &r, err, cap)) return -1;
+    if (r.metric == GM_PSI && proc_root_is_procfs()) {
+        char buf[4096]; double psi;
+        if (slurp_at(proc_root_fd(), "pressure/memory", buf, sizeof buf) <= 0 ||
+            !strstr(buf, "some avg10=") || sscanf(strstr(buf, "some avg10="), "some avg10=%lf", &psi) != 1) {
+            if (cap) snprintf(err, cap, "column 1: memory PSI is unavailable in /proc/pressure/memory");
+            return -1;
+        }
+    }
+    if (nrules == GUARD_RULES_MAX) {
+        if (cap) snprintf(err, cap, "at most %d rules", GUARD_RULES_MAX);
         return -1;
     }
-    snprintf(rules[nrules], GUARD_TEXT_MAX, "%s", text);
-    enabled[nrules] = 1;
+    rules[nrules] = r; next_tick = next_scan = 0;
     return nrules++;
 }
-
 int guard_remove(int i)
 {
-    if (i < 0 || i >= nrules)
-        return -1;
-    memmove(rules[i], rules[i + 1], (size_t)(nrules - i - 1) * GUARD_TEXT_MAX);
-    memmove(&enabled[i], &enabled[i + 1], (size_t)(nrules - i - 1) * sizeof enabled[0]);
-    nrules--;
-    return 0;
+    if (i < 0 || i >= nrules) return -1;
+    retire_helper(rules[i].exec_pid);
+    memmove(rules + i, rules + i + 1, (size_t)(nrules - i - 1) * sizeof *rules);
+    for (size_t k = 0; k < capacity; k++) if (table[k].used) {
+        sample_t *s = table + k;
+        memmove(s->eval + i, s->eval + i + 1, (size_t)(nrules - i - 1) * sizeof *s->eval);
+        memset(&s->eval[nrules - 1], 0, sizeof *s->eval);
+        uint32_t low = i ? s->members & ((UINT32_C(1) << i) - 1) : 0;
+        uint32_t high = i == 31 ? 0 : (s->members >> (i + 1)) << i;
+        s->members = low | high;
+    }
+    nrules--; next_scan = 0; return 0;
 }
-
-void guard_clear(void) { nrules = 0; }
 int guard_count(void) { return nrules; }
-
 int guard_info(int i, guard_info_t *out)
 {
-    if (i < 0 || i >= nrules)
-        return -1;
-    memset(out, 0, sizeof *out);
-    snprintf(out->text, sizeof out->text, "%s", rules[i]);
-    out->state = enabled[i] ? GUARD_IDLE : GUARD_DISABLED;
+    if (i < 0 || i >= nrules || !out) return -1;
+    *out = rules[i].info; return 0;
+}
+void guard_set_enabled(int i, int on)
+{
+    if (i < 0 || i >= nrules) return;
+    rules[i].enabled = !!on;
+    rules[i].info.state = on ? GUARD_IDLE : GUARD_DISABLED;
+    rules[i].sys_pending = rules[i].sys_false = 0;
+    for (size_t k = 0; k < capacity; k++) {
+        table[k].eval[i].pending = 0;
+        if (!on) table[k].eval[i].kill_pending = 0;
+    }
+    next_tick = next_scan = 0;
+}
+void guard_set_dry_run(int on) { dry_run = !!on; }
+int guard_dry_run(void) { return dry_run; }
+void guard_set_interval(double s) { if (isfinite(s) && s >= .05 && s <= 60) { interval = s; next_tick = 0; } }
+double guard_interval(void) { return interval; }
+void guard_set_kill_fn(guard_kill_fn fn) { kill_fn = fn; }
+
+static size_t hash(int pid, unsigned long long st, size_t cap)
+{
+    uint64_t x = st ^ (uint64_t)(unsigned)pid * UINT64_C(0x9e3779b97f4a7c15);
+    x ^= x >> 30; x *= UINT64_C(0xbf58476d1ce4e5b9); x ^= x >> 27;
+    return (size_t)x & (cap - 1);
+}
+static sample_t *lookup(const proc_t *p)
+{
+    size_t i;
+    if (!capacity || (occupied + 1) * 10 > capacity * 7) {
+        size_t nc = capacity ? capacity * 2 : 128;
+        sample_t *nt = calloc(nc, sizeof *nt);
+        if (!nt) { guard_log("sample table: out of memory; skipping process"); return NULL; }
+        for (size_t k = 0; k < capacity; k++) if (table[k].used) {
+            i = hash(table[k].p.pid, table[k].p.starttime, nc);
+            while (nt[i].used) i = (i + 1) & (nc - 1);
+            nt[i] = table[k];
+        }
+        free(table); table = nt; capacity = nc;
+    }
+    i = hash(p->pid, p->starttime, capacity);
+    while (table[i].used && (table[i].p.pid != p->pid || table[i].p.starttime != p->starttime)) i = (i + 1) & (capacity - 1);
+    if (!table[i].used) { table[i].used = 1; table[i].p = *p; occupied++; }
+    return table + i;
+}
+static sample_t *sample(const proc_t *p, double now)
+{
+    sample_t *s = lookup(p);
+    unsigned long long ticks = p->utime + p->stime;
+    if (!s) return NULL;
+    unsigned slot = (unsigned)p->pid % 256;
+    pid_cache[slot].pid = p->pid; pid_cache[slot].generation = generation; pid_cache[slot].starttime = p->starttime;
+    if (s->generation == generation) return s;
+    s->have_cpu = s->generation && now > s->at && ticks >= s->ticks;
+    s->cpu = s->have_cpu ? 100.0 * (double)(ticks - s->ticks) / (double)sysconst()->hz / (now - s->at) : 0;
+    s->gone = s->uncertain = 0; s->ticks = ticks; s->at = now; s->p = *p; s->p.pcpu = s->cpu; s->generation = generation;
+    if (p->pid == active_child()) guard_child_sample(&s->p);
+    return s;
+}
+static sample_t *sample_pid(int pid, double now)
+{
+    proc_t p; unsigned slot = (unsigned)pid % 256;
+    if (pid_cache[slot].pid == pid && pid_cache[slot].generation == generation) {
+        if (!pid_cache[slot].starttime) return NULL;
+        memset(&p, 0, sizeof p); p.pid = pid; p.starttime = pid_cache[slot].starttime;
+        return lookup(&p);
+    }
+    if (read_one_proc_ex(pid, &p, 0) || p.state == 'Z' || p.state == 'X') {
+        pid_cache[slot].pid = pid; pid_cache[slot].generation = generation; pid_cache[slot].starttime = 0;
+        return NULL;
+    }
+    return sample(&p, now);
+}
+static int name_matches(const char *pattern, const char *comm)
+{
+    size_t n = strlen(pattern), clen = strlen(comm);
+    int left = pattern[0] == '^', right = n && pattern[n-1] == '$';
+    pattern += left; n -= (size_t)(left + right);
+    if (clen < n) return 0;
+    if (left) return !strncasecmp(pattern, comm, n) && (!right || clen == n);
+    if (right) return !strncasecmp(pattern, comm + clen - n, n);
+    for (size_t i = 0; i + n <= clen; i++) if (!strncasecmp(pattern, comm + i, n)) return 1;
     return 0;
 }
-
-void guard_set_enabled(int i, int on) { if (i >= 0 && i < nrules) enabled[i] = on; }
-void guard_set_dry_run(int on) { dry_run = on; }
-int guard_dry_run(void) { return dry_run; }
-void guard_set_interval(double s) { if (s >= 0.05 && s <= 60) interval = s; }
-double guard_interval(void) { return interval; }
-
-double guard_tick(double now) { return nrules ? now + interval : 0.0; }
-
-int guard_log_count(void) { return 0; }
-const char *guard_log_line(int i) { (void)i; return ""; }
-int guard_take_event(char *buf, size_t n) { (void)buf; (void)n; return 0; }
-void guard_set_kill_fn(guard_kill_fn fn) { (void)fn; }
-
-int guard_spawn(char *const argv[], char *err, size_t errcap)
+static int matches(const guard_rule_t *r, const proc_t *p)
 {
-    (void)argv;
-    snprintf(err, errcap, "launching a command is not implemented yet");
-    return -1;
+    if (r->selector == GS_PID) return r->pid == p->pid;
+    if (r->selector == GS_NAME) return name_matches(r->name, p->comm);
+    if (r->selector == GS_USER) return r->uid == p->uid;
+    if (r->selector == GS_SYSTEM && r->largest >= 0)
+        return !protected(p) && (!r->target_user || r->target_uid == p->uid);
+    return 0;
 }
-int guard_child_pid(void) { return 0; }
-const char *guard_child_log(void) { return ""; }
-int guard_child_reaped(char *buf, size_t n) { (void)buf; (void)n; return 0; }
-int guard_child_status(void) { return -1; }
-
-int guard_run_headless(double ttl)
+static int push_pid(int pid)
 {
-    (void)ttl;
-    fprintf(stderr, "mtop: --guard is not implemented yet\n");
-    return 1;
+    if (pid <= 0) return 0;
+    for (size_t i = 0; i < queue_n; i++) if (queue[i] == pid) return 0;
+    if (queue_n == queue_cap) {
+        size_t nc = queue_cap ? queue_cap * 2 : 64;
+        int *nq = realloc(queue, nc * sizeof *nq);
+        if (!nq) return -1;
+        queue = nq; queue_cap = nc;
+    }
+    queue[queue_n++] = pid; return 0;
 }
-
-int guard_detach(double ttl, char *err, size_t errcap)
+/* getdents avoids opendir's allocation on every tick. */
+struct guard_dirent { unsigned long long ino; long long off; unsigned short len; unsigned char type; char name[]; };
+static void read_children_file(int pid, const char *tid)
 {
-    (void)ttl;
-    snprintf(err, errcap, "detaching is not implemented yet");
-    return -1;
+    char rel[64], buf[4096]; int fd; ssize_t n; unsigned long v = 0;
+    snprintf(rel, sizeof rel, "%d/task/%s/children", pid, tid);
+    fd = openat(proc_root_fd(), rel, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    while ((n = read(fd, buf, sizeof buf)) > 0) {
+        for (ssize_t i = 0; i < n; i++) {
+            if (isdigit((unsigned char)buf[i])) { if (v <= 214748364UL) v = v * 10 + (unsigned)(buf[i] - '0'); }
+            else { if (v <= 2147483647UL) push_pid((int)v); v = 0; }
+        }
+    }
+    if (v && v <= 2147483647UL) push_pid((int)v);
+    close(fd);
 }
-
-const char *guard_state_dir(void) { return ""; }
-int guard_remote_list(guard_remote_t *out, int max) { (void)out; (void)max; return 0; }
-
-int guard_remote_stop(int pid, char *err, size_t errcap)
+static void descendants(int pid, uint32_t mask, double now)
 {
-    (void)pid;
-    snprintf(err, errcap, "not implemented yet");
-    return -1;
+    queue_n = 0; if (push_pid(pid)) return;
+    for (size_t q = 0; q < queue_n; q++) {
+        char rel[64]; _Alignas(8) char buf[8192]; int fd; long n;
+        int current = queue[q];
+        sample_t *s = sample_pid(current, now);
+        if (!s) continue;
+        if (q) s->members |= mask;
+        snprintf(rel, sizeof rel, "%d/task", current);
+        fd = openat(proc_root_fd(), rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) continue;
+        while ((n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0) {
+            for (long off = 0; off < n;) {
+                struct guard_dirent *de = (void *)(buf + off);
+                if (de->len < offsetof(struct guard_dirent, name) + 1 || off + de->len > n) break;
+                off += de->len;
+                if (is_all_digits(de->name)) read_children_file(current, de->name);
+            }
+        }
+        close(fd);
+    }
 }
-
-int guard_remote_attach(int pid, char *err, size_t errcap)
+static char *field_line(char *buf, const char *name)
 {
-    return guard_remote_stop(pid, err, errcap);
+    size_t n = strlen(name);
+    for (char *p = buf; p; ) {
+        if (!strncmp(p, name, n)) return p;
+        p = strchr(p, '\n'); if (p) p++;
+    }
+    return NULL;
+}
+static int io_value(sample_t *s, double now)
+{
+    char rel[64], buf[4096], *rd, *wr;
+    unsigned long long a, b;
+    if (s->io_generation == generation) return s->have_io;
+    int have_previous = s->io_generation && s->io_generation + 1 == generation;
+    s->io_generation = generation;
+    snprintf(rel, sizeof rel, "%d/io", s->p.pid);
+    if (slurp_at(proc_root_fd(), rel, buf, sizeof buf) <= 0 ||
+        !(rd = field_line(buf, "read_bytes:")) || !(wr = field_line(buf, "write_bytes:")) ||
+        sscanf(rd, "read_bytes: %llu", &a) != 1 || sscanf(wr, "write_bytes: %llu", &b) != 1 ||
+        a > UINT64_MAX - b) {
+        s->have_io = 0; s->io_at = -1; return 0;
+    }
+    a += b;
+    s->have_io = have_previous && s->io_at >= 0 && now > s->io_at && a >= s->io_bytes;
+    s->io = s->have_io ? (double)(a - s->io_bytes) / (now - s->io_at) : 0;
+    s->io_bytes = a; s->io_at = now;
+    return s->have_io;
+}
+static int send_checked(const proc_t *p, int sig)
+{
+    proc_t fresh;
+    if (protected(p) || read_one_proc_ex(p->pid, &fresh, 0) ||
+        fresh.starttime != p->starttime || protected(&fresh)) { errno = ESRCH; return -1; }
+    if (kill_fn) {
+        if (proc_starttime(p->pid) != p->starttime) { errno = ESRCH; return -1; }
+        return kill_fn(p->pid, p->starttime, sig);
+    }
+    /* A synthetic proc root must never authorize a real signal. */
+    if (!proc_root_is_procfs()) { errno = EPERM; return -1; }
+    return proc_signal_checked(p->pid, p->starttime, sig);
+}
+static const char *action_name(int a)
+{
+    static const char *names[] = {"notify", "stop", "cont", "term", "kill", "exec"};
+    return names[a];
+}
+static void quantity(char *buf, size_t cap, double value, const char *unit)
+{
+    if (!strcmp(unit, "B") || !strcmp(unit, "B/s")) {
+        static const char *suffix[] = {"B", "K", "M", "G", "T", "P", "E"};
+        int power = 0;
+        while (value >= 1024 && power < 6) { value /= 1024; power++; }
+        snprintf(buf, cap, "%.3g%s%s", value, suffix[power], !strcmp(unit, "B/s") ? "/s" : "");
+    } else snprintf(buf, cap, "%.4g%s", value, unit);
+}
+static int action(guard_rule_t *r, const proc_t *p, double value)
+{
+    static const int signals[] = {0, SIGSTOP, SIGCONT, SIGTERM, SIGKILL, 0};
+    char context[100]; int pid = p ? p->pid : 0;
+    if (r->action != GA_NOTIFY && r->action != GA_EXEC && (!p || protected(p))) return 0;
+    if (r->action == GA_EXEC && r->exec_pid) return 0;
+    snprintf(context, sizeof context, "%s %d (%s)", action_name(r->action), pid, p ? p->comm : "system");
+    if (!dry_run && r->action == GA_EXEC) {
+        pid_t child = fork();
+        if (child < 0) { guard_log("exec failed: %s", strerror(errno)); return 0; }
+        if (!child) {
+            char number[64]; int fd;
+            setpgid(0, 0);
+            snprintf(number, sizeof number, "%d", pid); setenv("MTOP_PID", number, 1);
+            snprintf(number, sizeof number, "%.12g", value); setenv("MTOP_VALUE", number, 1);
+            setenv("MTOP_RULE", r->info.text, 1);
+            /* Do not let a helper write into the interactive terminal. */
+            fd = open("/dev/null", O_RDWR);
+            if (fd >= 0) { dup2(fd, 0); dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+            execl("/bin/sh", "sh", "-c", r->command, (char *)NULL); _exit(127);
+        }
+        setpgid(child, child); r->exec_pid = child;
+    } else if (!dry_run && signals[r->action] && send_checked(p, signals[r->action])) {
+        guard_log("%s failed: %s", context, strerror(errno)); return 0;
+    }
+    /* The complete, normalised condition is available in guard_info(). */
+    static const char *metrics[] = {"cpu", "rss", "mem", "threads", "fds", "io", "memavail", "swap", "psi"};
+    static const char *ops[] = {">", "<", ">=", "<="};
+    char current[32], limit[32];
+    quantity(current, sizeof current, value, r->info.unit);
+    quantity(limit, sizeof limit, r->threshold, r->percent ? "%" : r->info.unit);
+    guard_log("%s%s %s %s %s %s for %.4gs", dry_run ? "would " : "", context,
+              metrics[r->metric], current, ops[r->op], limit, r->info.duration);
+    r->info.fired++; return 1;
+}
+static int compare(double value, double threshold, int op)
+{
+    return op == GO_GT ? value > threshold : op == GO_LT ? value < threshold :
+           op == GO_GE ? value >= threshold : value <= threshold;
+}
+static void evaluate(guard_rule_t *r, evaluation_t *e, const proc_t *p,
+                     double v, double threshold, double now)
+{
+    if (!isfinite(v) || !isfinite(threshold)) { e->pending = 0; return; }
+    if (!compare(v, threshold, r->op)) { e->pending = 0; return; }
+    if (e->fired) return;
+    if (!e->pending) { e->pending = 1; e->since = now; }
+    if (r->info.state != GUARD_PENDING || e->since < r->info.since) r->info.since = e->since;
+    r->info.state = GUARD_PENDING;
+    if (now - e->since + 1e-9 >= r->info.duration && action(r, p, v)) {
+        e->fired = 1; e->pending = 0;
+        if (r->has_escalation) { e->escalation = now + r->escalate; e->kill_pending = 1; e->simulated = dry_run; }
+        r->info.state = GUARD_FIRED;
+    }
+}
+int guard_alive(void) { return ever_matched && !alive_count; }
+
+enum { HAVE_TOTAL = 1, HAVE_AVAIL = 2, HAVE_SWAP_TOTAL = 4, HAVE_SWAP_FREE = 8 };
+static unsigned memory_sample(meminfo_t *m)
+{
+    char buf[16384], *line; unsigned flags = 0;
+    if (slurp_at(proc_root_fd(), "meminfo", buf, sizeof buf) <= 0) return 0;
+    for (line = buf; line && *line;) {
+        char *end = strchr(line, '\n'); unsigned long long value;
+        if (end) *end++ = 0;
+        if (sscanf(line, "MemTotal: %llu kB", &value) == 1) { m->total = value; flags |= HAVE_TOTAL; }
+        else if (sscanf(line, "MemAvailable: %llu kB", &value) == 1) { m->avail = value; flags |= HAVE_AVAIL; }
+        else if (sscanf(line, "SwapTotal: %llu kB", &value) == 1) { m->swap_total = value; flags |= HAVE_SWAP_TOTAL; }
+        else if (sscanf(line, "SwapFree: %llu kB", &value) == 1) { m->swap_free = value; flags |= HAVE_SWAP_FREE; }
+        line = end;
+    }
+    return flags;
+}
+double guard_tick(double now)
+{
+    meminfo_t mem; double psi = NAN; int need_mem = 0, need_psi = 0, fullscan = 0;
+    uint32_t child_mask = 0; unsigned mem_fields = 0;
+    if (!nrules && !active_child()) { reap_helpers(); return 0; }
+    if (!isfinite(now) || (next_tick && now + 1e-9 < next_tick)) return next_tick;
+    next_tick = now + interval; generation++; reap_helpers();
+    memset(&mem, 0, sizeof mem);
+    for (int i = 0; i < nrules; i++) {
+        guard_rule_t *r = rules + i;
+        if (r->exec_pid && waitpid(r->exec_pid, NULL, WNOHANG) == r->exec_pid) r->exec_pid = 0;
+        r->info.matched = 0; r->info.value = 0; r->info.worst_pid = 0; r->info.since = 0;
+        r->info.state = r->enabled ? GUARD_IDLE : GUARD_DISABLED;
+        if (!r->enabled) continue;
+        if (r->selector == GS_NAME || r->selector == GS_USER || r->largest >= 0) fullscan = 1;
+        if (r->selector == GS_CHILDREN) child_mask |= UINT32_C(1) << i;
+        if (r->metric == GM_MEM || r->metric == GM_MEMAVAIL || r->metric == GM_SWAP || (r->percent && r->metric == GM_RSS)) need_mem = 1;
+        if (r->metric == GM_PSI) need_psi = 1;
+    }
+    if (need_mem) mem_fields = memory_sample(&mem);
+    if (need_psi) {
+        char buf[4096], *s;
+        if (slurp_at(proc_root_fd(), "pressure/memory", buf, sizeof buf) > 0 && (s = strstr(buf, "some avg10=")))
+            if (sscanf(s, "some avg10=%lf", &psi) != 1 || !isfinite(psi) || psi < 0) psi = NAN;
+    }
+    for (size_t k = 0; k < capacity; k++) table[k].members &= ~child_mask;
+    if (fullscan && (!next_scan || now + 1e-9 >= next_scan)) {
+        int a, b, c, d;
+        next_scan = now + 1;
+        for (size_t k = 0; k < capacity; k++) {
+            for (int i = 0; i < nrules; i++) if (rules[i].selector == GS_NAME || rules[i].selector == GS_USER || rules[i].largest >= 0)
+                table[k].members &= ~(UINT32_C(1) << i);
+        }
+        if (!scan_procs_ex(&scan, &a, &b, &c, &d, 0)) {
+            for (size_t k = 0; k < scan.n; k++) {
+                proc_t *p = scan.items + k; uint32_t mask = 0;
+                if (p->state == 'Z' || p->state == 'X') continue;
+                for (int i = 0; i < nrules; i++) if (rules[i].enabled && matches(rules + i, p)) mask |= UINT32_C(1) << i;
+                if (mask || p->pid == active_child()) {
+                    sample_t *s = sample(p, now); if (s) s->members |= mask;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < nrules; i++) if (rules[i].enabled) {
+        if (rules[i].selector == GS_PID) {
+            sample_t *s = sample_pid(rules[i].pid, now); if (s) s->members |= UINT32_C(1) << i;
+        } else if (rules[i].selector == GS_CHILDREN) {
+            uint32_t mask = 0; int first = i;
+            for (int j = 0; j < nrules; j++) if (rules[j].enabled && rules[j].selector == GS_CHILDREN && rules[j].pid == rules[i].pid) {
+                mask |= UINT32_C(1) << j; if (j < first) first = j;
+            }
+            if (first == i) descendants(rules[i].pid, mask, now);
+        }
+    }
+    if (active_child()) sample_pid(active_child(), now);
+    /* Re-sample known members between discovery passes. No insertion here:
+     * a recycled PID is picked up by its selector on the next discovery. */
+    for (size_t k = 0; k < capacity; k++) {
+        sample_t *s = table + k; proc_t p;
+        if (s->used && s->generation != generation && (s->members || s->ever) && !s->gone) {
+            errno = 0;
+            int rc = read_one_proc_ex(s->p.pid, &p, 0);
+            if (!rc && p.starttime == s->p.starttime && p.state != 'Z' && p.state != 'X') {
+                /* Update in place: table growth would invalidate this iteration. */
+                unsigned long long ticks = p.utime + p.stime;
+                s->have_cpu = now > s->at && ticks >= s->ticks;
+                s->cpu = s->have_cpu ? 100.0 * (double)(ticks - s->ticks) / sysconst()->hz / (now - s->at) : 0;
+                s->uncertain = 0; s->p = p; s->p.pcpu = s->cpu; s->at = now; s->ticks = ticks; s->generation = generation;
+                if (p.pid == active_child()) guard_child_sample(&s->p);
+            } else {
+                /* Missing/replaced/zombie means gone; permission or parse
+                 * failure means unknown, so headless must wait for TTL. */
+                s->gone = !rc || errno == ENOENT || errno == ESRCH;
+                s->uncertain = !s->gone;
+            }
+        }
+    }
+    alive_count = 0;
+    for (size_t k = 0; k < capacity; k++) {
+        sample_t *s = table + k;
+        if (!s->used) continue;
+        int alive = s->generation == generation;
+        if ((alive || s->uncertain) && s->ever) alive_count++;
+        for (int i = 0; i < nrules; i++) {
+            guard_rule_t *r = rules + i; evaluation_t *e = s->eval + i;
+            if (!r->enabled) continue;
+            /* Escalation survives a name/UID change and remains identity-bound. */
+            if (e->kill_pending && now + 1e-9 >= e->escalation) {
+                if (alive && !protected(&s->p)) {
+                    if (dry_run || e->simulated) guard_log("would kill %d (%s) after term", s->p.pid, s->p.comm);
+                    else if (!send_checked(&s->p, SIGKILL)) guard_log("kill %d (%s) after term", s->p.pid, s->p.comm);
+                    else guard_log("kill %d after term failed: %s", s->p.pid, strerror(errno));
+                }
+                e->kill_pending = 0;
+            }
+            if (!alive || !(s->members & (UINT32_C(1) << i)) ||
+                (r->selector != GS_CHILDREN && !matches(r, &s->p))) { e->pending = 0; continue; }
+            if (r->selector == GS_SYSTEM) continue;
+            if (!s->ever) { s->ever = ever_matched = 1; alive_count++; }
+            r->info.matched++;
+            double v = NAN, threshold = r->threshold;
+            switch (r->metric) {
+            case GM_CPU: if (s->have_cpu) v = s->cpu; break;
+            case GM_RSS: v = (double)s->p.rss; break;
+            case GM_MEM: if (mem.total) v = (double)s->p.rss / ((double)mem.total * 1024) * 100; break;
+            case GM_THREADS: v = s->p.nthreads; break;
+            case GM_FDS:
+                if (s->fd_generation != generation) { s->fds = proc_count_fds(s->p.pid); s->fd_generation = generation; }
+                if (s->fds >= 0) v = s->fds;
+                break;
+            case GM_IO: if (io_value(s, now)) v = s->io; break;
+            }
+            if (r->percent && r->metric == GM_RSS) threshold = mem.total ? threshold * (double)mem.total * 1024 / 100 : NAN;
+            if (isfinite(v) && (!r->info.worst_pid || (r->op == GO_LT || r->op == GO_LE ? v < r->info.value : v > r->info.value))) {
+                r->info.value = v; r->info.worst_pid = s->p.pid;
+            }
+            if (r->info.state == GUARD_IDLE) r->info.state = r->info.fired ? GUARD_FIRED : GUARD_ARMED;
+            evaluate(r, e, &s->p, v, threshold, now);
+        }
+    }
+    for (int i = 0; i < nrules; i++) {
+        guard_rule_t *r = rules + i; double v = NAN, threshold = r->threshold;
+        if (!r->enabled || r->selector != GS_SYSTEM) continue;
+        if (r->metric == GM_MEMAVAIL && (mem_fields & HAVE_AVAIL)) v = (double)mem.avail * 1024;
+        if (r->metric == GM_SWAP && (mem_fields & (HAVE_SWAP_TOTAL | HAVE_SWAP_FREE)) == (HAVE_SWAP_TOTAL | HAVE_SWAP_FREE) && mem.swap_free <= mem.swap_total) v = (double)(mem.swap_total - mem.swap_free) * 1024;
+        if (r->metric == GM_PSI) v = psi;
+        if (r->percent) {
+            double total = r->metric == GM_SWAP ? mem.swap_total : mem.total;
+            threshold = total > 0 ? threshold * total * 1024 / 100 : NAN;
+        }
+        if (!isfinite(v) || !isfinite(threshold)) { r->sys_pending = r->sys_false = 0; continue; }
+        r->info.value = v; r->info.matched = 1;
+        r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
+        if (!compare(v, threshold, r->op)) {
+            r->sys_pending = 0;
+            if (!r->sys_false) { r->sys_false = 1; r->false_since = now; }
+            if (now - r->false_since + 1e-9 >= r->info.duration) r->sys_fired = 0;
+            r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
+            continue;
+        }
+        r->sys_false = 0;
+        if (r->sys_fired) continue;
+        if (!r->sys_pending) { r->sys_pending = 1; r->sys_since = now; }
+        r->info.since = r->sys_since; r->info.state = GUARD_PENDING;
+        if (now - r->sys_since + 1e-9 < r->info.duration) continue;
+        const proc_t *target = NULL; double largest = -1;
+        if (r->largest >= 0) {
+            for (size_t k = 0; k < capacity; k++) {
+                sample_t *s = table + k;
+                if (!s->used || s->generation != generation || !(s->members & (UINT32_C(1) << i)) || !matches(r, &s->p)) continue;
+                double x = r->largest == GM_RSS ? (double)s->p.rss : s->cpu;
+                if (r->largest == GM_CPU && !s->have_cpu) continue;
+                if (x > largest) { largest = x; target = &s->p; }
+            }
+            if (!target) { r->info.state = GUARD_IDLE; continue; }
+        }
+        if (action(r, target, v)) {
+            r->sys_fired = 1; r->sys_pending = 0; r->info.state = GUARD_FIRED;
+            if (target) {
+                for (size_t k = 0; k < capacity; k++) if (&table[k].p == target && !table[k].ever) {
+                    table[k].ever = ever_matched = 1; alive_count++;
+                }
+            }
+        }
+    }
+    return nrules || active_child() ? next_tick : 0;
 }
