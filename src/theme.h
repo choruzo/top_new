@@ -54,6 +54,9 @@ enum {
     ROLE_MARK,          /* marked processes (Space)                */
     ROLE_WATCHED,       /* watched-process indicator               */
     ROLE_TREE,          /* tree lines in the command column        */
+    ROLE_GUARD_ARMED,   /* guard rule watching, condition false    */
+    ROLE_GUARD_PENDING, /* condition true, waiting for duration    */
+    ROLE_GUARD_FIRED,   /* the rule acted                          */
     ROLE_COUNT
 };
 

@@ -79,6 +79,18 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay);
 int ui_is_paused(void);
 
 /*
+ * Guard rules in the interactive loop. ui_guard_due() is the mono() time
+ * the next guard tick is due (already passed when one is overdue), or 0
+ * when there are no rules and no launched test to wait for. At that time
+ * main calls ui_guard_tick(), which runs guard_tick(), shows new guard
+ * events in the status line and the launched test's exit summary, and
+ * returns 1 when the screen changed (an event, or what the guard panel
+ * shows). Independent of the refresh delay and of the pause.
+ */
+double ui_guard_due(void);
+int ui_guard_tick(double now);
+
+/*
  * Monotonic time at which the screen changes by itself (a status message
  * expires), or 0 if nothing is pending. Once reached, main redraws.
  */

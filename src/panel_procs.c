@@ -1,7 +1,7 @@
 /*
  * panel_procs.c - the process list: column header, rows, selection,
  * scrolling, movement keys, process actions (marks, signals, renice,
- * follow, watch), tree collapse and the mouse (click, double click, wheel,
+ * follow, watch, new guard rule), tree collapse and the mouse (click, double click, wheel,
  * header click to sort). It shows the filtered view (view.h), or in tree
  * view the tree order over it (tree.h), not every process of the snapshot.
  *
@@ -374,8 +374,49 @@ static void toggle_mark(panel_t *p, const snapshot_t *s)
     move_selection(p, s, 1);
 }
 
-static void toggle_watch(const proc_t *q)
+/* w with marks: watch every marked process, or unwatch them all when
+ * every one is already watched. */
+static void watch_marked(const snapshot_t *s)
 {
+    int n = marks_count(), i, all = 1, added = 0, full = 0;
+
+    for (i = 0; i < n; i++)
+        if (!watch_contains(marks_get(i)->pid))
+            all = 0;
+    for (i = 0; i < n; i++) {
+        const mark_t *m = marks_get(i);
+
+        if (all) {
+            watch_remove(m->pid);
+        } else if (!watch_contains(m->pid)) {
+            const proc_t *q = snap_find(s, m->pid, m->starttime, 0);
+            int r = watch_add(m->pid, m->starttime, q ? q->comm : NULL);
+
+            if (r == 0)
+                added++;
+            else if (r < 0)
+                full++;
+        }
+    }
+    if (all)
+        ui_message("stopped watching the %d marked process%s", n,
+                   n == 1 ? "" : "es");
+    else if (full)
+        ui_message("watching %d more marked process%s; the watch list is "
+                   "full (%d)", added, added == 1 ? "" : "es", WATCH_MAX);
+    else
+        ui_message("watching %d more marked process%s%s", added,
+                   added == 1 ? "" : "es",
+                   layout_shows_watch() ? ""
+                   : "; add the 'watch' panel to the layout to see them");
+}
+
+static void toggle_watch(const snapshot_t *s, const proc_t *q)
+{
+    if (marks_count() > 0) {
+        watch_marked(s);
+        return;
+    }
     if (!q)
         return;
     if (watch_contains(q->pid)) {
@@ -477,7 +518,14 @@ static int procs_key(panel_t *p, const snapshot_t *s, int key)
         ui_follow(sel_proc(p, s));
         return UI_REQ_NONE;
     case 'w':
-        toggle_watch(sel_proc(p, s));
+        toggle_watch(s, sel_proc(p, s));
+        return UI_REQ_NONE;
+    case 'R':
+        if (!sel_proc(p, s)) {
+            ui_message("no process selected (a types a rule by hand)");
+            return UI_REQ_NONE;
+        }
+        ui_rule_form(sel_proc(p, s));
         return UI_REQ_NONE;
     case KEY_LEFT: case KEY_RIGHT:
         return tree_key(p, s, key);

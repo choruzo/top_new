@@ -59,6 +59,11 @@ static const role_def_t DARK[ROLE_COUNT] = {
     [ROLE_MARK]          = { C(0xe5, 0xc0, 0x7b), D,      ATTR_BOLD, ATTR_BOLD },
     [ROLE_WATCHED]       = { C(0x56, 0xb6, 0xc2), D,      ATTR_BOLD, ATTR_BOLD },
     [ROLE_TREE]          = { C(0x5c, 0x63, 0x70), D,               0, 0 },
+    [ROLE_GUARD_ARMED]   = { C(0x98, 0xc3, 0x79), D,      ATTR_BOLD, ATTR_BOLD },
+    [ROLE_GUARD_PENDING] = { C(0x1e, 0x22, 0x2a), C(0xe5, 0xc0, 0x7b), ATTR_BOLD,
+                             ATTR_REVERSE },
+    [ROLE_GUARD_FIRED]   = { C(0x1e, 0x22, 0x2a), C(0xe0, 0x6c, 0x75), ATTR_BOLD,
+                             ATTR_REVERSE | ATTR_BOLD },
 };
 
 /* Gradient stops for bars: green, yellow, red. */

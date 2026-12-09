@@ -28,9 +28,21 @@ static int g_nnodes, g_root = -1;
 static panel_t g_panels[LAYOUT_MAX_PANELS];
 static int g_npanels;
 static int g_slot = -1;     /* built-in layout: the topmem/watch panel */
+static int g_strip = -1;    /* built-in layout: the procs/guard split node */
+static int g_strip_on;      /* ... shows its guard strip                   */
+
+/*
+ * The guard strip is part of the built-in layout from the start, so its
+ * panel keeps its state; while there are no rules the split gives every
+ * row to procs and the strip has no area at all (see compute()). Its
+ * "70%" is never used as such: when on, the strip takes its comfortable
+ * height, at most STRIP_MAX_PCT of the space.
+ */
+#define STRIP_MAX_PCT 40
 
 static const char DEFAULT_LAYOUT[] =
-    "vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), procs))";
+    "vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem), "
+    "vsplit(70%, procs, guard)))";
 
 const char *layout_default(void)
 {
@@ -54,6 +66,25 @@ int layout_auto_watch(int on)
     p->ops = want;
     p->sel_pid = -1;
     return 1;
+}
+
+int layout_auto_guard(int on)
+{
+    on = on != 0;
+    if (g_strip < 0 || g_strip_on == on)
+        return 0;
+    g_strip_on = on;
+    return 1;
+}
+
+int layout_shows_guard(void)
+{
+    int i;
+
+    for (i = 0; i < g_npanels; i++)
+        if (g_panels[i].ops == &PANEL_GUARD)
+            return 1;
+    return 0;
 }
 
 int layout_shows_watch(void)
@@ -262,6 +293,8 @@ int layout_parse(const char *expr, char *err, size_t errcap)
     int root, builtin = !expr || !*expr;
 
     g_slot = -1;
+    g_strip = -1;
+    g_strip_on = 0;
     if (builtin)
         expr = DEFAULT_LAYOUT;
     ps.src = expr;
@@ -292,6 +325,11 @@ int layout_parse(const char *expr, char *err, size_t errcap)
         for (i = 0; i < g_npanels; i++)
             if (g_panels[i].ops == &PANEL_TOPMEM)
                 g_slot = i;
+        for (i = 0; i < g_nnodes; i++)
+            if (g_nodes[i].kind == N_VSPLIT &&
+                g_nodes[g_nodes[i].b].kind == N_LEAF &&
+                g_panels[g_nodes[g_nodes[i].b].panel].ops == &PANEL_GUARD)
+                g_strip = i;
     }
     return 0;
 }
@@ -359,6 +397,28 @@ static void compute(int i, rect_t r, const snapshot_t *s)
     if (space < 0)
         space = 0;
 
+    if (i == g_strip) {
+        /* off: procs gets everything; on: the strip's comfortable height,
+         * capped, never squeezing procs below its minimum */
+        int hb = 0;
+
+        if (g_strip_on) {
+            int cap = space * STRIP_MAX_PCT / 100;
+
+            hb = node_pref_h(n->b, s, r.w);
+            if (hb > cap)
+                hb = cap;
+            if (hb < node_min(n->b, 1))
+                hb = node_min(n->b, 1);
+            if (space - hb < node_min(n->a, 1))
+                hb = space - node_min(n->a, 1);
+            if (hb < 0)
+                hb = 0;
+        }
+        compute(n->a, (rect_t){ r.x, r.y, r.w, space - hb }, s);
+        compute(n->b, (rect_t){ r.x, r.y + space - hb, r.w, hb }, s);
+        return;
+    }
     if (n->size_kind == S_AUTO) {
         int pref = vertical ? node_pref_h(n->a, s, r.w) : space / 2;
         if (vertical && pref > space / 2)

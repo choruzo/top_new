@@ -1,8 +1,7 @@
 /*
  * keys.c - the key map table (see keys.h).
  *
- * Planned keys of later phases (details, threads, rules, layout
- * editor...) are listed with A_RESERVED so nothing else takes them;
+ * Planned keys of later phases (details, threads, layout editor...) are listed with A_RESERVED so nothing else takes them;
  * pressing one only shows a message. 'k' is "move up" (vim); the signals
  * menu is F9, as in htop.
  */
@@ -18,6 +17,8 @@ static const char S_SORT[]    = "Sorting";
 static const char S_VIEW[]    = "Filtering and view";
 static const char S_PROC[]    = "Process actions (all marked ones if any)";
 static const char S_TREE[]    = "Tree view";
+static const char S_GUARD[]   = "Guard rules";
+static const char S_FORM[]    = "While typing a rule or a ttl";
 static const char S_EDIT[]    = "While typing a filter";
 static const char S_MENU[]    = "In menus";
 static const char S_HELPW[]   = "In this help";
@@ -47,10 +48,18 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_PROC,        { 'f' },                                S_PROC,    "f",              "Follow the process across re-sorts (f again: stop)", NULL,  NULL,       0 },
     { KCTX_LIST, A_PROC,        { 'w' },                                S_PROC,    "w",              "Watch / unwatch the process (watch panel)",        "w",     "watch",    6 },
     { KCTX_LIST, A_FORGET_DEAD, { KEY_DEL },                            S_PROC,    "Del",            "Forget watched processes that exited",             NULL,    NULL,       0 },
+    { KCTX_LIST, A_PROC,        { 'R' },                                S_PROC,    "R",              "New guard rule for the process (one per mark)",    "R",     "rule",     6 },
 
     { KCTX_LIST, A_TREE,        { 't' },                                S_TREE,    "t",              "Tree view on / off",                               "t",     "tree",     3 },
     { KCTX_LIST, A_PROC,        { KEY_LEFT, KEY_RIGHT },                S_TREE,    "Left Right",     "Collapse (or go to the parent) / expand",          NULL,    NULL,       0 },
     { KCTX_LIST, A_TREE_EXPAND, { '*' },                                S_TREE,    "*",              "Expand every node",                                NULL,    NULL,       0 },
+
+    { KCTX_LIST, A_GUARD_ADD,   { 'a' },                                S_GUARD,   "a",              "Type a new rule",                                  NULL,    NULL,       0 },
+    { KCTX_LIST, A_GUARD_DRY,   { 'd' },                                S_GUARD,   "d",              "Dry run on / off (log only, never act)",           NULL,    NULL,       0 },
+    { KCTX_LIST, A_GUARD_DETACH, { 'D' },                               S_GUARD,   "D",              "Leave the rules running in the background (ttl)",  NULL,    NULL,       0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_GUARD,   "Space",          "Guard panel: switch the rule on / off",             NULL,    NULL,       0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_GUARD,   "Del",            "Guard panel: remove the rule (asks first)",         NULL,    NULL,       0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_GUARD,   "g",              "Guard panel: background guards (stop, attach)",     NULL,    NULL,       0 },
 
     { KCTX_LIST, A_SORT_MENU,   { KEY_F(6) },                           S_SORT,    "F6",             "Choose the sort column from a menu",               "F6",    "sort",     3 },
     { KCTX_LIST, A_SORT_PREV,   { '<', ',' },                           S_SORT,    "<",              "Sort by the previous column",                      NULL,    NULL,       0 },
@@ -79,6 +88,12 @@ static const keybind_t TABLE[] = {
     { KCTX_FILTER, A_F_END,     { KEY_END, CTRL('e') },                 S_EDIT,    NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_FILTER, A_PANEL,     { KEY_UP, KEY_DOWN, KEY_PGUP, KEY_PGDN }, S_EDIT,  "Up Down PgUp PgDn", "Move in the list while typing",                  NULL,    NULL,       0 },
 
+    { KCTX_FORM, A_E_ACCEPT,    { '\r', '\n' },                         S_FORM,    "Enter",          "Add the rule / detach with that ttl",              "Enter", "ok",       1 },
+    { KCTX_FORM, A_E_CANCEL,    { KEY_ESC },                            S_FORM,    "Esc",            "Cancel",                                           "Esc",   "cancel",   1 },
+    { KCTX_FORM, A_E_NEXT,      { '\t' },                               S_FORM,    "Tab Shift-Tab",  "Next / previous rule template",                    "Tab",   "template", 2 },
+    { KCTX_FORM, A_E_PREV,      { KEY_BTAB },                           S_FORM,    NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_FORM, A_NONE,        { 0 },                                  S_FORM,    "others",         "Edit as in the filter line (Ctrl-U, Ctrl-W...)",   "^U",    "erase",    3 },
+
     { KCTX_MENU, A_M_UP,        { KEY_UP, 'k' },                        S_MENU,    "Up Down k j",    "Move",                                             "Up/Dn", "move",     2 },
     { KCTX_MENU, A_M_DOWN,      { KEY_DOWN, 'j' },                      S_MENU,    NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_MENU, A_M_PGUP,      { KEY_PGUP },                           S_MENU,    "PgUp PgDn",      "Move one page",                                    NULL,    NULL,       0 },
@@ -99,8 +114,6 @@ static const keybind_t TABLE[] = {
 
     { KCTX_LIST, A_RESERVED,    { '\r', '\n' },                         S_LATER,   "Enter",          "Process details",                                  NULL,    NULL,       0 },
     { KCTX_LIST, A_RESERVED,    { 'H' },                                S_LATER,   "H",              "Show threads",                                     NULL,    NULL,       0 },
-    { KCTX_LIST, A_RESERVED,    { 'R' },                                S_LATER,   "R",              "Create a rule for the process",                    NULL,    NULL,       0 },
-    { KCTX_LIST, A_RESERVED,    { 'D' },                                S_LATER,   "D",              "Leave the guard rules running in the background",  NULL,    NULL,       0 },
     { KCTX_LIST, A_RESERVED,    { 'S', KEY_F(2) },                      S_LATER,   "S F2",           "Configure panels and columns",                     NULL,    NULL,       0 },
     { KCTX_LIST, A_RESERVED,    { 'W' },                                S_LATER,   "W",              "Save the configuration",                           NULL,    NULL,       0 },
 };
