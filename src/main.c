@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cmdline.h"
 #include "config.h"
 #include "snapshot.h"
 #include "term.h"
@@ -46,9 +47,6 @@ static void usage(FILE *out)
         "  --columns LIST   process columns, e.g. \"pid user cpu mem res state time command\"\n"
         "  --sort COL       sort column (pid user pri ni virt res shr state cpu mem\n"
         "                   time command); '-' prefix descends, '+' ascends\n"
-        "  -u USER          only show processes of USER (name or numeric uid)\n"
-        "  --cmdline        show the full command line instead of the process name\n"
-        "  --hide-kthreads  hide kernel threads\n"
         "  --proc-root DIR  read all process data from DIR (default /proc)\n"
         "                   (MTOP_PROC_ROOT sets the same root)\n"
         "  --bench N        time N refreshes with SHR and N without, no drawing\n"
@@ -127,7 +125,38 @@ static void collect(snapshot_t *snap)
     /* 'N' keeps the collector's own sort cheap (pids come in order);
      * the UI re-sorts by its column right after */
     snapshot_refresh_ex(snap, 'N', g_need);
+    /* drop command lines of processes that are gone, before the UI asks
+     * for the visible ones */
+    cmdline_gc(snap->procs, snap->nprocs);
     ui_snapshot_ready(snap);
+}
+
+/*
+ * One more --bench-draw pass with a filter and/or the command-line mode:
+ * the time to rebuild the view (what a keystroke in the filter costs) and
+ * to draw a frame by differences after a refresh.
+ */
+static void bench_draw_mode(snapshot_t *snap, long frames, const char *label,
+                            const char *filter, int cmdline)
+{
+    double view_ms = 0.0, draw_ms = 0.0, draw_max = 0.0;
+    long i;
+
+    for (i = 0; i < frames; i++) {
+        double t0 = mono(), ms;
+
+        ui_set_filter(snap, filter, cmdline);
+        view_ms += (mono() - t0) * 1000.0;
+        collect(snap);
+        t0 = mono();
+        ui_draw(snap);
+        ms = (mono() - t0) * 1000.0;
+        draw_ms += ms;
+        if (ms > draw_max)
+            draw_max = ms;
+    }
+    printf("  %s: view rebuild %.3f ms, diff redraw mean %.3f ms, max %.3f ms\n",
+           label, view_ms / (double)frames, draw_ms / (double)frames, draw_max);
 }
 
 /*
@@ -177,10 +206,15 @@ static int run_bench_draw(long frames)
            full_ms / (double)frames, full_max, full_bytes / (size_t)frames);
     printf("  diff redraw: mean %.3f ms, max %.3f ms, %zu bytes/frame\n",
            diff_ms / (double)frames, diff_max, diff_bytes / (size_t)frames);
+    bench_draw_mode(&snap, frames, "filter \"s\", names", "s", 0);
+    bench_draw_mode(&snap, frames, "filter \"s\", cmdline", "s", 1);
+    bench_draw_mode(&snap, frames, "no filter, cmdline", "", 1);
+    ui_set_filter(&snap, "", 0);
     if (getrusage(RUSAGE_SELF, &ru) == 0)
         printf("  peak RSS: %ld kB\n", ru.ru_maxrss);
     ui_free();
     snapshot_free(&snap);
+    cmdline_free();
     user_cache_free();
     return 0;
 }
@@ -190,8 +224,7 @@ int main(int argc, char **argv)
 {
     enum {
         OPT_PROC_ROOT = 256, OPT_BENCH, OPT_BENCH_DRAW, OPT_CONFIG, OPT_COLORS,
-        OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
-        OPT_HIDE_KTHREADS
+        OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
@@ -204,8 +237,6 @@ int main(int argc, char **argv)
         { "layout",     required_argument, NULL, OPT_LAYOUT     },
         { "columns",    required_argument, NULL, OPT_COLUMNS    },
         { "sort",       required_argument, NULL, OPT_SORT       },
-        { "cmdline",    no_argument,       NULL, OPT_CMDLINE    },
-        { "hide-kthreads", no_argument,    NULL, OPT_HIDE_KTHREADS },
         { "help",      no_argument,       NULL, 'h'           },
         { "version",   no_argument,       NULL, 'V'           },
         { NULL, 0, NULL, 0 }
@@ -213,8 +244,7 @@ int main(int argc, char **argv)
     const char *proc_root_arg = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
-    const char *opt_user = NULL;
-    int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
+    int opt_ascii = 0, opt_no_mouse = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
     char err[2048];
@@ -224,12 +254,11 @@ int main(int argc, char **argv)
     int batch = 0, opt;
     snapshot_t snap;
 
-    while ((opt = getopt_long(argc, argv, "bd:n:u:hV", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "bd:n:hV", long_opts, NULL)) != -1) {
         switch (opt) {
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
-        case 'u': opt_user = optarg; break;
         case 'h': usage(stdout); return 0;
         case 'V': printf("mtop %s\n", VERSION); return 0;
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
@@ -242,8 +271,6 @@ int main(int argc, char **argv)
         case OPT_LAYOUT: opt_layout = optarg; break;
         case OPT_COLUMNS: opt_columns = optarg; break;
         case OPT_SORT: opt_sort = optarg; break;
-        case OPT_CMDLINE: opt_cmdline = 1; break;
-        case OPT_HIDE_KTHREADS: opt_hide_kthreads = 1; break;
         default: usage(stderr); return 1;
         }
     }
@@ -264,10 +291,6 @@ int main(int argc, char **argv)
         (opt_layout && apply_opt(&cfg, "--layout", "layout", opt_layout) != 0) ||
         (opt_columns && apply_opt(&cfg, "--columns", "columns", opt_columns) != 0) ||
         (opt_sort && apply_opt(&cfg, "--sort", "sort", opt_sort) != 0) ||
-        (opt_user && apply_opt(&cfg, "-u", "user", opt_user) != 0) ||
-        (opt_cmdline && apply_opt(&cfg, "--cmdline", "cmdline", "on") != 0) ||
-        (opt_hide_kthreads &&
-         apply_opt(&cfg, "--hide-kthreads", "hide_kthreads", "on") != 0) ||
         (opt_delay && apply_opt(&cfg, "-d", "delay", opt_delay) != 0) ||
         (opt_ascii && apply_opt(&cfg, "--ascii", "ascii", "on") != 0) ||
         (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
@@ -312,6 +335,7 @@ int main(int argc, char **argv)
         }
         ui_free();
         snapshot_free(&snap);
+        cmdline_free();
         user_cache_free();
         return 0;
     }
@@ -331,6 +355,7 @@ int main(int argc, char **argv)
         double resize_first = 0.0, resize_last = 0.0;
         int resize_pending = 0;
         int dirty = 1;
+        double last_draw = 0.0;
 
         while (!term_should_quit()) {
             struct pollfd pfd[2];
@@ -360,6 +385,12 @@ int main(int argc, char **argv)
                 if (due - now < wait)
                     wait = due - now;
             }
+            {
+                double due = ui_redraw_due();       /* message expiry */
+
+                if (due > last_draw && due - now < wait)
+                    wait = due > now ? due - now : 0.0;
+            }
             if (dirty)
                 wait = 0.0;             /* first frame: draw right away */
             /* round up so a sub-millisecond wait does not spin */
@@ -369,20 +400,33 @@ int main(int argc, char **argv)
             if (pr > 0 && nfds == 2 && pfd[1].revents)
                 term_drain_wakeup();
             if (pr > 0 && pfd[0].revents) {
-                int key = term_read_key();
+                int req = 0, eof = 0;
 
-                if (key == KEY_EOF) {           /* terminal closed */
+                /* one read may bring several keys (paste, wheel bursts):
+                 * handle them all, then draw once */
+                do {
+                    int key = term_read_key();
+
+                    if (key == KEY_EOF) {       /* terminal closed */
+                        eof = 1;
+                        break;
+                    }
+                    if (key != KEY_NONE) {
+                        req |= ui_handle_key(&snap, key, &delay);
+                        if (req & UI_REQ_RESORT) {
+                            ui_resort(&snap);
+                            req &= ~UI_REQ_RESORT;
+                        }
+                        dirty = 1;
+                    }
+                } while (term_input_pending() && !term_should_quit());
+                if (eof) {
                     term_request_quit();
                     break;
                 }
-                if (key != KEY_NONE) {
-                    int req = ui_handle_key(&snap, key, &delay);
-
-                    if (req & UI_REQ_REFRESH)
-                        collect(&snap);
-                    else if (req & UI_REQ_RESORT)
-                        ui_resort(&snap);
-                    dirty = 1;
+                if (req & UI_REQ_REFRESH) {
+                    collect(&snap);
+                    next_refresh = mono() + delay;
                 }
             }
             if (term_should_quit())
@@ -427,6 +471,12 @@ int main(int argc, char **argv)
                     collect(&snap);
             }
 
+            {
+                double due = ui_redraw_due();
+
+                if (due > last_draw && now >= due)
+                    dirty = 1;
+            }
             if (!ui_is_paused() && now >= next_refresh) {
                 collect(&snap);
                 next_refresh = now + delay;
@@ -440,6 +490,7 @@ int main(int argc, char **argv)
                     break;
                 }
                 dirty = 0;
+                last_draw = mono();
             }
         }
     }
@@ -447,6 +498,7 @@ int main(int argc, char **argv)
     term_restore();
     ui_free();
     snapshot_free(&snap);
+    cmdline_free();
     user_cache_free();
     term_exit_for_signal();     /* re-raise SIGINT/SIGTERM/SIGHUP if any */
     return 0;

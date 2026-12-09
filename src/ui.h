@@ -70,9 +70,24 @@ int ui_render(void);
 /* Bytes of the last frame built by ui_draw() (for --bench-draw). */
 size_t ui_frame_bytes(void);
 
-/* Handle one key. delay may be adjusted by '+'/'-'. Returns UI_REQ_*. */
+/*
+ * Handle one key (KEY_MOUSE: the event in term_mouse()). delay may be
+ * adjusted by '+'/'-'. Returns UI_REQ_*.
+ */
 int ui_handle_key(const snapshot_t *s, int key, double *delay);
 
 int ui_is_paused(void);
+
+/*
+ * Monotonic time at which the screen changes by itself (a status message
+ * expires), or 0 if nothing is pending. Once reached, main redraws.
+ */
+double ui_redraw_due(void);
+
+/*
+ * Set the text filter and the command-line mode as the / and c keys would,
+ * and rebuild the view if s is given (for --bench-draw).
+ */
+void ui_set_filter(const snapshot_t *s, const char *text, int cmdline);
 
 #endif /* MTOP_UI_H */
