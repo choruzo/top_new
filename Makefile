@@ -31,7 +31,7 @@ UNIT_DIR := build/unit
 endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
-             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab
+             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -88,9 +88,25 @@ $(UNIT_DIR)/test_sigtab: tests/unit/test_sigtab.c src/sigtab.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sigtab.c src/sigtab.c
 
-test: $(TESTBIN) $(UNIT_BINS)
+$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c
+
+$(UNIT_DIR)/guard_hog: tests/guard_hog.c
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ $<
+
+test: $(TESTBIN) $(UNIT_BINS) $(UNIT_DIR)/guard_hog
 	@BIN="$(TESTBIN)" sh tests/run.sh
+	@BIN="$(TESTBIN)" GUARD_HOG="$(UNIT_DIR)/guard_hog" sh tests/guard.sh
 	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
+
+build/bench_guard: tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/proc.c src/util.c src/sysinfo.c
+
+bench-guard: build/bench_guard
+	./build/bench_guard
 
 static:
 	@sh scripts/build-static.sh
@@ -102,4 +118,4 @@ clean:
 install: $(PROG)
 	install -Dm755 $(PROG) $(DESTDIR)$(HOME)/.local/bin/$(PROG)
 
-.PHONY: all clean install debug test static
+.PHONY: all clean install debug test static bench-guard

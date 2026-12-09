@@ -534,6 +534,90 @@ arrancar. A partir del segundo frame todo son deltas reales.
 3. **Hilos** leyendo `/proc/<pid>/task/`.
 4. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
 
+## Vigilante
+
+El vigilante aplica reglas temporales a pruebas y procesos. Empieza con
+`--dry-run` para ver qué acciones se tomarían. Cada regla ocupa una línea y
+se puede repetir en la configuración (`rule = ...`) o con `--rule`:
+
+```text
+<selector> <métrica> <operador> <umbral> [for <duración>] -> <acción>
+```
+
+```sh
+mtop --guard --dry-run --ttl 30 \
+  --rule 'name:stress rss > 2G for 5s -> term, kill after 3s'
+mtop --guard --ttl 60 --guard-interval 0.1 \
+  --rule 'children-of:4321 rss > 256M for 500ms -> term'
+mtop --guard --rule 'name:^mi_prueba$ cpu > 200% for 5s -> stop' -- ./mi_prueba
+mtop --guard --rule 'system memavail < 300M for 2s -> term largest rss of user:1000' --ttl 30
+```
+
+| Elemento | Valores |
+|---|---|
+| Selector | `pid:N`, `name:STR`, `user:NOMBRE` o UID, `children-of:N`, `system` |
+| Métrica de proceso | `cpu`, `rss`, `mem`, `threads`, `fds`, `io` |
+| Métrica global (`system`) | `memavail`, `swap` usado, `psi` de memoria (`some avg10`) |
+| Operador | `>`, `<`, `>=`, `<=` |
+| Umbral | Número; `K`, `M`, `G`, `T` son potencias de 1024; `io` acepta `/s` |
+| Porcentaje | `cpu` (100 % = un núcleo), `mem` (% RAM); en `rss`/`memavail`, `%` de MemTotal; en `swap`, `%` de SwapTotal |
+| Duración | `5s`, `500ms`, `1m`; sin `for`, se evalúa desde la primera muestra válida |
+| Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"` |
+| Destino global | Para señales: `kill`, `term` o `stop` seguido de `largest rss` o `largest cpu`, y opcionalmente `of user:NOMBRE` |
+
+`name:` busca una subcadena de `comm`, sin distinguir mayúsculas; admite
+`^` al principio y `$` al final para anclarla. `children-of:` incluye todos
+los descendientes actuales y los redescubre en cada tick. Nombre y usuario
+redescubren nuevos procesos como máximo cada segundo, mientras que los
+conocidos se muestrean al intervalo del vigilante (250 ms por defecto,
+configurable entre 0,05 y 60 s). CPU e I/O necesitan una muestra anterior
+propia. Sin acceso a una métrica, la regla no actúa sobre ese proceso.
+El selector de cgroup y los disparadores PSI por eventos quedan aplazados.
+
+La condición debe cumplirse en **todas** las muestras durante la duración
+indicada: una muestra falsa reinicia la espera. Una regla de proceso solo
+actúa una vez por `(pid, starttime)`; una global se rearma después de pasar
+una duración completa en falso. TERM→KILL solo escala contra la misma
+identidad. `exec` usa `/bin/sh -c`, con `MTOP_PID`, `MTOP_RULE` y `MTOP_VALUE`
+en el entorno, y como máximo un comando activo por regla. Sus descriptores
+apuntan a `/dev/null` para no interferir con el terminal.
+
+Las salvaguardas excluyen siempre de las señales a PID 1, mtop y sus
+antecesores, y los hilos del kernel. Se comprueba `starttime` de nuevo justo
+antes de enviar cada señal. `--dry-run` registra `would term ...` y no envía
+señales ni ejecuta comandos; tampoco puede producir un escalado real más
+tarde. Desactivar una regla cancela su escalado pendiente.
+
+Con `-- CMD argumentos`, el comando tiene grupo propio, entrada desde
+`/dev/null` y salida en `$XDG_RUNTIME_DIR/mtop/PID.log` (o
+`/tmp/mtop-$UID/PID.log`). Al terminar se informa de su estado y sus picos
+muestreados de RSS/CPU. `--guard` ejecuta sin interfaz y devuelve el estado
+del comando. Sin hijo, termina cuando desaparecen todas las identidades
+que sus reglas llegaron a observar, o al vencer `--ttl` (3600 s por defecto,
+entre 1 s y 7 días). Si ninguna coincidió, espera al TTL. SIGINT/SIGTERM
+devuelven 130/143. El vencimiento del TTL detiene el vigilante y deja vivo
+al comando si aún sigue ejecutándose.
+
+Las reglas se pueden dejar temporalmente en segundo plano desde la UI.
+El estado y las últimas 200 líneas se guardan en el mismo directorio privado;
+se rechaza un directorio ajeno o escribible por grupo/otros. El proceso
+termina por TTL o al desaparecer sus coincidencias. Los estados remotos se
+verifican por PID, `starttime` y ejecutable antes de cualquier parada:
+
+```sh
+mtop --guard-list
+mtop --guard-stop 12345
+```
+
+El reenganche restaura las reglas y `dry-run`, con una histéresis nueva.
+No se permite desprender mientras siga vivo un comando lanzado por mtop.
+El vigilante está pensado para pruebas puntuales. Para un **límite duro**
+de memoria, utiliza el cgroup del kernel, por ejemplo:
+
+```sh
+systemd-run --scope -p MemoryMax=2G ./mi_prueba
+```
+
 ## Estructura
 
 El código está partido en módulos con una frontera clara entre recolección de
@@ -553,6 +637,7 @@ datos y dibujo:
 | `src/panel_watch.c` | el panel `watch`: bloques con sparklines de los vigilados. |
 | `src/view.c/.h` | la vista filtrada de la lista (texto, usuario, hilos del kernel, línea de comandos, solo vigilados) como array de índices sobre la foto; la usan el panel de procesos y la salida batch. |
 | `src/tree.c/.h` | orden en profundidad sobre la vista para la vista de árbol: raíces cuando falta el padre (o `ppid` 0), orden de hermanos de la vista, plegado por `(pid, starttime)`, profundidad, marca de último hijo y bits de continuación. Sin acceso a `/proc`. |
+| `src/guard.c/.h`, `src/guard_rule.c`, `src/guard_bg.c` | vigilante de reglas: parser, muestras propias, histéresis, señales con protecciones, ejecución de pruebas, modo sin interfaz, desprendido temporal y estados remotos. `guard_internal.h` es privado. |
 | `src/watch.c/.h` | lista fija de procesos vigilados, identificados por `(pid, starttime)`, con historial circular de CPU, RSS, hilos y descriptores, detección de muerte con aviso, regla por nombre y lista de ignorados. |
 | `src/sigtab.c/.h` | tabla de señales en orden de menú con nombre y descripción, y `sig_from_name()` para aceptar `TERM`, `SIGTERM`, `term` o un número. |
 | `src/layout.c/.h` | parser de la distribución y cálculo de rectángulos; dibuja separadores y títulos. |
@@ -562,7 +647,7 @@ datos y dibujo:
 | `src/theme.c/.h`, `src/glyphs.c/.h` | colores por papel con detección de nivel y cuantización; glifos UTF-8 o ASCII. |
 | `src/format.c/.h` | formateadores de tamaños y tiempos. |
 | `src/main.c` | opciones (`getopt`), arranque y bucles batch e interactivo con `poll()`. |
-| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados y tabla de señales). |
+| `tests/` | fixtures de `/proc`, `run.sh` (salida batch contra `tests/expected/`) y `tests/unit/` (parser de configuración, núcleos, `ppid`/`flags`, caché de cmdlines, `user_lookup`, árbol, vigilados, tabla de señales y motor del vigilante). `guard.sh` ejecuta pruebas de señales contra hijos propios; `bench_guard.c` mide el coste con `make bench-guard`. |
 | `scripts/` | `mkfakeproc.sh` (árbol de `/proc` sintético) y `build-static.sh` (musl estático con Docker). |
 | `Makefile` | `make`, `test`, `debug`, `static` y `clean`. |
 
