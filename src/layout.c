@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "glyphs.h"
 #include "theme.h"
 
 enum { N_LEAF, N_VSPLIT, N_HSPLIT };
@@ -361,7 +362,7 @@ static void draw_title(panel_t *p, const snapshot_t *s, int focused)
     rect_t r = p->rect;
     style_t rule = theme_style(focused ? ROLE_BORDER_FOCUS : ROLE_BORDER);
     style_t ts = theme_style(focused ? ROLE_TITLE_FOCUS : ROLE_TITLE);
-    char t[64], info[96];
+    char t[64], info[160];
     int tw, iw = 0;
 
     cv_hline(r.x, r.y, r.w, rule);
@@ -374,11 +375,22 @@ static void draw_title(panel_t *p, const snapshot_t *s, int focused)
     if (p->ops->info && !p->folded)
         p->ops->info(p, s, info, sizeof info);
     if (info[0]) {
-        char pad[100];
+        char pad[160];
+        const char *t = info;
+        int avail = r.w - (1 + tw + 1) - 1 - 2;
 
-        snprintf(pad, sizeof pad, " %s ", info);
+        /* too long: keep the end (counts live there), mark the cut */
+        while (*t && cv_text_width(t) > avail - 1) {
+            t++;
+            while ((*t & 0xC0) == 0x80)
+                t++;
+        }
+        if (t == info)
+            snprintf(pad, sizeof pad, " %s ", info);
+        else
+            snprintf(pad, sizeof pad, " %s%s ", glyphs_ascii() ? "<" : "\xe2\x80\xa6", t);
         iw = cv_text_width(pad);
-        if (1 + tw + 1 + iw + 1 <= r.w)
+        if (*t && avail >= 6 && 1 + tw + 1 + iw + 1 <= r.w)
             cv_text(r.x + r.w - 1 - iw, r.y, iw, pad, theme_style(ROLE_DIM));
     }
 }
@@ -426,4 +438,17 @@ void layout_draw(const snapshot_t *s, int focus)
 {
     if (g_root >= 0)
         draw_node(g_root, s, focus);
+}
+
+int layout_panel_at(int x, int y)
+{
+    int i;
+
+    for (i = 0; i < layout_npanels(); i++) {
+        rect_t r = layout_panel(i)->rect;
+
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            return i;
+    }
+    return -1;
 }

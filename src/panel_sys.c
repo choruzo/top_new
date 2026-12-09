@@ -99,7 +99,7 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 
 const panel_ops_t PANEL_HEADER = {
     "header", "", 0, 0, 20, 1,
-    NULL, NULL, header_draw, NULL, NULL, NULL,
+    NULL, NULL, header_draw, NULL, NULL, NULL, NULL,
 };
 
 /* ------------------------------------------------------------------ */
@@ -251,7 +251,7 @@ static void cpu_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
 
 const panel_ops_t PANEL_CPU = {
     "cpu", "CPU", 1, 1, 16, 2,
-    cpu_pref_h, NULL, cpu_draw, cpu_info, NULL, NULL,
+    cpu_pref_h, NULL, cpu_draw, cpu_info, NULL, NULL, NULL,
 };
 
 /* ------------------------------------------------------------------ */
@@ -322,7 +322,7 @@ static void mem_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
 
 const panel_ops_t PANEL_MEM = {
     "mem", "Memory", 1, 1, 20, 3,
-    NULL, NULL, mem_draw, mem_info, NULL, NULL,
+    NULL, NULL, mem_draw, mem_info, NULL, NULL, NULL,
 };
 
 /* ------------------------------------------------------------------ */
@@ -407,5 +407,5 @@ static void topmem_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
 
 const panel_ops_t PANEL_TOPMEM = {
     "topmem", "Top memory", 1, 1, 16, 2,
-    NULL, NULL, topmem_draw, topmem_info, NULL, NULL,
+    NULL, NULL, topmem_draw, topmem_info, NULL, NULL, NULL,
 };

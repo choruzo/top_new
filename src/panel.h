@@ -12,6 +12,7 @@
 #include "canvas.h"
 #include "columns.h"
 #include "snapshot.h"
+#include "term.h"
 
 typedef struct panel panel_t;
 
@@ -34,6 +35,9 @@ typedef struct {
     int (*key)(panel_t *p, const snapshot_t *s, int key);
     /* A new snapshot arrived (keep selections valid); NULL = nothing. */
     void (*refreshed)(panel_t *p, const snapshot_t *s);
+    /* Mouse press or wheel inside the panel (title row included):
+     * UI_REQ_* flags; NULL = ignored. */
+    int (*mouse)(panel_t *p, const snapshot_t *s, const term_mouse_t *m);
 } panel_ops_t;
 
 struct panel {
@@ -47,6 +51,9 @@ struct panel {
     int page;               /* procs: visible rows                       */
     int nvis;               /* procs: visible columns                    */
     int vis[COL_MAX];
+    int colx[COL_MAX];      /* procs: x and width of each visible column */
+    int colw[COL_MAX];
+    int hdr_y;              /* procs: column header row (-1 = none)      */
     int hidden;             /* cpu: cores that did not fit              */
 };
 
