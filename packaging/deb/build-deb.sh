@@ -28,7 +28,8 @@ trap 'rm -rf "$stage"' EXIT HUP INT TERM
 install -Dm755 "$BINARY" "$stage/usr/bin/mtop"
 install -d "$stage/usr/share/man/man1" "$stage/DEBIAN"
 gzip -n -9 -c docs/mtop.1 >"$stage/usr/share/man/man1/mtop.1.gz"
-install -Dm644 packaging/copyright "$stage/usr/share/doc/mtop/copyright"
+install -Dm644 packaging/deb/copyright "$stage/usr/share/doc/mtop/copyright"
+install -Dm644 LICENSE "$stage/usr/share/doc/mtop/LICENSE"
 # readelf is provided by binutils. Determine dependencies only for dynamic
 # inputs; never claim an arbitrary native executable is dependency-free.
 command -v readelf >/dev/null 2>&1 || { echo "error: readelf es necesario (binutils)" >&2; exit 1; }

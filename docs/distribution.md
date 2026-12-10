@@ -82,10 +82,10 @@ y la instalación, copia su clave pública a `/etc/apk/keys/` **dentro del
 contenedor de prueba** antes de construir. Las funciones check ejecutan
 `make test` y ambas recetas usan `make PREFIX=/usr DESTDIR=... install`.
 
-La licencia está pendiente de elección por el autor: las recetas llevan
-un TODO y `custom:unspecified`, y el copyright documenta la ausencia de
-licencia. No se debe sustituir por una licencia supuesta. Antes de publicar
-las recetas, sustituye SKIP en Arch y genera/fija los checksums de Alpine.
+La licencia es Apache-2.0, copyright 2026 Javi_1. LICENSE se incluye en el
+tarball y se instala junto al paquete; el copyright Debian referencia
+`/usr/share/common-licenses/Apache-2.0`. Antes de publicar las recetas,
+sustituye SKIP en Arch y genera/fija los checksums de Alpine.
 
 ## Automatización
 

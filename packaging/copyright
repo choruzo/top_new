@@ -1,9 +1,0 @@
-Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: mtop
-Source: https://github.com/choruzo/top_new
-
-Files: *
-Copyright: mtop contributors (see the repository Git history)
-License: unspecified
- The upstream repository does not currently include a license grant.
- This packaging metadata does not grant additional rights.

@@ -103,8 +103,6 @@ de la etiqueta de versión. Las recetas apuntan a v1.0; hasta publicarla,
 se puede usar un tarball local para probarlas. El checksum `SKIP` de Arch debe
 sustituirse por el de la publicación; `abuild checksum` genera el de Alpine
 antes de construir. Guarda esos checksums al distribuir las recetas.
-El repositorio todavía no declara una licencia; los metadatos de empaquetado
-lo indican sin atribuirle otra.
 
 `make static ARCH=aarch64` compila con Zig/musl en un contenedor Alpine
 nativo, sin registrar binfmt en el host, y prueba el binario con QEMU en

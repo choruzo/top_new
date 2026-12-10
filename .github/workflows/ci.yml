@@ -4,11 +4,13 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # LLVM < 18 ASan can fail before main with modern kernels and high ASLR.
+    # Ubuntu 24.04 supplies Clang 18; keep all tests enabled for both compilers.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        cc: [gcc, clang]
+        cc: [gcc, clang-18]
     steps:
       - uses: actions/checkout@v4
       - name: Install manual checker

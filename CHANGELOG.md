@@ -11,6 +11,7 @@ Las versiones corresponden a las etiquetas del repositorio.
 - Distribución estática para x86_64, aarch64 y ARMv7 con comprobaciones en QEMU.
 - Tarball y checksums, paquetes Debian y recetas para Arch Linux y Alpine.
 - CI con GCC, Clang y sanitizadores; publicación al crear una etiqueta.
+- Licencia Apache-2.0 y sus metadatos de empaquetado.
 
 ## 0.9 — v0.9
 
