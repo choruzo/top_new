@@ -426,7 +426,13 @@ int theme_detect(int cfg_colors)
         return LEVEL_NONE;
     if (!term || !*term || strcmp(term, "dumb") == 0)
         return LEVEL_NONE;
-    if (ct && (strcmp(ct, "truecolor") == 0 || strcmp(ct, "24bit") == 0))
+    /* the Linux console has 16 colours whatever COLORTERM says (tmux
+     * exports it to everything it runs), and GNU screen 4 drops 24-bit
+     * colours: there it only lowers the level */
+    if (starts_with(term, "linux"))
+        return LEVEL_16;
+    if (ct && (strcmp(ct, "truecolor") == 0 || strcmp(ct, "24bit") == 0) &&
+        !starts_with(term, "screen"))
         return LEVEL_TRUE;
     if (ends_with(term, "-256color") || ends_with(term, "-direct"))
         return LEVEL_256;

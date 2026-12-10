@@ -760,7 +760,9 @@ fila es la línea de estado (atajos, mensajes y confirmaciones).
   `LANG` habla de UTF-8; si no, ASCII (`-|+` y barras `[###|  ]`).
   `--ascii` lo fuerza.
 - **Nivel de color**: `NO_COLOR` o `TERM=dumb` → sin color (negrita e
-  inverso); `COLORTERM=truecolor|24bit` → 24 bits; `TERM=*-256color` → 256;
+  inverso); `TERM=linux` → 16 aunque haya `COLORTERM`;
+  `COLORTERM=truecolor|24bit` → 24 bits (salvo con `TERM=screen*`: GNU
+  screen 4 no los pasa); `TERM=*-256color` → 256;
   terminales conocidas (`xterm`, `linux`, `screen`, `tmux`...) → 16; el
   resto (`vt100`...) → 8. `--colors` lo fuerza.
 - **Tema**: los paneles piden colores por papel (`cpu_high`, `selection`,
