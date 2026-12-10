@@ -382,7 +382,8 @@ Invalid UI settings, watched PID or rule; guard log or child launch failure.
 .PP
 In headless mode with a launched child, return the child's exit code
 (or 128 plus its terminating signal number). Without a child, normal guard
-completion returns zero.
+completion (including TTL expiry) returns zero. An interrupted headless
+guard returns 128 plus the interrupting signal number.
 .SH SAFETY
 Guard signals never target PID 1, mtop itself, its ancestors or kernel
 threads. Process start time is checked immediately before every signal to

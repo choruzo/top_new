@@ -1,0 +1,25 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install manual checker
+        run: sudo apt-get update && sudo apt-get install -y groff
+      - name: Build and test
+        env:
+          CC: ${{ matrix.cc }}
+        run: make CFLAGS="-O2 -Wall -Wextra -Werror -std=c11" test
+      - name: Address and undefined behavior sanitizers
+        env:
+          CC: ${{ matrix.cc }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: make debug && make test BIN=./mtop-debug

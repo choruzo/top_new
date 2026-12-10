@@ -1,0 +1,30 @@
+# Maintainer: mtop contributors <noreply@github.com>
+pkgname=mtop
+pkgver=1.0
+pkgrel=1
+pkgdesc='Configurable Linux process monitor and bounded process guard'
+arch=('x86_64' 'aarch64' 'armv7h')
+url='https://github.com/choruzo/top_new'
+# TODO: set the license chosen by upstream; no grant is implied here.
+license=('custom:unspecified')
+depends=('glibc')
+makedepends=('gcc' 'make')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+# Replace SKIP with the release checksum when publishing to a package repo.
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/top_new-$pkgver"
+    make
+}
+
+check() {
+    cd "$srcdir/top_new-$pkgver"
+    make test
+}
+
+package() {
+    cd "$srcdir/top_new-$pkgver"
+    make PREFIX=/usr DESTDIR="$pkgdir" install
+    install -Dm644 packaging/copyright "$pkgdir/usr/share/licenses/$pkgname/copyright"
+}

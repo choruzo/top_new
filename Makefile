@@ -3,6 +3,10 @@ CC      ?= cc
 # machine may add warnings, and that must not break the build. Development
 # builds use: make CFLAGS="-O2 -Wall -Wextra -Werror -std=c11"
 CFLAGS  ?= -O2 -Wall -Wextra -std=c11
+PREFIX  ?= /usr/local
+BINDIR  ?= $(PREFIX)/bin
+MANDIR  ?= $(PREFIX)/share/man
+DESTDIR ?=
 LDFLAGS ?=
 
 SRC := $(wildcard src/*.c)
@@ -113,6 +117,7 @@ $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 	$(CC) $(UNIT_CFLAGS) -o $@ $<
 
 test: $(TESTBIN) $(UNIT_BINS) $(UNIT_DIR)/guard_hog
+	@BIN="$(TESTBIN)" sh tests/man.sh
 	@BIN="$(TESTBIN)" sh tests/run.sh
 	@BIN="$(TESTBIN)" GUARD_HOG="$(UNIT_DIR)/guard_hog" sh tests/guard.sh
 	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
@@ -125,16 +130,27 @@ bench-guard: build/bench_guard
 	./build/bench_guard
 
 static:
-	@sh scripts/build-static.sh
+	@ARCH="$(ARCH)" sh scripts/build-static.sh
 
 clean:
 	rm -f $(PROG) mtop-debug
 	rm -rf build
 
 install: $(PROG)
-	install -Dm755 $(PROG) $(DESTDIR)$(HOME)/.local/bin/$(PROG)
+	install -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1"
+	install -m755 $(PROG) "$(DESTDIR)$(BINDIR)/$(PROG)"
+	install -m644 docs/mtop.1 "$(DESTDIR)$(MANDIR)/man1/mtop.1"
 
-.PHONY: all clean install debug test static bench-guard
+uninstall:
+	rm -f "$(DESTDIR)$(BINDIR)/$(PROG)" "$(DESTDIR)$(MANDIR)/man1/mtop.1"
+
+dist:
+	@sh scripts/dist.sh
+
+deb:
+	@sh packaging/deb/build-deb.sh
+
+.PHONY: all clean install uninstall debug test static dist deb bench-guard
 
 $(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
