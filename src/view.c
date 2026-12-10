@@ -76,6 +76,11 @@ int view_cmdline(void)              { return g_cmdline; }
 void view_set_only_watched(int on)  { g_only_watched = on != 0; }
 int view_only_watched(void)         { return g_only_watched; }
 
+/* phase 8 stubs: the data agent implements the filter */
+void view_set_cgroup(const char *path) { (void)path; }
+const char *view_cgroup(void)          { return ""; }
+unsigned view_needs(void)              { return 0; }
+
 int view_filtered(void)
 {
     return g_nlen > 0 || g_user_on || g_hide_k || g_only_watched;

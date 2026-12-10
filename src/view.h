@@ -39,6 +39,17 @@ int view_cmdline(void);
 void view_set_only_watched(int on);
 int view_only_watched(void);
 
+/*
+ * Phase 8: only processes in this cgroup or below it (path as cgroup_get()
+ * returns it, e.g. "/system.slice/docker.service"; "" or NULL = no filter).
+ * The caller must add PROC_NEED_CGROUP to its needs while it is set
+ * (view_needs() reports it). Longer paths are cut to VIEW_CGROUP_MAX - 1.
+ */
+#define VIEW_CGROUP_MAX 256
+void view_set_cgroup(const char *path);
+const char *view_cgroup(void);  /* "" when off */
+unsigned view_needs(void);      /* PROC_NEED_* the active filters need */
+
 /* Any filter that can hide processes is active. */
 int view_filtered(void);
 

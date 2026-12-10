@@ -35,7 +35,16 @@ typedef struct {
     int ncores;                 /* 0 until the data is there   */
     const struct sysstats *sys; /* phase 6 sources (sysstats.h);
                                    NULL until the first refresh */
+    /* phase 8: /proc is restricted (hidepid=1/2 or a container that hides
+     * other users' processes): SNAP_RESTRICT_* bits, 0 = full view. */
+    int restricted;
+    int ndenied;                /* processes seen but unreadable this frame */
 } snapshot_t;
+
+enum {
+    SNAP_RESTRICT_HIDEPID = 1 << 0, /* /proc mounted with hidepid>=1      */
+    SNAP_RESTRICT_NOSTAT  = 1 << 1  /* /proc/stat or meminfo unreadable    */
+};
 
 /* Comparator over processes, for sorting by any column. */
 typedef int (*proc_cmp_fn)(const proc_t *a, const proc_t *b);
