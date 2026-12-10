@@ -56,6 +56,20 @@ Modo ASCII para la consola de Linux (`--ascii`).
 
 ![Modo ASCII](docs/screenshots/ascii.png)
 
+Hilos en árbol (`-H --tree`, con `c`): cada hilo cuelga de su proceso y
+lleva su propio nombre; solo el hilo principal muestra la línea de comandos.
+
+![Árbol de hilos](docs/screenshots/v1-thread-tree.png)
+
+`Enter` (o doble clic) en el panel `cgroups` filtra la lista por ese cgroup.
+
+![Filtro por cgroup](docs/screenshots/v1-cgroup-filter.png)
+
+Terminal de 60×20 y consola de Linux sin UTF-8 (`TERM=linux LANG=C`).
+
+![60x20](docs/screenshots/v1-narrow-60x20.png)
+![Consola de Linux](docs/screenshots/v1-linux-console-ascii.png)
+
 Las capturas salen de `tmux capture-pane -e` convertidas con
 `scripts/ansi2png.py` (Python 3 y Pillow; con `light` como quinto argumento
 simula una terminal de fondo claro).
