@@ -10,6 +10,8 @@
  * and the process table keeps PID, %CPU, %MEM and a non-empty COMMAND
  * below 80 columns.
  */
+#define _GNU_SOURCE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +105,7 @@ static void render_sizes(int ascii)
         { 300, 3 }, { 3, 300 }, { 80, 24 },
     };
     config_t cfg;
-    snapshot_t snap;
+    static snapshot_t snap;
     char err[256], what[64];
     size_t i, k;
 
@@ -181,6 +183,49 @@ static void narrow_columns(void)
             CHECK(w - used >= COL_FLEX_MIN,
                   "width %d: command gets %d cells", w, w - used);
     }
+}
+
+/* The header notes for a restricted /proc (the data side sets the bits). */
+static void restricted_notes(void)
+{
+    config_t cfg;
+    static snapshot_t snap;
+    char err[256];
+    const char *f;
+    size_t n;
+
+    config_defaults(&cfg);
+    cfg.ascii = CONFIG_ON;
+    cfg.colors = CONFIG_COLOR_NONE;
+    cfg.mouse = CONFIG_OFF;
+    proc_root_set("tests/fixtures/basic");
+    snapshot_init(&snap);
+    ui_init(0, 160, 40);
+    CHECK(ui_configure(&cfg, 0, err, sizeof err) == 0, "configure: %s", err);
+    snapshot_refresh_ex(&snap, 'N', ui_needs());
+    snap.restricted = SNAP_RESTRICT_HIDEPID;
+    snap.ndenied = 3;
+    ui_snapshot_ready(&snap);
+    ui_needs();
+    ui_draw(&snap);
+    f = ui_frame_data(&n);
+    CHECK(memmem(f, n, "only your processes are visible", 31) != NULL,
+          "hidepid note at 160 columns");
+    CHECK(memmem(f, n, "3 unreadable", 12) != NULL, "unreadable count");
+    ui_set_size(60, 20);
+    ui_needs();
+    ui_draw(&snap);
+    f = ui_frame_data(&n);
+    CHECK(memmem(f, n, "(hidepid", 8) != NULL, "short hidepid note at 60");
+    snap.restricted = SNAP_RESTRICT_NOSTAT;
+    ui_set_size(120, 40);
+    ui_needs();
+    ui_draw(&snap);
+    f = ui_frame_data(&n);
+    CHECK(memmem(f, n, "system stats unavailable", 24) != NULL,
+          "no-stat note");
+    ui_free();
+    snapshot_free(&snap);
 }
 
 int main(void)
@@ -261,6 +306,7 @@ int main(void)
     narrow_columns();
     render_sizes(0);
     render_sizes(1);
+    restricted_notes();
 
     if (failures) {
         fprintf(stderr, "test_layout: %d failures\n", failures);

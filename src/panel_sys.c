@@ -83,8 +83,12 @@ static void tasks_text(const snapshot_t *s, int level, char *buf, size_t n)
 
 static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 {
-    static const char hidepid_long[] =
-        "(/proc hidepid: only your processes are visible)";
+    /* longest first: the note qualifies the task count, so it goes right
+     * after it and wins over memory and swap */
+    static const char *const hidepid_notes[] = {
+        "(/proc hidepid: only your processes are visible)",
+        "(hidepid: only your processes)", "(hidepid)",
+    };
     char buf[96], a[24], b[24];
     struct tm tmv;
     time_t now = time(NULL);
@@ -96,11 +100,9 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
     localtime_r(&now, &tmv);
     strftime(a, sizeof a, "%H:%M:%S", &tmv);
 
-    /* the long hidepid note goes at the end when the whole line fits;
-     * otherwise a short tag stays next to the task count */
+    /* keep room for at least the short hidepid note */
     if (hidepid)
-        xmax -= cv_text_width(hidepid_long) + 2;
-
+        xmax -= cv_text_width(hidepid_notes[2]) + 2;
     ok = put_item(&x, y, xmax, "", "mtop", ROLE_TITLE);
     if (ok) ok = put_item(&x, y, xmax, "", a, ROLE_VALUE);
     if (ok && nostat &&
@@ -118,6 +120,15 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
             ok = put_item(&x, y, xmax, "tasks", buf, ROLE_VALUE);
         }
     }
+    xmax = r.x + r.w;
+    if (hidepid) {
+        size_t i;
+        int fit = 0;
+
+        for (i = 0; !fit && i < 3; i++)
+            fit = put_item(&x, y, xmax, "", hidepid_notes[i], ROLE_DIM);
+        ok = ok && fit;
+    }
     if (ok && s->nzomb > 0) {
         snprintf(buf, sizeof buf, "%d", s->nzomb);
         ok = put_item(&x, y, xmax, "zombie", buf, ROLE_STATE_BAD);
@@ -132,16 +143,8 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
         fmt_size(a, sizeof a, (s->mem.swap_total - s->mem.swap_free) * 1024ULL);
         fmt_size(b, sizeof b, s->mem.swap_total * 1024ULL);
         snprintf(buf, sizeof buf, "%s/%s", a, b);
-        ok = put_item(&x, y, xmax, "swap", buf, ROLE_VALUE);
+        put_item(&x, y, xmax, "swap", buf, ROLE_VALUE);
     }
-    if (hidepid) {
-        xmax = r.x + r.w;
-        if (ok)
-            put_item(&x, y, xmax, "", hidepid_long, ROLE_DIM);
-        else
-            put_item(&x, y, xmax, "", "(hidepid)", ROLE_DIM);
-    }
-
     if (r.h >= 2 && !nostat) {
         static const char *names[8] = { "us", "ni", "sy", "id", "wa", "hi",
                                         "si", "st" };
