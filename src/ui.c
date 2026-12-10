@@ -482,6 +482,7 @@ void ui_init(int batch, int cols, int rows)
 
 void ui_free(void)
 {
+    g_last = NULL;              /* the caller frees the snapshot next */
     detail_hide();
     cv_free();
     term_buf_free(&g_out);
@@ -521,6 +522,12 @@ double ui_redraw_due(void)
 size_t ui_frame_bytes(void)
 {
     return g_out.len;
+}
+
+const char *ui_frame_data(size_t *n)
+{
+    *n = g_out.len;
+    return g_out.data ? g_out.data : "";
 }
 
 /* Where the layout goes: the screen above the status line, or right of

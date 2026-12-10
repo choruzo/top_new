@@ -72,6 +72,8 @@ int ui_render(void);
 
 /* Bytes of the last frame built by ui_draw() (for --bench-draw). */
 size_t ui_frame_bytes(void);
+/* The last frame itself (for tests): *n bytes, not NUL-terminated. */
+const char *ui_frame_data(size_t *n);
 
 /*
  * Handle one key (KEY_MOUSE: the event in term_mouse()). delay may be
