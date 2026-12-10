@@ -14,6 +14,9 @@
 #include "snapshot.h"
 #include "term.h"
 
+/* Two left clicks on the same row within this many seconds = Enter. */
+#define DOUBLE_CLICK_S 0.400
+
 typedef struct panel panel_t;
 
 typedef struct {

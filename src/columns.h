@@ -32,8 +32,10 @@ typedef struct {
     proc_cmp_fn compare;    /* ascending order                          */
 } column_t;
 
-/* Minimum width of a flexible column before others get hidden. */
-#define COL_FLEX_MIN 8
+/* Minimum width of a flexible column before others get hidden: enough
+ * for most process names (comm is up to 15 bytes), so under 80 columns
+ * TIME+ and USER go before the command gets cut to a stub. */
+#define COL_FLEX_MIN 12
 
 /*
  * Parse a space- or comma-separated list of column ids ("" = default,

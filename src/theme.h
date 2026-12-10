@@ -126,4 +126,8 @@ int theme_level_role(double pct);
 /* Append the SGR sequence that selects st ("\e[0;...m", reset included). */
 void theme_sgr(term_buf_t *b, style_t st);
 
+/* The shortest SGR that turns the terminal's style from into to (nothing
+ * when they match); a full theme_sgr() when an attribute goes away. */
+void theme_sgr_from(term_buf_t *b, style_t from, style_t to);
+
 #endif /* MTOP_THEME_H */

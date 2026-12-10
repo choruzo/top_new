@@ -28,10 +28,12 @@ static const role_def_t DARK[ROLE_COUNT] = {
     [ROLE_DEFAULT]       = { D,                 D,                 0, 0 },
     [ROLE_DIM]           = { C(0x7f, 0x84, 0x8e), D,               0, 0 },
     [ROLE_LABEL]         = { C(0x61, 0xaf, 0xef), D,               0, 0 },
-    [ROLE_VALUE]         = { C(0xe6, 0xe6, 0xe6), D,      ATTR_BOLD, 0 },
+    /* plain figures and titles use the terminal's own foreground (bold),
+     * so they stay readable on a light background too */
+    [ROLE_VALUE]         = { D,                 D,        ATTR_BOLD, 0 },
     [ROLE_BORDER]        = { C(0x5c, 0x63, 0x70), D,               0, 0 },
     [ROLE_BORDER_FOCUS]  = { C(0x56, 0xb6, 0xc2), D,      ATTR_BOLD, 0 },
-    [ROLE_TITLE]         = { C(0xab, 0xb2, 0xbf), D,      ATTR_BOLD, 0 },
+    [ROLE_TITLE]         = { D,                 D,        ATTR_BOLD, 0 },
     [ROLE_TITLE_FOCUS]   = { C(0x1e, 0x22, 0x2a), C(0x56, 0xb6, 0xc2), ATTR_BOLD,
                              ATTR_REVERSE },
     [ROLE_COL_HEADER]    = { C(0x1e, 0x22, 0x2a), C(0x98, 0xc3, 0x79), 0,
@@ -426,7 +428,13 @@ int theme_detect(int cfg_colors)
         return LEVEL_NONE;
     if (!term || !*term || strcmp(term, "dumb") == 0)
         return LEVEL_NONE;
-    if (ct && (strcmp(ct, "truecolor") == 0 || strcmp(ct, "24bit") == 0))
+    /* the Linux console has 16 colours whatever COLORTERM says (tmux
+     * exports it to everything it runs), and GNU screen 4 drops 24-bit
+     * colours: there it only lowers the level */
+    if (starts_with(term, "linux"))
+        return LEVEL_16;
+    if (ct && (strcmp(ct, "truecolor") == 0 || strcmp(ct, "24bit") == 0) &&
+        !starts_with(term, "screen"))
         return LEVEL_TRUE;
     if (ends_with(term, "-256color") || ends_with(term, "-direct"))
         return LEVEL_256;
@@ -640,5 +648,60 @@ void theme_sgr(term_buf_t *b, style_t st)
         if (st.bg != COLOR_DEFAULT)
             put_color(b, st.bg, 0, 0);
     }
+    term_buf_append(b, "m", 1);
+}
+
+/*
+ * Only what differs from the terminal's current style: a new colour is
+ * just its own parameter, and back to the default colour is 39 / 49.
+ * Taking an attribute away needs a reset, so that case (and anything the
+ * 8/16-colour mapping ties together) falls back to theme_sgr().
+ */
+void theme_sgr_from(term_buf_t *b, style_t from, style_t to)
+{
+    size_t start;
+
+    if (from.attr & ~to.attr) {
+        theme_sgr(b, to);
+        return;
+    }
+    if (from.fg == to.fg && from.bg == to.bg && from.attr == to.attr)
+        return;
+    /* the 8/16 fg mapping depends on the background being the default */
+    if ((g_level == LEVEL_8 || g_level == LEVEL_16) &&
+        (from.bg == COLOR_DEFAULT) != (to.bg == COLOR_DEFAULT) &&
+        to.fg != COLOR_DEFAULT && from.fg == to.fg) {
+        theme_sgr(b, to);
+        return;
+    }
+    term_buf_append(b, "\x1b[", 2);
+    start = b->len;
+    if ((to.attr & ~from.attr) & ATTR_BOLD)
+        term_buf_append(b, ";1", 2);
+    if ((to.attr & ~from.attr) & ATTR_DIM)
+        term_buf_append(b, ";2", 2);
+    if ((to.attr & ~from.attr) & ATTR_REVERSE)
+        term_buf_append(b, ";7", 2);
+    if (g_level != LEVEL_NONE) {
+        if (from.fg != to.fg) {
+            if (to.fg == COLOR_DEFAULT)
+                term_buf_append(b, ";39", 3);
+            else
+                put_color(b, to.fg, 1, to.bg == COLOR_DEFAULT);
+        }
+        if (from.bg != to.bg) {
+            if (to.bg == COLOR_DEFAULT)
+                term_buf_append(b, ";49", 3);
+            else
+                put_color(b, to.bg, 0, 0);
+        }
+    }
+    if (b->len == start) {          /* only colours changed, and no colour */
+        b->len -= 2;
+        return;
+    }
+    /* drop the first ';': an empty first parameter would mean reset */
+    memmove(b->data + start, b->data + start + 1, b->len - start - 1);
+    b->len--;
     term_buf_append(b, "m", 1);
 }

@@ -25,7 +25,6 @@
 #include "watch.h"
 
 #define WHEEL_ROWS      3
-#define DOUBLE_CLICK_S  0.400
 
 /* ------------------------------------------------------------------ */
 /* rows: the flat view or the tree order                               */
@@ -309,6 +308,9 @@ static void procs_info(panel_t *p, const snapshot_t *s, char *buf, size_t n)
         len += (size_t)snprintf(buf + len, n - len, "user: %s  ", user_of(uid));
     if (len < n && view_hide_kthreads())
         len += (size_t)snprintf(buf + len, n - len, "no kthreads  ");
+    if (len < n && view_cgroup()[0])
+        len += (size_t)snprintf(buf + len, n - len, "cgroup: %s  ",
+                                view_cgroup());
     if (len < n && view_only_watched())
         len += (size_t)snprintf(buf + len, n - len, "watched only  ");
     if (len < n && ui_tree_mode())
