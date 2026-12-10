@@ -12,6 +12,29 @@ Las versiones corresponden a las etiquetas del repositorio.
 - Tarball y checksums, paquetes Debian y recetas para Arch Linux y Alpine.
 - CI con GCC, Clang y sanitizadores; publicación al crear una etiqueta.
 - Licencia Apache-2.0 y sus metadatos de empaquetado.
+- Filtro por cgroup: `Enter` en el panel `cgroups` (incluye los cgroups hijos).
+- Aviso de `/proc` restringido (`hidepid`, contenedores sin `/proc/stat`) y
+  recuento de procesos ilegibles.
+- Mensaje «terminal too small» por debajo de 40×10.
+
+### Cambiado
+
+- El renderizador envía solo los tramos de pantalla que cambian: de ~7,5 KB a
+  ~3,8 KB por frame en un sistema real a 120×40 (47 B con datos fijos).
+- Modo hilos: la cabecera separa procesos e hilos, el árbol agrupa los hilos
+  bajo su proceso y con `c` los hilos muestran su propio nombre.
+- `TERM=linux` usa 16 colores aunque haya `COLORTERM`; `screen*` nunca usa 24 bits.
+- Tema oscuro legible sobre fondo claro (cifras y títulos con el color del terminal).
+- Por debajo de 80 columnas se ocultan antes `TIME+` y `USER` que recortar `COMMAND`.
+- Las temperaturas se leen como mucho cada 2 s.
+- `--json` omite `shr` cuando no se ha leído.
+
+### Corregido
+
+- Procesos que desaparecen a mitad de lectura, ficheros truncados o vacíos y
+  `comm` con espacios o `)`: el proceso se descarta, nunca mezcla datos.
+- Hash del panel guard en 32 bits (armv7).
+- `ui_free()` guardaba una instantánea ya liberada.
 
 ## 0.9 — v0.9
 

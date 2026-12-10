@@ -1380,6 +1380,28 @@ Pendiente o a revisar con la parte de datos:
   (las columnas se ocultan por prioridad).
 - CHANGELOG y etiquetas de versión.
 
+### Estado de la fase 8
+
+- [x] `make install PREFIX=... DESTDIR=...`, `make uninstall` y `mtop(1)`
+  (prueba: todas las opciones de `--help` están en el manual; `groff -ww` sin avisos).
+- [x] Estáticos x86_64 / aarch64 / armv7 (~360 KB cada uno) compilados sin
+  binfmt (zig cc en Alpine) y ejecutados con qemu de usuario en contenedor.
+- [x] `make dist` (tarball + SHA256SUMS), `.deb` (instalado en Debian 12),
+  PKGBUILD (`makepkg` en Arch) y APKBUILD (`abuild` en Alpine).
+- [x] CI (gcc y clang 18, sanitizadores) y publicación con etiquetas `v*`
+  (no ejecutadas todavía en GitHub).
+- [x] Probado en tmux y GNU screen: 80×24 a 1×1 y redimensionado rápido;
+  consola de Linux sin UTF‑8 (0 bytes no ASCII); fondo claro.
+- [x] Bytes por frame (120×40): 47 B con datos fijos, ~3,8 KB en un sistema
+  real con 24 bits, ~2,2 KB con 16 colores.
+- [x] `hidepid` y contenedores sin permisos detectados (probado con fixtures,
+  no con un `/proc` real montado con `hidepid`).
+- [x] 5000 procesos (fixture): 75,6 ms por frame con SHR, 45,7 ms sin él. El
+  fixture lee además `status` para el uid; en `/proc` real esa lectura sobra.
+- Pendiente: editor de colores por papel; ASan con Clang < 18 falla en
+  kernels con `mmap_rnd_bits=32` (limitación del entorno, no de mtop); un
+  `-p PID` invisible por `hidepid` falla con «no such process».
+
 ---
 
 ## Esquema de teclas propuesto (propio, parecido a htop)
