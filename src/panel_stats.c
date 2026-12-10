@@ -15,6 +15,7 @@
 #include "format.h"
 #include "glyphs.h"
 #include "panel.h"
+#include "procinfo.h"
 #include "sysstats.h"
 #include "theme.h"
 #include "ui.h"
@@ -928,6 +929,25 @@ void cgroups_enter(panel_t *p, const snapshot_t *s)
         return;
     }
     name = s->sys->cgroups[sel].name;
+    if (strcmp(name, "(none)") == 0) {
+        ui_message("those processes have no cgroup to filter by");
+        return;
+    }
+    /* the panel keeps names cut to its field; filter by the full path of
+     * a process in that cgroup */
+    if (strlen(name) + 1 >= sizeof s->sys->cgroups[sel].name) {
+        size_t i, n = strlen(name);
+
+        for (i = 0; i < s->nprocs; i++) {
+            const char *full = cgroup_get(s->procs[i].pid,
+                                          s->procs[i].starttime);
+
+            if (full && strncmp(full, name, n) == 0) {
+                name = full;
+                break;
+            }
+        }
+    }
     if (strcmp(view_cgroup(), name) == 0) {
         ui_set_cgroup(s, "");
         ui_message("cgroup filter cleared");
