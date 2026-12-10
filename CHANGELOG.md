@@ -3,7 +3,7 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
-## 1.0 (sin publicar)
+## 1.0 — 2026-12-10
 
 ### Añadido
 
