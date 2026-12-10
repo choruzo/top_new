@@ -115,19 +115,17 @@ static int cgroup_matches(const proc_t *p)
     wl = strlen(want);
     while (wl > 0 && want[wl - 1] == '/')
         wl--;
-    if (wl == 0)
-        cg = cgroup_get_full(p->pid, p->starttime);
-    else if (g_cgroup[0] == '/')
-        cg = cgroup_get_full(p->pid, p->starttime);
-    else
-        cg = cgroup_get(p->pid, p->starttime);
+    cg = g_cgroup[0] == '/' ? cgroup_get_full(p->pid, p->starttime)
+                            : cgroup_get(p->pid, p->starttime);
     if (g_cgroup[0] == '/') {
+        if (!cg || !*cg)
+            return 0;                   /* unknown cgroup */
         while (*cg == '/')
             cg++;
         if (wl == 0)
-            return *cg != '\0';         /* "/" matches every known cgroup */
+            return 1;                   /* "/" matches every known cgroup */
     }
-    if (!cg || !*cg)
+    if (!*cg)
         return 0;
     if (strncmp(cg, want, wl) != 0)
         return 0;
