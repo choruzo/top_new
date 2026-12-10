@@ -56,8 +56,8 @@ int main(void)
         "hsplit(30%, graph:mem, procs)",
         "vsplit(12, header, procs)",
         "vsplit( auto ,header,vsplit(40%,hsplit(50%,cpu,mem),procs))",
-        "vsplit(auto, header, vsplit(40%, hsplit(50%, graph:net.rx, psi), "
-        "vsplit(50%, hsplit(50%, temp, net), hsplit(50%, disk, cgroups))))",
+        ("vsplit(auto, header, vsplit(40%, hsplit(50%, graph:net.rx, psi), "
+         "vsplit(50%, hsplit(50%, temp, net), hsplit(50%, disk, cgroups))))"),
         "vsplit(auto, header, vsplit(70%, procs, guard:auto))",
         "hsplit(60%, procs, detail)",
         "hsplit(auto, topmem:watch, guard)",

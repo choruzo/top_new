@@ -11,7 +11,7 @@ grep -oE -- '--[a-z][a-z-]*' "$scratch/help" | sort -u >"$scratch/options"
 # roff uses \- for a printable minus; normalize it for the comparison.
 sed 's/\\-/-/g' "$ROOT/docs/mtop.1" >"$scratch/man"
 while IFS= read -r option; do
-    if ! grep -F -- "$option" "$scratch/man" >/dev/null; then
+    if ! grep -E -- "$option([^a-z-]|$)" "$scratch/man" >/dev/null; then
         echo "FAIL manual: missing $option" >&2
         exit 1
     fi
