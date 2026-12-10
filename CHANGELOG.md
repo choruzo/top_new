@@ -3,6 +3,13 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+### Añadido
+
+- `install.sh`: instalación desde GitHub con `curl … | sh` o `wget`, con
+  comprobación SHA256, `PREFIX`, `MTOP_VERSION` y `UNINSTALL=1`.
+
 ## 1.0 — 2026-12-10
 
 ### Añadido

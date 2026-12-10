@@ -76,7 +76,23 @@ simula una terminal de fondo claro).
 
 ## Instalación
 
-Para Linux x86_64, aarch64 y ARMv7 hay binarios estáticos con musl en
+La forma más rápida es el instalador, que descarga el binario estático de la
+última versión para tu arquitectura, comprueba su SHA256 y lo instala con su
+página de manual en `~/.local` (en `/usr/local` si lo ejecutas como root):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/choruzo/top_new/main/install.sh | sh
+# o, sin curl:
+wget -qO- https://raw.githubusercontent.com/choruzo/top_new/main/install.sh | sh
+```
+
+Acepta `PREFIX=/ruta`, `MTOP_VERSION=v1.0` para una versión concreta y
+`UNINSTALL=1` para desinstalar, por ejemplo
+`curl -fsSL …/install.sh | PREFIX=/opt/mtop sh`. Si prefieres leerlo antes
+de ejecutarlo, descárgalo con `curl -fsSLO …/install.sh` y lánzalo con
+`sh install.sh`.
+
+También puedes hacerlo a mano. Para Linux x86_64, aarch64 y ARMv7 hay binarios estáticos con musl en
 [las versiones publicadas](https://github.com/choruzo/top_new/releases).
 Descarga `mtop-linux-x86_64`, `mtop-linux-aarch64` o `mtop-linux-armv7`
 y `SHA256SUMS` de la misma versión. Comprueba el fichero descargado con
