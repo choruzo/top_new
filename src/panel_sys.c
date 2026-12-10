@@ -12,6 +12,7 @@
 #include "glyphs.h"
 #include "panel.h"
 #include "theme.h"
+#include "ui.h"
 
 /* Label + value pair at *x, if it fits before xmax. Returns 0 if not. */
 static int put_item(int *x, int y, int xmax, const char *label,
@@ -45,25 +46,64 @@ static double mem_used_kb(const meminfo_t *m)
 /* header                                                              */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Tasks: processes and threads, never mixed. In thread mode the snapshot
+ * has one entry per thread (tgid = owner process); otherwise the thread
+ * count is the sum of each process's nthreads. "running" counts what the
+ * list shows (threads in thread mode).
+ */
+static void tasks_text(const snapshot_t *s, char *buf, size_t n)
+{
+    size_t i, nproc = 0;
+    unsigned long long nthr = 0;
+    int len;
+
+    if (ui_threads_mode()) {
+        for (i = 0; i < s->nprocs; i++)
+            if (s->procs[i].tgid <= 0 || s->procs[i].tgid == s->procs[i].pid)
+                nproc++;
+        nthr = s->nprocs;
+    } else {
+        nproc = s->nprocs;
+        for (i = 0; i < s->nprocs; i++)
+            nthr += s->procs[i].nthreads > 0 ? (unsigned)s->procs[i].nthreads
+                                              : 1u;
+    }
+    len = snprintf(buf, n, "%zu, %llu thr; %d running", nproc, nthr, s->nrun);
+    if (len > 0 && (size_t)len < n && s->ndenied > 0)
+        snprintf(buf + len, n - (size_t)len, "; %d unreadable", s->ndenied);
+}
+
 static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 {
+    static const char hidepid_long[] =
+        "(/proc hidepid: only your processes are visible)";
     char buf[96], a[24], b[24];
     struct tm tmv;
     time_t now = time(NULL);
     int x = r.x, xmax = r.x + r.w, y = r.y;
-    int ok = 1;
+    int ok = 1, hidepid = (s->restricted & SNAP_RESTRICT_HIDEPID) != 0;
+    int nostat = (s->restricted & SNAP_RESTRICT_NOSTAT) != 0;
 
     (void)p; (void)focused;
     localtime_r(&now, &tmv);
     strftime(a, sizeof a, "%H:%M:%S", &tmv);
 
+    /* the long hidepid note goes at the end when the whole line fits;
+     * otherwise a short tag stays next to the task count */
+    if (hidepid)
+        xmax -= cv_text_width(hidepid_long) + 2;
+
     ok = put_item(&x, y, xmax, "", "mtop", ROLE_TITLE);
     if (ok) ok = put_item(&x, y, xmax, "", a, ROLE_VALUE);
+    if (ok && nostat)
+        ok = put_item(&x, y, xmax, "", "(system stats unavailable)",
+                      ROLE_DIM);
     fmt_uptime_short(b, sizeof b, s->uptime);
-    if (ok) ok = put_item(&x, y, xmax, "up", b, ROLE_VALUE);
+    if (ok && !nostat) ok = put_item(&x, y, xmax, "up", b, ROLE_VALUE);
     snprintf(buf, sizeof buf, "%.2f %.2f %.2f", s->load[0], s->load[1], s->load[2]);
-    if (ok) ok = put_item(&x, y, xmax, "load", buf, ROLE_VALUE);
-    snprintf(buf, sizeof buf, "%zu, %d running", s->nprocs, s->nrun);
+    if (ok && !nostat) ok = put_item(&x, y, xmax, "load", buf, ROLE_VALUE);
+    tasks_text(s, buf, sizeof buf);
     if (ok) ok = put_item(&x, y, xmax, "tasks", buf, ROLE_VALUE);
     if (ok && s->nzomb > 0) {
         snprintf(buf, sizeof buf, "%d", s->nzomb);
@@ -79,10 +119,17 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
         fmt_size(a, sizeof a, (s->mem.swap_total - s->mem.swap_free) * 1024ULL);
         fmt_size(b, sizeof b, s->mem.swap_total * 1024ULL);
         snprintf(buf, sizeof buf, "%s/%s", a, b);
-        put_item(&x, y, xmax, "swap", buf, ROLE_VALUE);
+        ok = put_item(&x, y, xmax, "swap", buf, ROLE_VALUE);
+    }
+    if (hidepid) {
+        xmax = r.x + r.w;
+        if (ok)
+            put_item(&x, y, xmax, "", hidepid_long, ROLE_DIM);
+        else
+            put_item(&x, y, xmax, "", "(hidepid)", ROLE_DIM);
     }
 
-    if (r.h >= 2) {
+    if (r.h >= 2 && !nostat) {
         static const char *names[8] = { "us", "ni", "sy", "id", "wa", "hi",
                                         "si", "st" };
         int i;
