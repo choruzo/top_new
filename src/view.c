@@ -95,12 +95,40 @@ int view_filtered(void)
            g_cgroup_on;
 }
 
+/* path == want or path starts with want followed by a component boundary. */
+static int path_prefix(const char *path, const char *want, size_t wl)
+{
+    if (!wl)
+        return 1;
+    if (strncmp(path, want, wl) != 0)
+        return 0;
+    return path[wl] == '\0' || path[wl] == '/';
+}
+
+/* want appears in path at component boundaries (also as a suffix). */
+static int path_component(const char *path, const char *want, size_t wl)
+{
+    const char *p = path;
+
+    if (!wl)
+        return 1;
+    while ((p = strstr(p, want)) != NULL) {
+        if ((p == path || p[-1] == '/') &&
+            (p[wl] == '\0' || p[wl] == '/'))
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
 /*
  * Cgroup filter. An absolute path ("/a/b") is compared with the full cgroup
  * path, so "/a/b" matches "/a/b" and "/a/b/c" but not "/a/bc". A path
  * without a leading '/' is the short display form returned by cgroup_get()
- * and is compared against that (the UI gets it from the cgroups panel).
- * An unknown cgroup never matches.
+ * (what the cgroups panel and the UI pass); it matches the same short form
+ * and, because the short form only keeps two components, also a full path
+ * that contains it at component boundaries, so a child of a deep cgroup is
+ * still below its group. An unknown cgroup never matches.
  */
 static int cgroup_matches(const proc_t *p)
 {
@@ -115,21 +143,25 @@ static int cgroup_matches(const proc_t *p)
     wl = strlen(want);
     while (wl > 0 && want[wl - 1] == '/')
         wl--;
-    cg = g_cgroup[0] == '/' ? cgroup_get_full(p->pid, p->starttime)
-                            : cgroup_get(p->pid, p->starttime);
     if (g_cgroup[0] == '/') {
+        cg = cgroup_get_full(p->pid, p->starttime);
         if (!cg || !*cg)
             return 0;                   /* unknown cgroup */
         while (*cg == '/')
             cg++;
         if (wl == 0)
             return 1;                   /* "/" matches every known cgroup */
+        return path_prefix(cg, want, wl);
     }
-    if (!*cg)
+    cg = cgroup_get(p->pid, p->starttime);
+    if (cg && path_prefix(cg, want, wl))
+        return 1;
+    cg = cgroup_get_full(p->pid, p->starttime);
+    if (!cg || !*cg)
         return 0;
-    if (strncmp(cg, want, wl) != 0)
-        return 0;
-    return cg[wl] == '\0' || cg[wl] == '/';
+    while (*cg == '/')
+        cg++;
+    return path_component(cg, want, wl);
 }
 
 /* One pass over hay: does it contain the needle (ASCII case folded)? */

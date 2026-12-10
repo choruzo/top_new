@@ -119,12 +119,13 @@ int main(void)
     check(view_count() == 2 && seen(&s, 10) && seen(&s, 11),
           "view: trailing slash ignored");
 
-    /* Short form: what cgroup_get() returns for the cgroups panel. */
+    /* Short form: what cgroup_get() returns for the cgroups panel. The
+     * child /a/b/c must still be below its group. */
     view_set_cgroup("a/b");
     view_build(&s);
-    check(view_count() == 2 && seen(&s, 10) && seen(&s, 13),
-          "view: short cgroup filter uses the cgroup_get() form");
-    check(!seen(&s, 11) && !seen(&s, 12) && !seen(&s, 14),
+    check(view_count() == 3 && seen(&s, 10) && seen(&s, 11) && seen(&s, 13),
+          "view: short cgroup filter uses the cgroup_get() form, children too");
+    check(!seen(&s, 12) && !seen(&s, 14),
           "view: short form keeps the component boundary");
 
     /* Root matches every process whose cgroup is known. */
