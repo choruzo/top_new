@@ -1,0 +1,410 @@
+.TH MTOP 1 "December 2026" "mtop" "User Commands"
+.SH NAME
+mtop \- configurable Linux process monitor and bounded process guard
+.SH SYNOPSIS
+.B mtop
+.RI [ options ]
+.br
+.B mtop
+.RI [ options ]
+.B \-\-
+.I command
+.RI [ args ...]
+.SH DESCRIPTION
+.B mtop
+reads Linux procfs and sysfs directly and displays system and process data
+in configurable terminal panels. It needs no curses library.
+CPU usage of 100% means one logical CPU. Unavailable data is displayed as
+unknown. Interactive mode uses an alternate screen; batch mode writes plain
+text and is selected automatically when standard output is not a terminal.
+Batch mode defaults to one frame; interactive mode runs until quit.
+.PP
+The optional guard evaluates resource rules at a separate sampling interval.
+It can notify, signal processes or run commands. It is intended for bounded
+tests, with a default lifetime of one hour in headless or detached mode.
+.SH OPTIONS
+.TP
+.B \-b
+Batch output without the alternate screen.
+.TP
+.BI \-d " seconds"
+Refresh interval, 0.1 to 3600 seconds (default 2.0).
+.TP
+.BI \-n " frames"
+Exit after this number of frames.
+.TP
+.BI \-\-config " file"
+Read this configuration instead of the default mtoprc. A missing explicit
+file is an error; a missing default file is allowed.
+.TP
+.BI \-\-colors= mode
+Color depth: auto, none, 8, 16, 256 or true (24-bit).
+.TP
+.B \-\-ascii
+Use ASCII glyphs instead of Unicode.
+.TP
+.B \-\-no-mouse
+Disable terminal mouse reporting.
+.TP
+.BI \-\-layout " expression"
+Choose a layout expression or the default, server or laptop preset.
+.TP
+.BI \-\-columns " list"
+Process column IDs separated by spaces or commas. Quote space-separated lists.
+IDs include pid, user, pri, ni, virt, res, shr, state, cpu, mem, time,
+command, threads, io_r, io_w, fds, pss, swap and cgroup.
+.TP
+.BI \-\-sort " column"
+Initial sort column; prefix with \- for descending or + for ascending.
+Without a prefix the column's natural order is used (default cpu).
+.TP
+.BI \-u " user"
+Show only this user, specified by account name or numeric UID.
+.TP
+.B \-\-cmdline
+Show full command lines instead of process names.
+.TP
+.B \-\-hide-kthreads
+Hide kernel threads.
+.TP
+.B \-\-tree
+Start with a process tree. Sorting applies between siblings.
+.TP
+.BR \-H ", " \-\-threads
+Show one row per thread. Tree view is disabled while showing threads.
+.TP
+.BI \-p " PID[,PID...]"
+Watch these processes. In batch mode show only watched processes.
+The long alias is \-\-pid.
+.TP
+.BI \-\-watch-name " substring"
+Also watch processes whose names contain this substring.
+.TP
+.BI \-\-rule " rule"
+Add a guard rule. May be repeated and combined with rules from mtoprc.
+.TP
+.B \-\-dry-run
+Evaluate and log rules without sending signals or executing commands.
+.TP
+.B \-\-guard
+Run without a UI, logging guard events to standard error. Requires at
+least one rule or a command after \-\-.
+.TP
+.BI \-\-guard-interval " seconds"
+Guard sampling interval, 0.05 to 60 seconds (default 0.25).
+.TP
+.BI \-\-ttl " seconds"
+Maximum lifetime of a headless or detached guard, 1 to 604800 seconds
+(default 3600). An optional trailing s is accepted.
+.TP
+.BI \-\-guard-log " file"
+Append guard events as JSON Lines; \- means standard output.
+.TP
+.B \-\-guard-list
+List this user's detached guards.
+.TP
+.BI \-\-guard-stop " PID"
+Stop a detached guard after validating its state file and identity.
+.TP
+.BI \-\-proc-root " directory"
+Use this process-data directory instead of /proc; overrides MTOP_PROC_ROOT.
+.TP
+.BI \-\-sys-root " directory"
+Use this sysfs directory instead of /sys; overrides MTOP_SYS_ROOT.
+.TP
+.BI \-\-bench " N"
+Time N refreshes with shared memory collection and N without statm reads;
+report mean and maximum milliseconds per frame and peak resident memory.
+.TP
+.BI \-\-bench-draw " N"
+Time N full and N differential draws at 200 by 60 cells without writing
+them to the terminal. Refresh time is excluded.
+.TP
+.B \-\-json
+Write one JSON object per frame; implies batch mode.
+.TP
+.B \-\-csv
+Write active columns as CSV; implies batch mode.
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.TP
+.B \-\- command args...
+Launch a watched child in its own process group. Its input is /dev/null;
+its output and error go to a log file in the guard state directory.
+.SH KEYS
+.SS General
+.TP
+.B ? / F1
+Help; arrows and Page Up/Down scroll, another key closes it.
+.TP
+.B q / F10 / Ctrl-C
+Quit. In process detail, q closes detail; F10 and Ctrl-C still quit.
+.TP
+.B Tab / Shift-Tab
+Focus next or previous panel.
+.TP
+.B z; + / \-; Ctrl-L; Ctrl-Z
+Pause refresh; increase/decrease delay; refresh and redraw; suspend.
+.TP
+.B S / F2; W
+Open setup; save settings changed since startup or the previous save.
+.TP
+.B Alt-arrows
+Resize the focused panel using the nearest split.
+.SS Process list and detail
+.TP
+.B arrows / j / k; Page Up/Down; g / G / Home / End
+Move selection or scroll detail.
+.TP
+.B F6; < / >; I; P / M / T / N
+Choose sort column; previous/next column; reverse sort; sort by CPU,
+memory, time or PID.
+.TP
+.B /; Esc; u
+Text filter; clear text filter then user filter; choose user.
+.TP
+.B c; K; H; t
+Toggle command lines, hidden kernel threads, thread rows or tree view.
+.TP
+.B Left / Right; *
+Collapse/expand tree nodes (or move to parent/child); expand all.
+.TP
+.B Space; U
+Mark/unmark a process and move down; clear all marks.
+.TP
+.B x; F9; [ / ]
+Confirm SIGTERM; choose a signal; decrease/increase nice by one.
+Actions apply to marked processes, otherwise to the selected process.
+.TP
+.B f; w; Delete; R
+Follow selection by process identity; watch/unwatch; forget exited watches;
+create a rule for the selected or marked processes.
+.TP
+.B Enter; e
+Open process detail; toggle its environment. Esc, q or Enter closes detail.
+Actions within detail affect its process even when others are marked.
+.SS Guard
+.TP
+.B a; d; D
+New rule; toggle dry run; detach rules after entering a bounded lifetime.
+These keys work from any panel.
+.TP
+.B Up / Down / Home / End; Space; Delete; g
+With guard focus: select rule; enable/disable; confirm removal; list detached
+guards and stop or reattach one.
+.TP
+.B Enter / Esc; Tab / Shift-Tab; Ctrl-U / Ctrl-W
+In the rule editor: accept/cancel; cycle templates; clear line/delete word.
+Arrow keys and Home/End edit the text. Validation errors appear immediately.
+.SS System panels and setup
+In graph, [ and ] or Left/Right choose a metric. Disk, net and temp scroll
+with the navigation keys. In cgroups, navigation selects a row and Enter
+shows the selected cgroup.
+.PP
+Setup applies changes immediately. Esc, q, S or F2 closes it; W saves.
+Tab/Shift-Tab or 1 through 4 choose Layout, Columns, Colors or General.
+Navigation keys select rows. In Layout: h/v split horizontally/vertically,
+c replaces a panel, Delete/x removes, s swaps children, +/\- changes size,
+e edits size, p loads a preset, Enter edits the selected item, and
+Alt-arrows resize. In Columns: Space/Enter toggles, [/] or \-/+ reorders,
+s sorts (again reverses). In Colors: Up/Down chooses a theme, [/] scrolls
+samples. In General: Space/Enter toggles and +/\- or Left/Right changes
+the refresh delay. Picker lists accept Enter or cancel with Esc.
+.SH RULES
+One rule occupies one line:
+.PP
+.nf
+selector metric operator threshold [for duration] \-> action
+.fi
+.PP
+Selectors: pid:N; name:STR (case-insensitive substring, optionally anchored
+with ^ and/or $); user:NAME or user:UID; children-of:N; system.
+Process metrics: cpu (100% per core), rss (bytes), mem (percent RAM),
+threads, fds, io (read plus written bytes per second).
+System metrics: memavail, swap (used), psi (memory some avg10).
+Operators: >, <, >=, <=.
+.PP
+Thresholds are numbers with optional %, K, M, G or T suffixes.
+Byte units use powers of 1024. Percentages on rss/memavail refer to total
+RAM and on swap to total swap. io may have a /s suffix.
+Durations use s, ms or m; the default is 0s (first matching sample).
+The condition must hold on every sample for the whole duration; a sample
+that fails it resets the timer.
+.PP
+Actions: notify, stop, cont, term, kill, term, kill after Ns, or
+exec "command". Exec runs /bin/sh \-c with MTOP_PID, MTOP_RULE and
+MTOP_VALUE in its environment.
+With system, actions other than notify/exec require a target, for example
+kill largest rss of user:alice or term largest cpu.
+A rule fires once per (PID, starttime). System rules rearm after the
+condition has remained false for one full duration.
+.SH LAYOUT
+Whitespace is allowed between tokens. The grammar is:
+.PP
+.nf
+node  := split | panel
+split := (vsplit | hsplit) ( size, node, node )
+size  := INTEGER% | INTEGER | auto
+panel := header | cpu | mem | topmem[:watch] | procs
+       | watch | guard[:auto] | detail | disk | net
+       | psi | temp | cgroups | graph[:METRIC]
+.fi
+.PP
+vsplit stacks top and bottom; hsplit places children side by side.
+Size applies to the first child: percentage, fixed rows/columns, or auto
+(comfortable height up to half the space; 50% in hsplit). Minimum sizes
+prevail where possible; panels collapse to title rows when space is scarce.
+.PP
+Presets: default (header, CPU, top memory or watches, processes and an
+automatic guard strip), server (CPU graph, network and disks), laptop
+(memory, temperatures and pressure). topmem:watch switches to watches when
+the watch list is nonempty. guard:auto as the second child of vsplit uses
+no space without rules, otherwise up to 40%; that split's size is ignored.
+Elsewhere guard:auto acts as an ordinary guard panel.
+.PP
+A bare graph means graph:cpu. Metrics: cpu, mem, swap, load, net.rx, net.tx,
+disk.rd, disk.wr, psi.cpu, psi.mem, psi.io and temp.
+.SH CONFIGURATION
+Default: $XDG_CONFIG_HOME/mtop/mtoprc, otherwise
+$HOME/.config/mtop/mtoprc. Built-in defaults are overridden by the file,
+then command-line options, regardless of argument order.
+Each line is key = value; blank lines and lines beginning with # are
+ignored. Values may be single- or double-quoted. Unknown keys are errors.
+.TP
+.B layout; columns; sort
+Layout expression/preset; ordered column IDs; sort ID with optional +/\-.
+.TP
+.B delay; colors; ascii; mouse
+Refresh seconds (2.0); auto/none/8/16/256/true; auto/on/off; auto/on/off.
+.TP
+.B theme; color.ROLE
+Themes dark (default), light and high-contrast. Role overrides accept
+FG [on BG] [bold] [dim] [reverse], with FG/BG as #rrggbb or default.
+Colors are quantized to the available depth. Roles include default, dim,
+label, value, border, border_focus, title, title_focus, col_header,
+col_sorted, selection, selection_dim, status, status_key, alert,
+cpu_low, cpu_mid, cpu_high, mem_used, mem_cache, swap, bar_track,
+state_run, state_bad, state_stop, mark, watched, tree, guard_armed,
+guard_pending, guard_fired, rx, tx, graph, link_up and link_down.
+.TP
+.B cmdline; hide_kthreads; tree; threads; dry_run
+Boolean settings (default off). on/yes/true and off/no/false are accepted;
+ascii and mouse also accept these spellings and auto.
+.TP
+.B user; watch_pids; watch_name
+User name/UID filter (empty means all); watched PID list; name substring
+for automatic watches. Defaults are empty.
+.TP
+.B rule
+A guard rule. May occur repeatedly.
+.TP
+.B guard_interval; guard_ttl
+Sampling seconds (0.25, range 0.05 to 60); headless/detached lifetime seconds
+(3600, range 1 to 604800). An optional trailing s is accepted.
+.PP
+W saves only changed UI settings, preserving comments, other keys and rules.
+Writes use a temporary file, fsync and atomic rename, preserving file mode
+(0600 for a new file). Symlink destinations are updated through the link.
+.SH OUTPUT
+.B \-\-json
+writes JSON Lines with time, load, CPU, memory, tasks and process rows.
+Bytes are integers, percentages have one decimal and unknowns are null.
+Command lines appear only with cmdline enabled. Optional fields such as
+shr, io_r, io_w, fds, pss, swap and cgroup appear only when requested by
+active columns. Batch filters apply to JSON and CSV alike.
+.PP
+.B \-\-csv
+uses active column IDs for the first header, then raw values: bytes,
+percentages and time in seconds. Unknowns are empty. RFC 4180 quoting
+escapes commas, quotes and newlines; records end in CRLF.
+.PP
+.B \-\-guard-log
+appends one JSON object per event and flushes each line. Fields are time,
+rule, event, action, pid, comm, value, unit and message. Events include
+pending, fired, would_fire, rearmed, error, child_exit and info.
+Detached guards keep logging to a .jsonl file beside their state file.
+Using \-\-guard-log \- together with other stdout output mixes streams;
+use a separate file for independent machine-readable logs.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+A nonempty value disables automatic color. Explicit \-\-colors overrides it.
+.TP
+.B COLORTERM; TERM
+truecolor or 24bit in COLORTERM selects true color. TERM detects terminal
+capabilities and color depth; dumb or an unset TERM disables automatic color.
+.TP
+.B LC_ALL; LC_CTYPE; LANG
+First nonempty locale variable selects UTF-8 glyphs when it names UTF-8;
+otherwise ASCII. Explicit ASCII settings override detection.
+.TP
+.B XDG_CONFIG_HOME; HOME
+Base directory for the default configuration path.
+.TP
+.B XDG_RUNTIME_DIR
+Base for the private mtop guard state directory; fallback /tmp/mtop-UID.
+.TP
+.B MTOP_PROC_ROOT; MTOP_SYS_ROOT
+Override /proc or /sys for fixtures, containers or restricted environments.
+.TP
+.B MTOP_FAKE_TIME
+Replace the JSON time field with epoch seconds, for reproducible tests.
+.TP
+.B MTOP_PID; MTOP_RULE; MTOP_VALUE
+Set in commands launched by guard exec actions: selected PID, rule text
+and measured value.
+.SH FILES
+.TP
+.B $XDG_CONFIG_HOME/mtop/mtoprc; $HOME/.config/mtop/mtoprc
+User configuration.
+.TP
+.B /proc; /sys
+Linux process and system data. Missing optional kernel facilities are
+shown as unavailable; access is subject to normal user permissions.
+.TP
+.B $XDG_RUNTIME_DIR/mtop; /tmp/mtop-UID
+Private guard state, child output logs and optional detached JSON logs.
+.SH EXIT STATUS
+.TP
+.B 0
+Normal completion, help/version, or successful guard management.
+.TP
+.B 1
+Invalid command-line argument, configuration read/parse failure, or guard
+management failure.
+.TP
+.B 2
+Invalid UI settings, watched PID or rule; guard log or child launch failure.
+.PP
+In headless mode with a launched child, return the child's exit code
+(or 128 plus its terminating signal number). Without a child, normal guard
+completion returns zero.
+.SH SAFETY
+Guard signals never target PID 1, mtop itself, its ancestors or kernel
+threads. Process start time is checked immediately before every signal to
+avoid acting on a reused PID. Normal permissions still apply.
+Dry run evaluates and logs without signals or exec actions. Headless and
+detached guards have bounded lifetimes and stop when their matched processes
+have gone. Detached guards use private state files and validate identity
+before being stopped or reattached. Review exec rules as shell commands;
+only use rules and configuration you trust.
+.SH EXAMPLES
+.nf
+mtop \-d 1 \-\-layout server
+mtop \-b \-n 3 \-d 2
+mtop \-\-config ./mtoprc \-\-sort=\-cpu \-\-colors=256
+mtop \-n 1 \-\-json
+mtop \-n 1 \-\-csv \-\-columns pid,user,cpu,res,command
+mtop \-\-layout 'vsplit(40%,cpu,procs)'
+mtop \-\-dry-run \-\-rule 'name:stress rss > 2G for 5s \-> term'
+mtop \-\-guard \-\-ttl 60 \-\-rule 'name:mytest cpu > 90% \-> notify'
+mtop \-\-guard \-\-ttl 10 \-\- /bin/sleep 1
+.fi
+.SH SEE ALSO
+.BR top (1),
+.BR proc (5),
+.BR signal (7)
