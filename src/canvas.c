@@ -1,6 +1,8 @@
 /*
  * canvas.c - cell grid, text clipping, box-drawing junctions and the
- * row-diffing ANSI renderer.
+ * cell-diffing ANSI renderer: after the first frame only the runs of
+ * cells that changed since the last cv_render() are sent (a slow SSH link
+ * gets a few hundred bytes per idle frame instead of whole rows).
  */
 #include "canvas.h"
 
@@ -17,16 +19,15 @@ typedef struct {
 } cell_t;
 
 static cell_t *g_cells;
-static uint64_t *g_hash;       /* per row, hash of the last emitted bytes */
+static cell_t *g_prev;         /* what the terminal shows (last render)  */
 static int g_w, g_h;
-static int g_valid;            /* g_hash describes the screen            */
+static int g_valid;            /* g_prev describes the screen            */
 
 static const style_t PLAIN = { 0, 0, 0 };
 
 int cv_resize(int w, int h)
 {
     cell_t *c;
-    uint64_t *hs;
 
     if (w < 1) w = 1;
     if (h < 1) h = 1;
@@ -36,10 +37,10 @@ int cv_resize(int w, int h)
     if (!c)
         return -1;
     g_cells = c;
-    hs = realloc(g_hash, (size_t)h * sizeof *hs);
-    if (!hs)
+    c = realloc(g_prev, (size_t)w * (size_t)h * sizeof *c);
+    if (!c)
         return -1;
-    g_hash = hs;
+    g_prev = c;
     g_w = w;
     g_h = h;
     g_valid = 0;
@@ -50,9 +51,9 @@ int cv_resize(int w, int h)
 void cv_free(void)
 {
     free(g_cells);
-    free(g_hash);
+    free(g_prev);
     g_cells = NULL;
-    g_hash = NULL;
+    g_prev = NULL;
     g_w = g_h = 0;
 }
 
@@ -412,59 +413,110 @@ static void put_utf8(term_buf_t *b, uint32_t cp)
     term_buf_append(b, u, n);
 }
 
-static uint64_t fnv1a(const char *p, size_t n)
+static int same_cell(const cell_t *a, const cell_t *b)
 {
-    uint64_t h = 1469598103934665603ULL;
-    size_t i;
+    return a->cp == b->cp && a->fg == b->fg && a->bg == b->bg &&
+           a->attr == b->attr;
+}
 
-    for (i = 0; i < n; i++) {
-        h ^= (unsigned char)p[i];
-        h *= 1099511628211ULL;
+/*
+ * Unchanged cells that are cheaper to resend than to jump over: a jump is
+ * a cursor move (up to 10 bytes) and often a new SGR after it.
+ */
+#define RUN_GAP 8
+
+/* Cells [x0, x1] of row y, from (y, x0); cur is the terminal's SGR. */
+static void emit_cells(term_buf_t *out, const cell_t *row, int y, int x0,
+                       int x1, style_t *cur, int *have_style)
+{
+    int x;
+
+    term_buf_printf(out, "\x1b[%d;%dH", y + 1, x0 + 1);
+    for (x = x0; x <= x1; x++) {
+        const cell_t *c = &row[x];
+
+        if (c->cp == 0)
+            continue;               /* right half of a wide character */
+        if (!*have_style || !same_style(c, *cur)) {
+            style_t to = { c->fg, c->bg, c->attr };
+
+            if (*have_style)
+                theme_sgr_from(out, *cur, to);
+            else
+                theme_sgr(out, to);
+            *cur = to;
+            *have_style = 1;
+        }
+        put_utf8(out, c->cp);
     }
-    return h;
+}
+
+/* Erase from x to the end of row y with the default colours. */
+static void emit_erase(term_buf_t *out, int y, int x, style_t *cur,
+                       int *have_style)
+{
+    term_buf_printf(out, "\x1b[%d;%dH", y + 1, x + 1);
+    if (!*have_style || !same_style(&(cell_t){ ' ', 0, 0, 0, 0 }, *cur)) {
+        term_buf_append(out, "\x1b[0m", 4);
+        *cur = PLAIN;
+        *have_style = 1;
+    }
+    term_buf_append(out, "\x1b[K", 3);
 }
 
 void cv_render(term_buf_t *out)
 {
-    int x, y;
+    style_t cur = PLAIN;
+    int have_style = 0, x, y;
 
     for (y = 0; y < g_h; y++) {
         const cell_t *row = &g_cells[(size_t)y * (size_t)g_w];
-        size_t start = out->len, body;
-        style_t cur = PLAIN;
-        int have_style = 0, last = g_w - 1;
-        uint64_t h;
-
-        term_buf_printf(out, "\x1b[%d;1H", y + 1);
-        body = out->len;
+        cell_t *prev = &g_prev[(size_t)y * (size_t)g_w];
+        int last = g_w - 1;
 
         while (last >= 0 && blank(&row[last]))
             last--;
-        for (x = 0; x <= last; x++) {
-            const cell_t *c = &row[x];
+        if (!g_valid) {
+            /* the whole row: the screen holds nothing we know of */
+            if (last >= 0)
+                emit_cells(out, row, y, 0, last, &cur, &have_style);
+            if (last < g_w - 1)
+                emit_erase(out, y, last + 1, &cur, &have_style);
+            memcpy(prev, row, (size_t)g_w * sizeof *row);
+            continue;
+        }
+        x = 0;
+        while (x < g_w) {
+            int x0, x1, gap;
 
-            if (c->cp == 0)
-                continue;           /* right half of a wide character */
-            if (!have_style || !same_style(c, cur)) {
-                cur.fg = c->fg;
-                cur.bg = c->bg;
-                cur.attr = c->attr;
-                theme_sgr(out, cur);
-                have_style = 1;
+            while (x < g_w && same_cell(&row[x], &prev[x]))
+                x++;
+            if (x >= g_w)
+                break;
+            if (x > last) {
+                /* only the blank tail changed */
+                emit_erase(out, y, x, &cur, &have_style);
+                break;
             }
-            put_utf8(out, c->cp);
+            /* start on the left half of a wide character */
+            x0 = (x > 0 && (row[x].cp == 0 || prev[x].cp == 0)) ? x - 1 : x;
+            /* extend over short unchanged gaps */
+            x1 = x;
+            for (gap = 0, x = x + 1; x <= last && gap <= RUN_GAP; x++) {
+                if (same_cell(&row[x], &prev[x])) {
+                    gap++;
+                } else {
+                    gap = 0;
+                    x1 = x;
+                }
+            }
+            /* end after the right half of a wide character */
+            if (x1 + 1 < g_w && row[x1 + 1].cp == 0)
+                x1++;
+            emit_cells(out, row, y, x0, x1, &cur, &have_style);
+            x = x1 + 1;
         }
-        if (last < g_w - 1) {
-            if (!have_style || !same_style(&row[last + 1], cur))
-                term_buf_append(out, "\x1b[0m", 4);
-            term_buf_append(out, "\x1b[K", 3);
-        }
-
-        h = fnv1a(out->data + body, out->len - body);
-        if (g_valid && g_hash[y] == h)
-            out->len = start;       /* unchanged: drop it */
-        else
-            g_hash[y] = h;
+        memcpy(prev, row, (size_t)g_w * sizeof *row);
     }
     g_valid = 1;
 }

@@ -50,9 +50,10 @@ static double mem_used_kb(const meminfo_t *m)
  * Tasks: processes and threads, never mixed. In thread mode the snapshot
  * has one entry per thread (tgid = owner process); otherwise the thread
  * count is the sum of each process's nthreads. "running" counts what the
- * list shows (threads in thread mode).
+ * list shows (threads in thread mode). Higher levels are shorter, for
+ * narrow screens: 1 drops the unreadable count, 2 "running", 3 threads.
  */
-static void tasks_text(const snapshot_t *s, char *buf, size_t n)
+static void tasks_text(const snapshot_t *s, int level, char *buf, size_t n)
 {
     size_t i, nproc = 0;
     unsigned long long nthr = 0;
@@ -69,8 +70,14 @@ static void tasks_text(const snapshot_t *s, char *buf, size_t n)
             nthr += s->procs[i].nthreads > 0 ? (unsigned)s->procs[i].nthreads
                                               : 1u;
     }
-    len = snprintf(buf, n, "%zu, %llu thr; %d running", nproc, nthr, s->nrun);
-    if (len > 0 && (size_t)len < n && s->ndenied > 0)
+    if (level >= 3)
+        len = snprintf(buf, n, "%zu", nproc);
+    else if (level == 2)
+        len = snprintf(buf, n, "%zu, %llu thr", nproc, nthr);
+    else
+        len = snprintf(buf, n, "%zu, %llu thr; %d running", nproc, nthr,
+                       s->nrun);
+    if (level == 0 && len > 0 && (size_t)len < n && s->ndenied > 0)
         snprintf(buf + len, n - (size_t)len, "; %d unreadable", s->ndenied);
 }
 
@@ -96,15 +103,21 @@ static void header_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
 
     ok = put_item(&x, y, xmax, "", "mtop", ROLE_TITLE);
     if (ok) ok = put_item(&x, y, xmax, "", a, ROLE_VALUE);
-    if (ok && nostat)
-        ok = put_item(&x, y, xmax, "", "(system stats unavailable)",
-                      ROLE_DIM);
+    if (ok && nostat &&
+        !put_item(&x, y, xmax, "", "(system stats unavailable)", ROLE_DIM))
+        ok = put_item(&x, y, xmax, "", "(no stats)", ROLE_DIM);
     fmt_uptime_short(b, sizeof b, s->uptime);
     if (ok && !nostat) ok = put_item(&x, y, xmax, "up", b, ROLE_VALUE);
     snprintf(buf, sizeof buf, "%.2f %.2f %.2f", s->load[0], s->load[1], s->load[2]);
     if (ok && !nostat) ok = put_item(&x, y, xmax, "load", buf, ROLE_VALUE);
-    tasks_text(s, buf, sizeof buf);
-    if (ok) ok = put_item(&x, y, xmax, "tasks", buf, ROLE_VALUE);
+    if (ok) {
+        int level;
+
+        for (ok = 0, level = 0; !ok && level <= 3; level++) {
+            tasks_text(s, level, buf, sizeof buf);
+            ok = put_item(&x, y, xmax, "tasks", buf, ROLE_VALUE);
+        }
+    }
     if (ok && s->nzomb > 0) {
         snprintf(buf, sizeof buf, "%d", s->nzomb);
         ok = put_item(&x, y, xmax, "zombie", buf, ROLE_STATE_BAD);

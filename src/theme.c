@@ -642,3 +642,58 @@ void theme_sgr(term_buf_t *b, style_t st)
     }
     term_buf_append(b, "m", 1);
 }
+
+/*
+ * Only what differs from the terminal's current style: a new colour is
+ * just its own parameter, and back to the default colour is 39 / 49.
+ * Taking an attribute away needs a reset, so that case (and anything the
+ * 8/16-colour mapping ties together) falls back to theme_sgr().
+ */
+void theme_sgr_from(term_buf_t *b, style_t from, style_t to)
+{
+    size_t start;
+
+    if (from.attr & ~to.attr) {
+        theme_sgr(b, to);
+        return;
+    }
+    if (from.fg == to.fg && from.bg == to.bg && from.attr == to.attr)
+        return;
+    /* the 8/16 fg mapping depends on the background being the default */
+    if ((g_level == LEVEL_8 || g_level == LEVEL_16) &&
+        (from.bg == COLOR_DEFAULT) != (to.bg == COLOR_DEFAULT) &&
+        to.fg != COLOR_DEFAULT && from.fg == to.fg) {
+        theme_sgr(b, to);
+        return;
+    }
+    term_buf_append(b, "\x1b[", 2);
+    start = b->len;
+    if ((to.attr & ~from.attr) & ATTR_BOLD)
+        term_buf_append(b, ";1", 2);
+    if ((to.attr & ~from.attr) & ATTR_DIM)
+        term_buf_append(b, ";2", 2);
+    if ((to.attr & ~from.attr) & ATTR_REVERSE)
+        term_buf_append(b, ";7", 2);
+    if (g_level != LEVEL_NONE) {
+        if (from.fg != to.fg) {
+            if (to.fg == COLOR_DEFAULT)
+                term_buf_append(b, ";39", 3);
+            else
+                put_color(b, to.fg, 1, to.bg == COLOR_DEFAULT);
+        }
+        if (from.bg != to.bg) {
+            if (to.bg == COLOR_DEFAULT)
+                term_buf_append(b, ";49", 3);
+            else
+                put_color(b, to.bg, 0, 0);
+        }
+    }
+    if (b->len == start) {          /* only colours changed, and no colour */
+        b->len -= 2;
+        return;
+    }
+    /* drop the first ';': an empty first parameter would mean reset */
+    memmove(b->data + start, b->data + start + 1, b->len - start - 1);
+    b->len--;
+    term_buf_append(b, "m", 1);
+}

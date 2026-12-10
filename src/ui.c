@@ -848,20 +848,44 @@ static void draw_batch(const snapshot_t *s)
 /* drawing helpers                                                     */
 /* ------------------------------------------------------------------ */
 
-/* Below the minimum: one centered message instead of a clipped mess. */
+/* The first of the candidates that fits in w cells, or NULL. */
+static const char *fit_text(const char *const *c, int n, int w)
+{
+    int i;
+
+    for (i = 0; i < n; i++)
+        if (c[i][0] && cv_text_width(c[i]) <= w)
+            return c[i];
+    return NULL;
+}
+
+/* Below the minimum: a centered message instead of a clipped mess, as
+ * long as it fits ("terminal too small", then the size and the minimum). */
 static void draw_too_small(void)
 {
-    char msg[64];
-    int len, x;
+    char sz[3][48];
+    const char *const what[] = { "terminal too small", "too small",
+                                 "small" };
+    const char *const size[] = { sz[0], sz[1], sz[2] };
+    const char *l1, *l2;
+    style_t st = theme_style(ROLE_DEFAULT);
+    int y;
 
-    snprintf(msg, sizeof msg, "terminal too small (%dx%d)", g_cols, g_rows);
-    len = (int)strlen(msg);
-    if (len > g_cols) {
-        snprintf(msg, sizeof msg, "%dx%d", g_cols, g_rows);
-        len = (int)strlen(msg);
+    snprintf(sz[0], sizeof sz[0], "%dx%d, needs %dx%d", g_cols, g_rows,
+             UI_MIN_COLS, UI_MIN_ROWS);
+    snprintf(sz[1], sizeof sz[1], "%dx%d", g_cols, g_rows);
+    sz[2][0] = '\0';
+    l1 = fit_text(what, 3, g_cols);
+    l2 = g_rows >= 2 ? fit_text(size, 3, g_cols) : NULL;
+    if (!l1 && !l2)
+        return;
+    y = (g_rows - (l1 && l2 ? 2 : 1)) / 2;
+    if (l1) {
+        cv_text((g_cols - cv_text_width(l1)) / 2, y++, g_cols, l1, st);
     }
-    x = len < g_cols ? (g_cols - len) / 2 : 0;
-    cv_text(x, g_rows / 2, g_cols - x, msg, theme_style(ROLE_DEFAULT));
+    if (l2)
+        cv_text((g_cols - cv_text_width(l2)) / 2, y, g_cols, l2,
+                theme_style(ROLE_DIM));
 }
 
 /* A bordered box with a title; the inside is cleared. */
