@@ -199,9 +199,31 @@ static size_t fmt_pid(char *buf, int pid)
 }
 
 /*
+ * Processes listed in /proc whose stat/statm/status could not be read for
+ * permission reasons during the current scan (hidepid, container). The
+ * counter is per scan and copied into snapshot_t.ndenied.
+ */
+static int g_scanning;
+static int g_scan_denied;
+
+int proc_scan_denied(void)
+{
+    return g_scan_denied;
+}
+
+static int permission_error(void)
+{
+    return errno == EACCES || errno == EPERM;
+}
+
+/*
  * Read one process. All files are opened relative to the cached proc root
  * descriptor, and each one is a single openat()+read()+close(). statm is only
  * touched when SHR is requested because VIRT and RES already come from stat.
+ *
+ * A process that vanishes (or a file that is empty/truncated) makes this
+ * fail; the caller drops the row rather than mixing fields from a different
+ * read. Permission errors are counted once per process in the scan.
  */
 static int read_proc_at(int pid, const char *name, size_t namelen,
                         proc_t *p, unsigned need)
@@ -209,7 +231,8 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
     char rel[64], buf[8192];
     unsigned long long rss_pages = 0;
     unsigned long long page_size = (unsigned long long)sysconst()->page_size;
-    int rootfd;
+    int rootfd, denied = 0;
+    ssize_t n;
 
     if (namelen + sizeof "/status" > sizeof rel)
         return -1;
@@ -227,20 +250,28 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
 
     memcpy(rel, name, namelen);
     memcpy(rel + namelen, "/stat", sizeof "/stat");
-    if (slurp_at(rootfd, rel, buf, sizeof buf) <= 0)
-        return -1;
+    n = slurp_at(rootfd, rel, buf, sizeof buf);
+    if (n <= 0) {
+        if (n < 0 && permission_error())
+            denied = 1;
+        goto fail;
+    }
     if (parse_stat(buf, p, &rss_pages) != 0)
-        return -1;
+        goto fail;
     p->rss = rss_pages * page_size;
 
     if (need & PROC_NEED_SHR) {
         unsigned long long size_pages = 0, res_pages = 0, shr_pages = 0;
 
         memcpy(rel + namelen, "/statm", sizeof "/statm");
-        if (slurp_at(rootfd, rel, buf, sizeof buf) <= 0)
-            return -1;
+        n = slurp_at(rootfd, rel, buf, sizeof buf);
+        if (n <= 0) {
+            if (n < 0 && permission_error())
+                denied = 1;
+            goto fail;
+        }
         if (parse_statm(buf, &size_pages, &res_pages, &shr_pages) != 0)
-            return -1;
+            goto fail;
         if (!p->vsize)
             p->vsize = size_pages * page_size;
         p->rss = res_pages * page_size;
@@ -260,7 +291,7 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
     if (need & PROC_NEED_FDS)
         p->nfds = proc_count_fds(pid);
     if (need & PROC_NEED_CGROUP)
-        (void)cgroup_get(pid, p->starttime);
+        (void)cgroup_get_full(pid, p->starttime);
 
     if (proc_root_is_procfs()) {
         struct stat st;
@@ -270,8 +301,11 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
          * single fstatat() replaces reading (and the kernel formatting) the
          * whole status file.
          */
-        if (fstatat(rootfd, name, &st, 0) != 0)
-            return -1;
+        if (fstatat(rootfd, name, &st, 0) != 0) {
+            if (permission_error())
+                denied = 1;
+            goto fail;
+        }
         p->uid = st.st_uid;
     } else {
         /*
@@ -281,17 +315,27 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
          * roots are for tests, not for the hot path.
          */
         memcpy(rel + namelen, "/status", sizeof "/status");
-        if (slurp_at(rootfd, rel, buf, sizeof buf) > 0) {
+        n = slurp_at(rootfd, rel, buf, sizeof buf);
+        if (n > 0) {
             char *u = strstr(buf, "Uid:");
             if (u) {
                 unsigned uid = 0;
                 if (sscanf(u, "Uid: %u", &uid) == 1)
                     p->uid = (uid_t)uid;
             }
+        } else if (n < 0 && permission_error()) {
+            denied = 1;
         }
     }
 
+    if (denied && g_scanning)
+        g_scan_denied++;
     return 0;
+
+fail:
+    if (denied && g_scanning)
+        g_scan_denied++;
+    return -1;
 }
 
 /* Private task reader: stat only, owner identity and shared memory are
@@ -476,14 +520,20 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
 
     l->n = 0;
     *nrun = *nsleep = *nstop = *nzomb = 0;
-    if (rootfd < 0)
+    g_scan_denied = 0;
+    g_scanning = 1;
+    if (rootfd < 0) {
+        g_scanning = 0;
         return -1;
+    }
 
     /* A fresh descriptor per scan: procfs directory offsets do not need to be
      * trusted across frames, and it is one syscall. */
     fd = openat(rootfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
+    if (fd < 0) {
+        g_scanning = 0;
         return -1;
+    }
 
     for (;;) {
         long nread = syscall(SYS_getdents64, fd, buf, sizeof buf);
@@ -493,6 +543,7 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
             if (errno == EINTR)
                 continue;
             close(fd);
+            g_scanning = 0;
             return -1;
         }
         if (nread == 0)
@@ -523,6 +574,7 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
             if (((need & PROC_NEED_THREADS) ? append_tasks(l, &p, need) : append_proc(l, &p)) !=
                 0) {
                 close(fd);
+                g_scanning = 0;
                 return 0;
             }
 
@@ -535,6 +587,7 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
         }
     }
     close(fd);
+    g_scanning = 0;
     return 0;
 }
 

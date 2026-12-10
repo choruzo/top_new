@@ -125,6 +125,13 @@ int scan_procs_ex(proc_list_t *l, int *nrun, int *nsleep, int *nstop,
                   int *nzomb, unsigned need);
 
 /*
+ * Number of processes the last scan_procs_ex() found but could not read
+ * because stat/statm/status answered EACCES or EPERM (hidepid, containers
+ * without permission). Reset at the start of every scan.
+ */
+int proc_scan_denied(void);
+
+/*
  * Compute pcpu and pmem for every entry in l.
  *
  *   dt            total system jiffies since the previous frame (0 = none)

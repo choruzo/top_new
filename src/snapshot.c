@@ -6,8 +6,12 @@
 
 #include "snapshot.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "cmdline.h"
 #include "procinfo.h"
@@ -38,6 +42,96 @@ static int g_have_core_prev;
 static cpu_core_t *g_cores;
 static int g_cap_cores;
 
+/*
+ * /proc restrictions. The mount options and the readability of /proc/stat
+ * and /proc/meminfo are checked once at startup and then rarely (every 30 s
+ * or when the proc root changes), never per process or per frame. Fixture
+ * roots can provide "mounts" or "self/mountinfo" like a real procfs.
+ */
+#define RESTRICT_RECHECK 30.0
+
+static char g_restrict_root[MTOP_PATH_MAX];
+static double g_restrict_at = -1e9;
+static int g_restrict_bits;
+
+/* A mount line for /proc with hidepid=1/2/invisible/noaccess. */
+static int mount_line_hidepid(const char *line)
+{
+    const char *mount = strstr(line, " /proc ");
+    const char *h;
+
+    if (!mount)
+        return 0;
+    h = strstr(mount, "hidepid=");
+    if (!h)
+        return 0;
+    h += sizeof "hidepid=" - 1;
+    if (h[0] == '0' && (h[1] == ',' || h[1] == ' ' || h[1] == '\0'))
+        return 0;
+    return h[0] == '1' || h[0] == '2' || !strncmp(h, "invisible", 9) ||
+           !strncmp(h, "noaccess", 8);
+}
+
+static int mounts_restricted(void)
+{
+    static char buf[65536];
+    static const char *const rels[] = { "self/mountinfo", "mounts" };
+    size_t r;
+
+    for (r = 0; r < sizeof rels / sizeof rels[0]; r++) {
+        ssize_t n = slurp_at(proc_root_fd(), rels[r], buf, sizeof buf);
+        char *line;
+
+        if (n <= 0)
+            continue;
+        for (line = buf; line && *line; ) {
+            char *nl = strchr(line, '\n');
+
+            if (nl)
+                *nl = '\0';
+            if (mount_line_hidepid(line))
+                return 1;
+            line = nl ? nl + 1 : NULL;
+        }
+    }
+    return 0;
+}
+
+static int unreadable(const char *rel)
+{
+    int fd = openat(proc_root_fd(), rel, O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0)
+        return 1;
+    close(fd);
+    return 0;
+}
+
+static int detect_restricted(void)
+{
+    int bits = 0;
+
+    if (mounts_restricted())
+        bits |= SNAP_RESTRICT_HIDEPID;
+    if (unreadable("stat") || unreadable("meminfo"))
+        bits |= SNAP_RESTRICT_NOSTAT;
+    return bits;
+}
+
+static void refresh_restricted(snapshot_t *s)
+{
+    const char *root = proc_root();
+    double now = mono();
+
+    if (!g_restrict_root[0] || strcmp(g_restrict_root, root) != 0 ||
+        !(now - g_restrict_at < RESTRICT_RECHECK) || g_restrict_at < 0.0) {
+        snprintf(g_restrict_root, sizeof g_restrict_root, "%s", root);
+        g_restrict_at = now;
+        g_restrict_bits = detect_restricted();
+    }
+    s->restricted = g_restrict_bits;
+}
+
 void snapshot_init(snapshot_t *s)
 {
     memset(s, 0, sizeof *s);
@@ -45,11 +139,17 @@ void snapshot_init(snapshot_t *s)
     proc_state_init(&g_proc);
     proc_list_init(&g_list);
     cpu_lines_init(&g_stat_lines);
+    g_restrict_root[0] = '\0';
+    g_restrict_at = -1e9;
+    g_restrict_bits = 0;
     s->ncpu = (int)sysconst()->ncpu;
 }
 
 void snapshot_free(snapshot_t *s)
 {
+    g_restrict_root[0] = '\0';
+    g_restrict_at = -1e9;
+    g_restrict_bits = 0;
     cgroup_free();
     proc_list_free(&g_list);
     proc_state_free(&g_proc);
@@ -178,7 +278,9 @@ void snapshot_refresh(snapshot_t *s, int sort_key)
 void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
 {
     unsigned long long dt = 0;
+    unsigned frame_need = need;
 
+    refresh_restricted(s);
     sysinfo_refresh_lines(&g_sys, &s->mem, s->load, &s->uptime, s->cpu_pct,
                           &dt, &g_stat_lines);
     snapshot_update_cores(s);
@@ -200,6 +302,8 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
     }
 
     scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);
+    s->ndenied = proc_scan_denied();
+    s->need = frame_need;
     /* One command-line cache sweep per frame, tied to this frame's processes. */
     cmdline_gc(g_list.items, g_list.n);
     cgroup_gc(g_list.items, g_list.n);

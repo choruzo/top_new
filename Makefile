@@ -30,8 +30,10 @@ UNIT_CFLAGS := $(CFLAGS) -Isrc
 UNIT_DIR := build/unit
 endif
 UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
-             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_procinfo $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
-             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
+             $(UNIT_DIR)/test_proc $(UNIT_DIR)/test_procinfo $(UNIT_DIR)/test_robust \
+             $(UNIT_DIR)/test_cmdline $(UNIT_DIR)/test_util \
+             $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_view $(UNIT_DIR)/test_snapshot \
+             $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
              $(UNIT_DIR)/test_layout
 UNIT_HDRS := $(wildcard src/*.h)
@@ -77,6 +79,18 @@ $(UNIT_DIR)/test_cmdline: tests/unit/test_cmdline.c src/cmdline.c src/util.c $(U
 $(UNIT_DIR)/test_util: tests/unit/test_util.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_util.c src/util.c
+
+$(UNIT_DIR)/test_robust: tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c
+
+$(UNIT_DIR)/test_view: tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c
+
+$(UNIT_DIR)/test_snapshot: tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/util.c
 
 $(UNIT_DIR)/test_tree: tests/unit/test_tree.c src/tree.c src/view.c src/watch.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)

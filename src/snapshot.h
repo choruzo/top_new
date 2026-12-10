@@ -39,6 +39,10 @@ typedef struct {
      * other users' processes): SNAP_RESTRICT_* bits, 0 = full view. */
     int restricted;
     int ndenied;                /* processes seen but unreadable this frame */
+    /* PROC_NEED_* the frame was collected with, so machine-readable output
+     * knows which optional fields actually hold data (never guess from the
+     * columns, which may have changed after collection). */
+    unsigned need;
 } snapshot_t;
 
 enum {
