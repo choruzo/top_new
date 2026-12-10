@@ -191,8 +191,8 @@ void ui_message(const char *fmt, ...)
 
 int ui_tree_mode(void)
 {
-    /* tree.c links a row to its ppid; threads would need their tgid */
-    return g_tree && !g_threads;
+    /* with threads, tree.c hangs each thread under its process (tgid) */
+    return g_tree;
 }
 
 int ui_threads_mode(void)
@@ -766,8 +766,10 @@ static void draw_batch(const snapshot_t *s)
              "mtop - %s up %s,  load average: %.2f, %.2f, %.2f",
              tbuf, upbuf, s->load[0], s->load[1], s->load[2]);
     batch_line(line);
+    /* like top -H: in thread mode the counts are threads */
     snprintf(line, sizeof line,
-             "Tasks: %zu total, %d running, %d sleeping, %d stopped, %d zombie",
+             "%s: %zu total, %d running, %d sleeping, %d stopped, %d zombie",
+             g_threads ? "Threads" : "Tasks",
              s->nprocs, s->nrun, s->nsleep, s->nstop, s->nzomb);
     batch_line(line);
     snprintf(line, sizeof line,
@@ -791,6 +793,16 @@ static void draw_batch(const snapshot_t *s)
              (double)(s->mem.swap_total - s->mem.swap_free) / 1024.0,
              (double)s->mem.avail / 1024.0);
     batch_line(line);
+    /* only when /proc hides something, so the usual output is unchanged */
+    if (s->restricted & SNAP_RESTRICT_HIDEPID)
+        batch_line("Note: /proc hidepid: only your processes are visible");
+    if (s->restricted & SNAP_RESTRICT_NOSTAT)
+        batch_line("Note: system stats unavailable (/proc/stat or meminfo)");
+    if (s->ndenied > 0) {
+        snprintf(line, sizeof line, "Note: %d process%s could not be read",
+                 s->ndenied, s->ndenied == 1 ? "" : "es");
+        batch_line(line);
+    }
     batch_line("");
 
     len = 0;
@@ -2494,12 +2506,9 @@ static int toggle_threads(const snapshot_t *s)
                 p->sel_pid = q->tgid;
         }
     g_threads = !g_threads;
-    if (g_threads)
-        ui_message(g_tree ? "one row per thread (no tree view with threads)"
-                          : "one row per thread");
-    else
-        ui_message(g_tree ? "one row per process (tree view again)"
-                          : "one row per process");
+    ui_message(g_threads ? (g_tree ? "one row per thread (under its process)"
+                                   : "one row per thread")
+                         : "one row per process");
     return UI_REQ_REFRESH;
 }
 
@@ -2524,11 +2533,6 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
     case A_PANEL:       return panel_key(s, key);
     case A_PROC:        return proc_action(s, key);
     case A_TREE:
-        if (g_threads) {
-            ui_message("no tree view while threads are shown (H shows "
-                       "processes again)");
-            break;
-        }
         g_tree = !g_tree;
         refilter(s);
         ui_message(g_tree ? "tree view (Left / Right collapse and expand)"
@@ -3225,10 +3229,6 @@ int ui_option_change(const snapshot_t *s, int opt, int dir, double *delay)
         set_delay(delay, *delay + (dir < 0 ? -0.5 : 0.5));
         break;
     case OPT_TREE:
-        if (g_threads) {
-            ui_message("no tree view while threads are shown");
-            break;
-        }
         g_tree = !g_tree;
         refilter(s);
         break;

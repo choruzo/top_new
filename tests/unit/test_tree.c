@@ -158,6 +158,32 @@ int main(void)
     check(tree_row(2)->depth == 2 && tree_row(3)->depth == 2 &&
           tree_row(5)->depth == 2, "cont: siblings share depth");
 
+    /* --- thread mode: threads hang under their process (tgid), before
+     * its child processes, even when the sort puts them elsewhere ------ */
+    memset(ps, 0, sizeof ps);
+    /* thread entries carry the process's ppid, as task/<tid>/stat does */
+    ps[0].pid = 21; ps[0].tgid = 20; ps[0].ppid = 1; ps[0].starttime = 210;
+    ps[1].pid = 1;  ps[1].tgid = 1;  ps[1].ppid = 0; ps[1].starttime = 100;
+    ps[2].pid = 30; ps[2].tgid = 30; ps[2].ppid = 20; ps[2].starttime = 300;
+    ps[3].pid = 20; ps[3].tgid = 20; ps[3].ppid = 1; ps[3].starttime = 200;
+    ps[4].pid = 22; ps[4].tgid = 20; ps[4].ppid = 1; ps[4].starttime = 220;
+    ps[5].pid = 99; ps[5].tgid = 98; ps[5].ppid = 1; ps[5].starttime = 990;
+    s.procs = ps;
+    s.nprocs = 6;
+    view_build(&s);
+    tree_build(&s);
+    check(tree_count() == 6, "threads: every entry appears once");
+    check(row_pid(&s, 0) == 1, "threads: init is the root");
+    check(row_pid(&s, 1) == 20, "threads: process under its parent");
+    check(row_pid(&s, 2) == 21 && row_pid(&s, 3) == 22,
+          "threads: threads first under their process, in view order");
+    check(row_pid(&s, 4) == 30, "threads: child process after the threads");
+    check(tree_row(2)->depth == 2 && tree_row(4)->depth == 2,
+          "threads: threads and children share a depth");
+    check(row_pid(&s, 5) == 99 && tree_row(5)->depth == 1,
+          "threads: a thread whose process is filtered out uses its ppid");
+    check(tree_row(1)->has_kids, "threads: the process has kids");
+
     tree_free();
     view_free();
 

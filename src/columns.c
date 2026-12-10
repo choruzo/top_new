@@ -110,9 +110,21 @@ static int f_thr(const proc_t *p, char *b, size_t n)
     return p->nthreads <= 1 ? ROLE_DIM : ROLE_DEFAULT;
 }
 
+/*
+ * The command text. In thread mode the command line belongs to the whole
+ * process, so only its main thread (pid == tgid) shows it; every other
+ * thread shows its own name (comm), as htop does.
+ */
+static const char *command_text(const proc_t *p, char *b, size_t n)
+{
+    if (view_cmdline() && p->tgid > 0 && p->tgid != p->pid)
+        return p->comm;
+    return view_command(p, b, n);
+}
+
 static int f_command(const proc_t *p, char *b, size_t n)
 {
-    const char *t = view_command(p, b, n);
+    const char *t = command_text(p, b, n);
 
     if (t != b)
         snprintf(b, n, "%s", t);
@@ -574,7 +586,7 @@ int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n)
         return 1;
     }
     if (strcmp(id, "command") == 0) {
-        const char *t = view_command(p, buf, n);
+        const char *t = command_text(p, buf, n);
 
         if (t != buf)
             snprintf(buf, n, "%s", t);
