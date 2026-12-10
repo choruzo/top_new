@@ -80,7 +80,10 @@ usuario sin privilegios en archlinux, con base-devel instalado. Ejecuta
 con alpine-sdk y una clave de `abuild-keygen -an`. Para verificar el índice
 y la instalación, copia su clave pública a `/etc/apk/keys/` **dentro del
 contenedor de prueba** antes de construir. Las funciones check ejecutan
-`make test` y ambas recetas usan `make PREFIX=/usr DESTDIR=... install`.
+`make test` y ambas recetas usan `make PREFIX=/usr DESTDIR=... install`. La
+imagen archlinux excluye manuales mediante NoExtract en pacman.conf; para
+comprobar el manual instalado, retira esas líneas solo dentro del contenedor
+desechable antes de instalar.
 
 La licencia es Apache-2.0, copyright 2026 Javi_1. LICENSE se incluye en el
 tarball y se instala junto al paquete; el copyright Debian referencia
