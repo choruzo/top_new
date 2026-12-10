@@ -149,7 +149,12 @@ static void json_rate(FILE *f, double v)
 
 void output_json(FILE *f, const snapshot_t *s)
 {
-    unsigned need = columns_need_all();
+    /*
+     * Optional fields are emitted only for data this frame really asked for.
+     * The columns may have changed after collection (a resize, the setup
+     * screen), so columns_need_all() is not the truth here; s->need is.
+     */
+    unsigned need = s->need;
     size_t i, n = view_count();
     int c;
 
@@ -213,13 +218,13 @@ void output_json(FILE *f, const snapshot_t *s)
         }
         fprintf(f,
                 ",\"pri\":%ld,\"nice\":%ld,\"threads\":%d,"
-                "\"virt\":%llu,\"res\":%llu,\"shr\":",
+                "\"virt\":%llu,\"res\":%llu",
                 p->priority, p->nice, p->nthreads,
                 p->vsize, p->rss);
-        if (need & PROC_NEED_SHR)
+        if (need & PROC_NEED_SHR) {
+            fputs(",\"shr\":", f);
             json_bytes(f, p->shr);
-        else
-            fputs("null", f);
+        }
         fputs(",\"cpu\":", f);
         json_number(f, p->pcpu);
         fputs(",\"mem\":", f);

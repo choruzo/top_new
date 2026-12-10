@@ -132,7 +132,31 @@ static void arena_compact(void)
     g_arena_used = used;
 }
 
-const char *cgroup_get(int pid, unsigned long long starttime)
+/*
+ * Short display form: the last two components, without the leading '/'.
+ * The pointer is inside the full text, so it stays valid for as long as
+ * cgroup_get_full() would.
+ */
+static const char *short_of(const char *full)
+{
+    const char *p = full, *last, *prev;
+
+    if (!*p)
+        return p;
+    if (*p == '/')
+        p++;
+    if (!*p)
+        return full;            /* "/" keeps its only character */
+    last = strrchr(p, '/');
+    if (!last)
+        return p;               /* one component */
+    prev = last;
+    while (prev > p && prev[-1] != '/')
+        prev--;
+    return prev;
+}
+
+const char *cgroup_get_full(int pid, unsigned long long starttime)
 {
     char raw[4096], container[64];
     size_t len, slot, i;
@@ -164,24 +188,18 @@ const char *cgroup_get(int pid, unsigned long long starttime)
         }
         memcpy(raw, best, strlen(best) + 1);
     }
+    /* Keep a full, absolute path: the view filter compares it component by
+     * component (so "/a/b" does not match "/a/bc"). */
+    if (raw[0] && raw[0] != '/' && strlen(raw) + 1 < sizeof raw) {
+        memmove(raw + 1, raw, strlen(raw) + 1);
+        raw[0] = '/';
+    }
     len = strlen(raw);
     while (len > 1 && raw[len - 1] == '/')
         raw[--len] = 0;
-    {
-        char *last = strrchr(raw, '/'), *start = raw;
-        if (last && last > raw) {
-            char *p = last - 1;
-            while (p > raw && *p != '/')
-                p--;
-            start = *p == '/' ? p + 1 : p;
-        } else if (last && last[1])
-            start = last + 1;
-        len = strlen(start);
-        if (len >= CGROUP_TEXT_MAX)
-            len = CGROUP_TEXT_MAX - 1;
-        memmove(raw, start, len);
-        raw[len++] = 0;
-    }
+    if (len >= CGROUP_TEXT_MAX)
+        len = CGROUP_TEXT_MAX - 1;
+    raw[len] = 0;
 
     if (g_n >= CGROUP_MAX_ENTRIES)
         evict_lru();
@@ -194,21 +212,28 @@ const char *cgroup_get(int pid, unsigned long long starttime)
     }
     if (slot == CGROUP_MAX_ENTRIES)
         return "";
-    if (g_arena_used + len > CGROUP_ARENA_SIZE)
+    if (g_arena_used + len + 1 > CGROUP_ARENA_SIZE)
         return ""; /* bounded: show unknown, never grow */
 
     e = &g_ent[slot];
     e->pid = pid;
     e->starttime = starttime;
     e->off = g_arena_used;
-    e->len = (unsigned)len;
+    e->len = (unsigned)(len + 1);
     e->last_use = ++g_clock;
     e->seen = g_seen_gen;
-    memcpy(g_arena + g_arena_used, raw, len);
-    g_arena_used += len;
+    memcpy(g_arena + g_arena_used, raw, len + 1);
+    g_arena_used += len + 1;
     g_n++;
     hash_rebuild();
     return g_arena + e->off;
+}
+
+const char *cgroup_get(int pid, unsigned long long starttime)
+{
+    const char *full = cgroup_get_full(pid, starttime);
+
+    return full ? short_of(full) : "";
 }
 
 void cgroup_gc(const proc_t *procs, size_t n)

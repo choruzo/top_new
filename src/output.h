@@ -19,10 +19,16 @@
  *         "swap_total":B,"swap_free":B},
  *  "tasks":{"total":N,"running":N,"sleeping":N,"stopped":N,"zombie":N},
  *  "procs":[{"pid":..,"ppid":..,"user":"..","uid":..,"state":"S",
- *            "pri":..,"nice":..,"threads":..,"virt":B,"res":B,"shr":B|null,
+ *            "pri":..,"nice":..,"threads":..,"virt":B,"res":B,
  *            "cpu":..,"mem":..,"time":seconds,"start":seconds since boot,
  *            "comm":"..","cmdline":".."|null, ...extra fields that were
- *            collected (io_r/io_w B/s, fds, pss, swap, cgroup) or omitted}]}
+ *            collected or omitted}]}
+ *
+ * Optional fields appear only when that frame collected them: "shr" (the
+ * SHR column was active), "io_r"/"io_w" (I/O column), "fds", "pss"/"swap"
+ * (smaps) and "cgroup". A field that was collected but is unknown is null.
+ * The frame's needs live in snapshot_t.need; they are not re-derived from
+ * the columns, which may have changed after collection.
  *
  * Bytes are integers (B), percentages are numbers with one decimal,
  * strings are escaped per RFC 8259 (control chars as \u00XX, invalid UTF-8

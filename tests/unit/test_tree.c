@@ -107,6 +107,23 @@ int main(void)
     tree_build(&s);
     check(tree_count() == 5, "collapse: expand_all restores rows");
 
+    /* --- a parent hidden by the user filter leaves orphans at root --- */
+    memset(ps, 0, sizeof ps);
+    ps[0].pid = 1;  ps[0].ppid = 0; ps[0].uid = 0; ps[0].starttime = 110;
+    ps[1].pid = 2;  ps[1].ppid = 1; ps[1].uid = 1; ps[1].starttime = 111;
+    ps[2].pid = 3;  ps[2].ppid = 2; ps[2].uid = 1; ps[2].starttime = 112;
+    ps[3].pid = 4;  ps[3].ppid = 0; ps[3].uid = 1; ps[3].starttime = 113;
+    s.nprocs = 4;
+    view_set_user(1, 1);         /* pid 1 is invisible, like hidepid */
+    view_build(&s);
+    tree_build(&s);
+    check(tree_count() == 3, "hidepid: only visible processes in the tree");
+    check(row_pid(&s, 0) == 2 && tree_row(0)->depth == 0,
+          "hidepid: invisible parent makes the child a root");
+    check(row_pid(&s, 1) == 3 && tree_row(1)->depth == 1,
+          "hidepid: visible parent/child relation kept");
+    reset_view();
+
     /* --- a ppid cycle must not loop and visits each process once --- */
     memset(ps, 0, sizeof ps);
     ps[0].pid = 20; ps[0].ppid = 21; ps[0].starttime = 200;

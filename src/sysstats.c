@@ -28,6 +28,7 @@
 #define IO_BUF_SIZE 131072      /* one read of diskstats              */
 #define NET_BUF_SIZE 65536      /* one read of net/dev                */
 #define TEMP_REDISCOVER 30.0    /* seconds between hwmon rescans      */
+#define TEMP_PERIOD 2.0         /* seconds between sensor value reads */
 #define NET_OPER_PERIOD 5.0     /* seconds between operstate reads    */
 
 /* ------------------------------------------------------------------ */
@@ -595,7 +596,9 @@ typedef struct {
 static temp_prev_t *g_tprev;
 static int g_ntprev, g_captprev;
 static double g_temp_disc_at = -1e9;
+static double g_temp_read_at = -1e9;
 static int g_temp_need_discover = 1;
+static int g_temp_read_ok;
 
 static void temp_read_attr(const char *dir, const char *prefix, const char *attr,
                            double *out)
@@ -744,11 +747,23 @@ static int ensure_temps(sysstats_t *ss, int n)
 static void temp_refresh(sysstats_t *ss, double now)
 {
     int i;
+    int discover = g_temp_need_discover ||
+                   now - g_temp_disc_at >= TEMP_REDISCOVER;
 
-    if (g_temp_need_discover ||
-        now - g_temp_disc_at >= TEMP_REDISCOVER)
+    if (discover)
         temp_discover(now);
 
+    /*
+     * Reading every hwmon input costs about 11 ms on a laptop (one sysfs
+     * open+read per sensor), so it is done at most once every TEMP_PERIOD
+     * seconds. In between, ss->temps still holds the values of the previous
+     * read; a rediscovery forces an immediate read.
+     */
+    if (!discover && g_temp_read_ok && now - g_temp_read_at < TEMP_PERIOD)
+        return;
+
+    g_temp_read_at = now;
+    g_temp_read_ok = 0;
     ss->ntemps = 0;
     for (i = 0; i < g_ntprev; i++) {
         const temp_prev_t *t = &g_tprev[i];
@@ -777,6 +792,8 @@ static void temp_refresh(sysstats_t *ss, double now)
         ss->temps[ss->ntemps].crit = t->crit;
         ss->ntemps++;
     }
+    /* Zero sensors is a valid result too: carry it until the next read. */
+    g_temp_read_ok = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -957,7 +974,9 @@ static void reset_sources(void)
     g_tprev = NULL;
     g_ntprev = g_captprev = 0;
     g_temp_disc_at = -1e9;
+    g_temp_read_at = -1e9;
     g_temp_need_discover = 1;
+    g_temp_read_ok = 0;
     free(g_cghash);
     g_cghash = NULL;
     g_cghashcap = 0;

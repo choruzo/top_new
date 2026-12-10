@@ -7,6 +7,12 @@
  *
  * Arrays only grow; a steady state does not allocate. Rates are per second
  * against the previous refresh (-1 on the first one).
+ *
+ * Temperatures are expensive (one sysfs read per sensor, about 11 ms on a
+ * laptop), so they are re-read at most once every 2 seconds (SYS_TEMP_PERIOD
+ * in the .c file). Between reads the previous ss->temps values are kept, and
+ * a sensor appearing/disappearing forces a rediscovery and an immediate
+ * read.
  */
 #ifndef MTOP_SYSSTATS_H
 #define MTOP_SYSSTATS_H

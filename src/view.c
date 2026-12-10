@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "cmdline.h"
+#include "procinfo.h"
 #include "watch.h"
 
 static unsigned *g_idx;         /* indices into snapshot procs */
@@ -23,6 +24,8 @@ static uid_t g_user;
 static int g_hide_k;
 static int g_cmdline;
 static int g_only_watched;
+static char g_cgroup[VIEW_CGROUP_MAX];  /* as given, "" = off */
+static int g_cgroup_on;
 
 static unsigned char lower(unsigned char c)
 {
@@ -76,14 +79,89 @@ int view_cmdline(void)              { return g_cmdline; }
 void view_set_only_watched(int on)  { g_only_watched = on != 0; }
 int view_only_watched(void)         { return g_only_watched; }
 
-/* phase 8 stubs: the data agent implements the filter */
-void view_set_cgroup(const char *path) { (void)path; }
-const char *view_cgroup(void)          { return ""; }
-unsigned view_needs(void)              { return 0; }
+void view_set_cgroup(const char *path)
+{
+    snprintf(g_cgroup, sizeof g_cgroup, "%s", path ? path : "");
+    g_cgroup_on = g_cgroup[0] != '\0';
+}
+
+const char *view_cgroup(void) { return g_cgroup; }
+
+unsigned view_needs(void) { return g_cgroup_on ? PROC_NEED_CGROUP : 0; }
 
 int view_filtered(void)
 {
-    return g_nlen > 0 || g_user_on || g_hide_k || g_only_watched;
+    return g_nlen > 0 || g_user_on || g_hide_k || g_only_watched ||
+           g_cgroup_on;
+}
+
+/* path == want or path starts with want followed by a component boundary. */
+static int path_prefix(const char *path, const char *want, size_t wl)
+{
+    if (!wl)
+        return 1;
+    if (strncmp(path, want, wl) != 0)
+        return 0;
+    return path[wl] == '\0' || path[wl] == '/';
+}
+
+/* want appears in path at component boundaries (also as a suffix). */
+static int path_component(const char *path, const char *want, size_t wl)
+{
+    const char *p = path;
+
+    if (!wl)
+        return 1;
+    while ((p = strstr(p, want)) != NULL) {
+        if ((p == path || p[-1] == '/') &&
+            (p[wl] == '\0' || p[wl] == '/'))
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+/*
+ * Cgroup filter. An absolute path ("/a/b") is compared with the full cgroup
+ * path, so "/a/b" matches "/a/b" and "/a/b/c" but not "/a/bc". A path
+ * without a leading '/' is the short display form returned by cgroup_get()
+ * (what the cgroups panel and the UI pass); it matches the same short form
+ * and, because the short form only keeps two components, also a full path
+ * that contains it at component boundaries, so a child of a deep cgroup is
+ * still below its group. An unknown cgroup never matches.
+ */
+static int cgroup_matches(const proc_t *p)
+{
+    const char *want = g_cgroup;
+    const char *cg;
+    size_t wl;
+
+    if (!g_cgroup_on)
+        return 1;
+    while (*want == '/')
+        want++;
+    wl = strlen(want);
+    while (wl > 0 && want[wl - 1] == '/')
+        wl--;
+    if (g_cgroup[0] == '/') {
+        cg = cgroup_get_full(p->pid, p->starttime);
+        if (!cg || !*cg)
+            return 0;                   /* unknown cgroup */
+        while (*cg == '/')
+            cg++;
+        if (wl == 0)
+            return 1;                   /* "/" matches every known cgroup */
+        return path_prefix(cg, want, wl);
+    }
+    cg = cgroup_get(p->pid, p->starttime);
+    if (cg && path_prefix(cg, want, wl))
+        return 1;
+    cg = cgroup_get_full(p->pid, p->starttime);
+    if (!cg || !*cg)
+        return 0;
+    while (*cg == '/')
+        cg++;
+    return path_component(cg, want, wl);
 }
 
 /* One pass over hay: does it contain the needle (ASCII case folded)? */
@@ -110,6 +188,8 @@ static int matches(const proc_t *p)
     if (g_user_on && p->uid != g_user)
         return 0;
     if (g_hide_k && (p->flags & PROC_F_KTHREAD))
+        return 0;
+    if (!cgroup_matches(p))
         return 0;
     if (g_nlen == 0)
         return 1;

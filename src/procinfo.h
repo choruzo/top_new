@@ -104,6 +104,13 @@ void procinfo_close(procinfo_t *pi);
  * unknown. Valid until the next cgroup_gc().
  */
 const char *cgroup_get(int pid, unsigned long long starttime);
+/*
+ * Full cgroup path of the same cached entry (v2 path or the most specific
+ * v1 path, with its leading '/'), "" when unknown. Same lifetime rules as
+ * cgroup_get(). The cgroup view filter (view_set_cgroup with an absolute
+ * path) matches against this, so a deep "/a/b/c" is really below "/a/b".
+ */
+const char *cgroup_get_full(int pid, unsigned long long starttime);
 /* Drop entries of processes not in procs (call once per frame, like
  * cmdline_gc). */
 void cgroup_gc(const proc_t *procs, size_t n);
