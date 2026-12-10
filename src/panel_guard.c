@@ -436,13 +436,13 @@ static int guard_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
 static unsigned long hash_str(unsigned long h, const char *s)
 {
     while (*s)
-        h = (h ^ (unsigned char)*s++) * 1099511628211UL;
-    return (h ^ 0xffu) * 1099511628211UL;      /* field separator */
+        h = (h ^ (unsigned char)*s++) * (unsigned long)1099511628211ULL;
+    return (h ^ 0xffu) * (unsigned long)1099511628211ULL;      /* field separator */
 }
 
 unsigned long guard_panel_signature(double now)
 {
-    unsigned long h = 1469598103934665603UL;
+    unsigned long h = (unsigned long)1469598103934665603ULL; /* FNV-1a; truncated on 32-bit */
     int i, n = guard_count(), logc = guard_log_count(), running = 0, cpid;
     const char *sum = "";
     char num[64];
