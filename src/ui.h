@@ -72,6 +72,8 @@ int ui_render(void);
 
 /* Bytes of the last frame built by ui_draw() (for --bench-draw). */
 size_t ui_frame_bytes(void);
+/* The last frame itself (for tests): *n bytes, not NUL-terminated. */
+const char *ui_frame_data(size_t *n);
 
 /*
  * Handle one key (KEY_MOUSE: the event in term_mouse()). delay may be
@@ -104,6 +106,10 @@ double ui_redraw_due(void);
  * and rebuild the view if s is given (for --bench-draw).
  */
 void ui_set_filter(const snapshot_t *s, const char *text, int cmdline);
+
+/* Only the processes of a cgroup (and below; "" = all), as Enter in the
+ * cgroups panel would, rebuilding the view if s is given. */
+void ui_set_cgroup(const snapshot_t *s, const char *path);
 
 /* Tree view on or off as the t key would, rebuilding if s is given (for
  * --bench-draw). */

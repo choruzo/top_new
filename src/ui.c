@@ -191,8 +191,8 @@ void ui_message(const char *fmt, ...)
 
 int ui_tree_mode(void)
 {
-    /* tree.c links a row to its ppid; threads would need their tgid */
-    return g_tree && !g_threads;
+    /* with threads, tree.c hangs each thread under its process (tgid) */
+    return g_tree;
 }
 
 int ui_threads_mode(void)
@@ -482,6 +482,7 @@ void ui_init(int batch, int cols, int rows)
 
 void ui_free(void)
 {
+    g_last = NULL;              /* the caller frees the snapshot next */
     detail_hide();
     cv_free();
     term_buf_free(&g_out);
@@ -523,6 +524,12 @@ size_t ui_frame_bytes(void)
     return g_out.len;
 }
 
+const char *ui_frame_data(size_t *n)
+{
+    *n = g_out.len;
+    return g_out.data ? g_out.data : "";
+}
+
 /* Where the layout goes: the screen above the status line, or right of
  * the setup pane while it is open (w = 0 when the pane takes it all). */
 static rect_t layout_area(void)
@@ -544,6 +551,7 @@ unsigned ui_needs(void)
 
     if (g_threads)
         need |= PROC_NEED_THREADS;
+    need |= view_needs();       /* e.g. the cgroup filter */
     if (g_batch)
         return need | columns_need_all();
     layout_auto_watch(watch_count() > 0);
@@ -669,6 +677,13 @@ void ui_set_tree(const snapshot_t *s, int on)
         refilter(s);
 }
 
+void ui_set_cgroup(const snapshot_t *s, const char *path)
+{
+    view_set_cgroup(path);
+    if (s)
+        refilter(s);
+}
+
 void ui_set_filter(const snapshot_t *s, const char *text, int cmdline)
 {
     view_set_text(text);
@@ -758,8 +773,10 @@ static void draw_batch(const snapshot_t *s)
              "mtop - %s up %s,  load average: %.2f, %.2f, %.2f",
              tbuf, upbuf, s->load[0], s->load[1], s->load[2]);
     batch_line(line);
+    /* like top -H: in thread mode the counts are threads */
     snprintf(line, sizeof line,
-             "Tasks: %zu total, %d running, %d sleeping, %d stopped, %d zombie",
+             "%s: %zu total, %d running, %d sleeping, %d stopped, %d zombie",
+             g_threads ? "Threads" : "Tasks",
              s->nprocs, s->nrun, s->nsleep, s->nstop, s->nzomb);
     batch_line(line);
     snprintf(line, sizeof line,
@@ -783,6 +800,16 @@ static void draw_batch(const snapshot_t *s)
              (double)(s->mem.swap_total - s->mem.swap_free) / 1024.0,
              (double)s->mem.avail / 1024.0);
     batch_line(line);
+    /* only when /proc hides something, so the usual output is unchanged */
+    if (s->restricted & SNAP_RESTRICT_HIDEPID)
+        batch_line("Note: /proc hidepid: only your processes are visible");
+    if (s->restricted & SNAP_RESTRICT_NOSTAT)
+        batch_line("Note: system stats unavailable (/proc/stat or meminfo)");
+    if (s->ndenied > 0) {
+        snprintf(line, sizeof line, "Note: %d process%s could not be read",
+                 s->ndenied, s->ndenied == 1 ? "" : "es");
+        batch_line(line);
+    }
     batch_line("");
 
     len = 0;
@@ -828,20 +855,44 @@ static void draw_batch(const snapshot_t *s)
 /* drawing helpers                                                     */
 /* ------------------------------------------------------------------ */
 
-/* Below the minimum: one centered message instead of a clipped mess. */
+/* The first of the candidates that fits in w cells, or NULL. */
+static const char *fit_text(const char *const *c, int n, int w)
+{
+    int i;
+
+    for (i = 0; i < n; i++)
+        if (c[i][0] && cv_text_width(c[i]) <= w)
+            return c[i];
+    return NULL;
+}
+
+/* Below the minimum: a centered message instead of a clipped mess, as
+ * long as it fits ("terminal too small", then the size and the minimum). */
 static void draw_too_small(void)
 {
-    char msg[64];
-    int len, x;
+    char sz[3][48];
+    const char *const what[] = { "terminal too small", "too small",
+                                 "small" };
+    const char *const size[] = { sz[0], sz[1], sz[2] };
+    const char *l1, *l2;
+    style_t st = theme_style(ROLE_DEFAULT);
+    int y;
 
-    snprintf(msg, sizeof msg, "terminal too small (%dx%d)", g_cols, g_rows);
-    len = (int)strlen(msg);
-    if (len > g_cols) {
-        snprintf(msg, sizeof msg, "%dx%d", g_cols, g_rows);
-        len = (int)strlen(msg);
+    snprintf(sz[0], sizeof sz[0], "%dx%d, needs %dx%d", g_cols, g_rows,
+             UI_MIN_COLS, UI_MIN_ROWS);
+    snprintf(sz[1], sizeof sz[1], "%dx%d", g_cols, g_rows);
+    sz[2][0] = '\0';
+    l1 = fit_text(what, 3, g_cols);
+    l2 = g_rows >= 2 ? fit_text(size, 3, g_cols) : NULL;
+    if (!l1 && !l2)
+        return;
+    y = (g_rows - (l1 && l2 ? 2 : 1)) / 2;
+    if (l1) {
+        cv_text((g_cols - cv_text_width(l1)) / 2, y++, g_cols, l1, st);
     }
-    x = len < g_cols ? (g_cols - len) / 2 : 0;
-    cv_text(x, g_rows / 2, g_cols - x, msg, theme_style(ROLE_DEFAULT));
+    if (l2)
+        cv_text((g_cols - cv_text_width(l2)) / 2, y, g_cols, l2,
+                theme_style(ROLE_DIM));
 }
 
 /* A bordered box with a title; the inside is cleared. */
@@ -2486,12 +2537,9 @@ static int toggle_threads(const snapshot_t *s)
                 p->sel_pid = q->tgid;
         }
     g_threads = !g_threads;
-    if (g_threads)
-        ui_message(g_tree ? "one row per thread (no tree view with threads)"
-                          : "one row per thread");
-    else
-        ui_message(g_tree ? "one row per process (tree view again)"
-                          : "one row per process");
+    ui_message(g_threads ? (g_tree ? "one row per thread (under its process)"
+                                   : "one row per thread")
+                         : "one row per process");
     return UI_REQ_REFRESH;
 }
 
@@ -2516,11 +2564,6 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
     case A_PANEL:       return panel_key(s, key);
     case A_PROC:        return proc_action(s, key);
     case A_TREE:
-        if (g_threads) {
-            ui_message("no tree view while threads are shown (H shows "
-                       "processes again)");
-            break;
-        }
         g_tree = !g_tree;
         refilter(s);
         ui_message(g_tree ? "tree view (Left / Right collapse and expand)"
@@ -2585,6 +2628,10 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
             view_set_text("");
             refilter(s);
             ui_message("filter cleared");
+        } else if (view_cgroup()[0]) {
+            view_set_cgroup("");
+            refilter(s);
+            ui_message("cgroup filter cleared");
         } else if (view_user(NULL)) {
             view_set_user(0, 0);
             refilter(s);
@@ -3213,10 +3260,6 @@ int ui_option_change(const snapshot_t *s, int opt, int dir, double *delay)
         set_delay(delay, *delay + (dir < 0 ? -0.5 : 0.5));
         break;
     case OPT_TREE:
-        if (g_threads) {
-            ui_message("no tree view while threads are shown");
-            break;
-        }
         g_tree = !g_tree;
         refilter(s);
         break;

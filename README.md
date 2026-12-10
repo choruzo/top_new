@@ -56,9 +56,75 @@ Modo ASCII para la consola de Linux (`--ascii`).
 
 ![Modo ASCII](docs/screenshots/ascii.png)
 
+Hilos en árbol (`-H --tree`, con `c`): cada hilo cuelga de su proceso y
+lleva su propio nombre; solo el hilo principal muestra la línea de comandos.
+
+![Árbol de hilos](docs/screenshots/v1-thread-tree.png)
+
+`Enter` (o doble clic) en el panel `cgroups` filtra la lista por ese cgroup.
+
+![Filtro por cgroup](docs/screenshots/v1-cgroup-filter.png)
+
+Terminal de 60×20 y consola de Linux sin UTF-8 (`TERM=linux LANG=C`).
+
+![60x20](docs/screenshots/v1-narrow-60x20.png)
+![Consola de Linux](docs/screenshots/v1-linux-console-ascii.png)
+
 Las capturas salen de `tmux capture-pane -e` convertidas con
 `scripts/ansi2png.py` (Python 3 y Pillow; con `light` como quinto argumento
 simula una terminal de fondo claro).
+
+## Instalación
+
+Para Linux x86_64, aarch64 y ARMv7 hay binarios estáticos con musl en
+[las versiones publicadas](https://github.com/choruzo/top_new/releases).
+Descarga `mtop-linux-x86_64`, `mtop-linux-aarch64` o `mtop-linux-armv7`
+y `SHA256SUMS` de la misma versión. Comprueba el fichero descargado con
+`sha256sum --ignore-missing -c SHA256SUMS`, dale permiso de ejecución
+(`chmod +x mtop-linux-x86_64`) y ejecútalo o cópialo a tu `PATH`.
+No necesita bibliotecas compartidas.
+
+Para compilar desde el código fuente solo hacen falta un compilador C11
+y `make` en Linux:
+
+```sh
+make
+make install PREFIX=~/.local   # ~/.local/bin/mtop y ~/.local/share/man/man1/mtop.1
+# Instalación de sistema (con permisos sobre /usr/local):
+make install                  # PREFIX=/usr/local por defecto
+make uninstall PREFIX=~/.local
+```
+
+Añade `~/.local/bin` al `PATH` si tu distribución no lo incluye.
+`BINDIR` y `MANDIR` permiten cambiar los destinos; `DESTDIR` prepara una
+raíz de empaquetado sin cambiar el prefijo final:
+`make install PREFIX=/usr DESTDIR="$PWD/build/package"`.
+La documentación instalada se consulta con `man mtop`.
+
+También hay paquetes `.deb` en las versiones publicadas (`dpkg -i
+mtop_<versión>_amd64.deb`, con permisos de administración). Para construirlos:
+
+```sh
+make deb                      # estático; requiere Docker, dpkg-deb y readelf
+BINARY=./mtop make deb         # nativo; además requiere dpkg-shlibdeps
+cd packaging/arch && makepkg -si
+# En Alpine, con abuild configurado y como usuario del grupo abuild:
+cd packaging/alpine && abuild checksum && abuild -r
+```
+
+`packaging/arch/PKGBUILD` y `packaging/alpine/APKBUILD` descargan el tarball
+de la etiqueta de versión. Las recetas apuntan a v1.0; hasta publicarla,
+se puede usar un tarball local para probarlas. El checksum `SKIP` de Arch debe
+sustituirse por el de la publicación; `abuild checksum` genera el de Alpine
+antes de construir. Guarda esos checksums al distribuir las recetas.
+
+`make static ARCH=aarch64` compila con Zig/musl en un contenedor Alpine
+nativo, sin registrar binfmt en el host, y prueba el binario con QEMU en
+modo usuario dentro del contenedor. Acepta `x86_64` (por defecto), `aarch64`
+y `armv7`. `make dist` genera los tres binarios, el tarball del árbol de
+trabajo seguido por Git y `SHA256SUMS` en `build/dist/`. Estas tareas de
+distribución requieren Docker, Git, tar y sha256sum; no son requisitos para
+compilar y usar mtop de forma normal.
 
 ## Compilar y ejecutar
 
@@ -336,11 +402,11 @@ Lista de procesos:
 | `I` | invertir el orden |
 | `P` / `M` / `T` / `N` | ordenar por CPU / memoria / tiempo / PID |
 | `/` | filtrar por nombre (y por línea de comandos si `c` está activo) |
-| `Esc` | quitar el filtro de texto; si no hay, el de usuario |
+| `Esc` | quitar un filtro: primero el de texto, luego el de cgroup y luego el de usuario |
 | `u` | menú de usuarios: solo los procesos de uno |
-| `c` | alternar nombre (`comm`) y línea de comandos completa |
+| `c` | alternar nombre (`comm`) y línea de comandos completa (con hilos, solo el hilo principal lleva la línea de comandos; los demás, su propio nombre) |
 | `K` | ocultar / mostrar los hilos del kernel |
-| `H` | una fila por hilo en lugar de una por proceso (el título pasa a `Threads`; sin árbol mientras tanto) |
+| `H` | una fila por hilo en lugar de una por proceso (el título pasa a `Threads`; en el árbol cada hilo cuelga de su proceso, antes que sus procesos hijos) |
 
 Acciones sobre procesos (si hay procesos marcados, se aplican a **todos los
 marcados** en lugar de al seleccionado):
@@ -402,7 +468,7 @@ Paneles del sistema (fase 6), con el foco en ellos:
 |---|---|
 | `↑` / `↓` / `j` / `k`, `PgUp` / `PgDn`, `g` / `G`, `Home` / `End` | desplazar `disk`, `net` y `temp`; en `cgroups`, mover la selección (también la rueda; en `cgroups`, clic elige fila) |
 | `[` / `]` o `←` / `→` | (panel `graph`) métrica anterior / siguiente |
-| `Enter` | (panel `cgroups`) mostrar el cgroup elegido; filtrar la lista por él aún no está soportado |
+| `Enter`, doble clic | (panel `cgroups`) la lista muestra solo los procesos de ese cgroup y los de debajo (`cgroup: ...` en el título de la lista); otra vez sobre el mismo, o `Esc`, lo quita |
 
 Vista de árbol:
 
@@ -417,7 +483,8 @@ En el árbol, la columna `COMMAND` lleva el prefijo `├─ └─ │` (en ASCI
 `` |- `- | ``) y un nodo plegado se marca con `+` (`├+`, o `+ ` delante de una
 raíz). El orden elegido se aplica entre hermanos. Con árboles muy profundos
 se omiten los niveles más externos para que el nombre conserve al menos la
-mitad de la columna. El modo batch también respeta `--tree`.
+mitad de la columna. El modo batch también respeta `--tree` (también con
+`-H`: los hilos bajo su proceso).
 
 Los procesos marcados se ven en amarillo con `●` (`*` en ASCII) en una
 columna a la izquierda, y los vigilados con `◆` (`w`). Esa columna solo
@@ -753,6 +820,32 @@ mtop: layout: expected ',' at column 12
 El panel con foco tiene el título resaltado y recibe las teclas; la última
 fila es la línea de estado (atajos, mensajes y confirmaciones).
 
+## Terminales y casos límite
+
+- **Tamaño**: por debajo de 40×10 solo se ve `terminal too small` y el
+  tamaño actual (lo que quepa, hasta 1×1). Por debajo de 80 columnas las
+  columnas se ocultan por prioridad (primero `PR`, `NI`, `VIRT`, `TIME+`...)
+  y `COMMAND` conserva al menos 12 celdas; `PID`, `%CPU` y `%MEM` se
+  quedan hasta las 40 columnas.
+- **Cabecera**: `tasks 312, 1840 thr; 2 running` separa procesos e hilos
+  (con `-H` también); si no cabe, se acorta hasta dejar solo los procesos.
+  En batch con `-H` la línea pasa a llamarse `Threads:`, como en `top -H`.
+- **`/proc` restringido**: con `hidepid` la cabecera avisa
+  `(/proc hidepid: only your processes are visible)` (o `(hidepid)` si no
+  cabe) y sin `/proc/stat` o `meminfo`, `(system stats unavailable)`. Los
+  procesos que se ven pero no se pueden leer se cuentan como `N unreadable`
+  en la cabecera. En batch salen como líneas `Note:` tras la de swap.
+- **Conexiones lentas**: después del primer frame solo se envían los tramos
+  de celdas que cambian, con el SGR mínimo. A 120×40 un frame sin cambios
+  (salvo el reloj) son unos 50 bytes; con 16 núcleos y ~500 procesos
+  moviéndose, unos 4 KB en 24 bits (2 KB a 16 colores) frente a ~10 KB de
+  un frame completo.
+- **Consola de Linux sin UTF-8** (`TERM=linux`, `LANG=C`): glifos ASCII,
+  16 colores aunque `COLORTERM` diga otra cosa, y sin ratón. Los nombres
+  con caracteres no ASCII se muestran con `?`.
+- **GNU screen** (`screen`, `screen-256color`): 16 o 256 colores (screen 4
+  no pasa los de 24 bits) y ratón SGR.
+
 ## Colores y glifos
 
 - **Glifos**: UTF-8 (cajas `─│┬┴` y barras con resolución de 1/8,
@@ -760,7 +853,9 @@ fila es la línea de estado (atajos, mensajes y confirmaciones).
   `LANG` habla de UTF-8; si no, ASCII (`-|+` y barras `[###|  ]`).
   `--ascii` lo fuerza.
 - **Nivel de color**: `NO_COLOR` o `TERM=dumb` → sin color (negrita e
-  inverso); `COLORTERM=truecolor|24bit` → 24 bits; `TERM=*-256color` → 256;
+  inverso); `TERM=linux` → 16 aunque haya `COLORTERM`;
+  `COLORTERM=truecolor|24bit` → 24 bits (salvo con `TERM=screen*`: GNU
+  screen 4 no los pasa); `TERM=*-256color` → 256;
   terminales conocidas (`xterm`, `linux`, `screen`, `tmux`...) → 16; el
   resto (`vt100`...) → 8. `--colors` lo fuerza.
 - **Tema**: los paneles piden colores por papel (`cpu_high`, `selection`,
@@ -1104,3 +1199,7 @@ un re-orden, y le dice a `main` qué datos necesitan los paneles visibles
 `proc_t` y se rellena en `read_one_proc`, y en `columns.c` se añade un
 descriptor con su formateador, su comparador y sus flags `need`.
 
+
+## Licencia
+
+mtop se distribuye bajo la licencia Apache 2.0. El texto completo está en [LICENSE](LICENSE).

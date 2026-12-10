@@ -76,7 +76,7 @@ static const keybind_t TABLE[] = {
 
     { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "Up Down PgUp PgDn", "Scroll the focused list (also g G Home End, wheel)", NULL, NULL,     0 },
     { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "[ ] Left Right", "Graph panel: previous / next metric",              NULL,    NULL,       0 },
-    { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "Enter",          "Cgroups panel: show the selected cgroup",          NULL,    NULL,       0 },
+    { KCTX_LIST, A_NONE,        { 0 },                                  S_SYSP,    "Enter",          "Cgroups panel: list only that cgroup (again: all)", NULL,    NULL,       0 },
 
     { KCTX_LIST, A_TREE,        { 't' },                                S_TREE,    "t",              "Tree view on / off",                               "t",     "tree",     3 },
     { KCTX_LIST, A_PROC,        { KEY_LEFT, KEY_RIGHT },                S_TREE,    "Left Right",     "Collapse (or go to the parent) / expand",          NULL,    NULL,       0 },
@@ -99,7 +99,7 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_SORT_PID,    { 'N' },                                S_SORT,    "N",              "Sort by PID",                                      NULL,    NULL,       0 },
 
     { KCTX_LIST, A_FILTER,      { '/' },                                S_VIEW,    "/",              "Filter by command (type to narrow the list)",      "/",     "filter",   2 },
-    { KCTX_LIST, A_CLEAR,       { KEY_ESC },                            S_VIEW,    "Esc",            "Clear the filter (a second Esc clears the user)",  NULL,    NULL,       0 },
+    { KCTX_LIST, A_CLEAR,       { KEY_ESC },                            S_VIEW,    "Esc",            "Clear a filter: text, then cgroup, then user",     NULL,    NULL,       0 },
     { KCTX_LIST, A_USER,        { 'u' },                                S_VIEW,    "u",              "Show only one user's processes",                   "u",     "user",     4 },
     { KCTX_LIST, A_CMDLINE,     { 'c' },                                S_VIEW,    "c",              "Command name / full command line",                 "c",     "cmdline",  5 },
     { KCTX_LIST, A_KTHREADS,    { 'K' },                                S_VIEW,    "K",              "Hide / show kernel threads",                       "K",     "kthreads", 10 },

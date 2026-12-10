@@ -15,9 +15,12 @@
 #include "format.h"
 #include "glyphs.h"
 #include "panel.h"
+#include "procinfo.h"
 #include "sysstats.h"
 #include "theme.h"
 #include "ui.h"
+#include "util.h"
+#include "view.h"
 
 #define WHEEL_ROWS 3
 
@@ -891,26 +894,67 @@ static int cg_mouse(panel_t *p, const snapshot_t *s, const term_mouse_t *m)
     }
     if (m->button == MOUSE_LEFT && m->press && m->y >= p->list_y &&
         m->y < p->list_y + p->page &&
-        p->scroll + (m->y - p->list_y) < cg_count(s))
-        cg_select(p, s, p->scroll + (m->y - p->list_y));
+        p->scroll + (m->y - p->list_y) < cg_count(s)) {
+        static double last_t;
+        static char last[sizeof p->sel_name];
+        int i = p->scroll + (m->y - p->list_y);
+        double now = mono();
+
+        cg_select(p, s, i);
+        /* double click = Enter, as in the process list */
+        if (last[0] && strcmp(last, p->sel_name) == 0 &&
+            now - last_t < DOUBLE_CLICK_S) {
+            last[0] = '\0';
+            cgroups_enter(p, s);
+        } else {
+            snprintf(last, sizeof last, "%s", p->sel_name);
+            last_t = now;
+        }
+    }
     return UI_REQ_NONE;
 }
 
 /*
- * Enter on a cgroup should narrow the process list to it, but the view
- * (view.c) only filters by command text and user today; say so instead
- * of filtering by something else.
+ * Enter on a cgroup narrows the process list to it and its children
+ * (view_set_cgroup()); Enter on the cgroup that is already the filter
+ * shows every process again. Esc in the list clears it too.
  */
 void cgroups_enter(panel_t *p, const snapshot_t *s)
 {
     int sel = cg_sel(p, s);
+    const char *name;
 
     if (sel < 0) {
         ui_message("no cgroup to show");
         return;
     }
-    ui_message("filtering the list by cgroup is not supported yet (%s, "
-               "%d process%s)", s->sys->cgroups[sel].name,
+    name = s->sys->cgroups[sel].name;
+    if (strcmp(name, "(none)") == 0) {
+        ui_message("those processes have no cgroup to filter by");
+        return;
+    }
+    /* the panel keeps names cut to its field; filter by the full path of
+     * a process in that cgroup */
+    if (strlen(name) + 1 >= sizeof s->sys->cgroups[sel].name) {
+        size_t i, n = strlen(name);
+
+        for (i = 0; i < s->nprocs; i++) {
+            const char *full = cgroup_get(s->procs[i].pid,
+                                          s->procs[i].starttime);
+
+            if (full && strncmp(full, name, n) == 0) {
+                name = full;
+                break;
+            }
+        }
+    }
+    if (strcmp(view_cgroup(), name) == 0) {
+        ui_set_cgroup(s, "");
+        ui_message("cgroup filter cleared");
+        return;
+    }
+    ui_set_cgroup(s, name);
+    ui_message("cgroup: %s (%d process%s; Esc in the list shows all)", name,
                s->sys->cgroups[sel].nprocs,
                s->sys->cgroups[sel].nprocs == 1 ? "" : "es");
 }

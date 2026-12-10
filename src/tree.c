@@ -20,6 +20,8 @@
 typedef struct {
     int pid;
     int ppid;
+    int tgid;                   /* owner process of a thread entry, else
+                                   0 or pid                              */
     unsigned long long starttime;
     size_t vidx;                /* index for view_get()                  */
     int parent;                 /* node index, -1 for a root             */
@@ -360,6 +362,7 @@ void tree_build(const snapshot_t *s)
         t = &g_nodes[g_nnode];
         t->pid = p->pid;
         t->ppid = p->ppid;
+        t->tgid = p->tgid;
         t->starttime = p->starttime;
         t->vidx = i;
         t->parent = -1;
@@ -384,11 +387,22 @@ void tree_build(const snapshot_t *s)
             i++;
     }
 
-    /* 3. Resolve parents; unknown, self and ppid 0 make a root. */
+    /*
+     * 3. Resolve parents; unknown, self and ppid 0 make a root. A thread
+     * entry (thread mode: tgid != pid) hangs under its process; its ppid
+     * is the process's parent, which would make it a sibling instead.
+     */
     for (i = 0; i < g_nnode; i++) {
         tnode_t *t = &g_nodes[i];
         int parent;
 
+        if (t->tgid > 0 && t->tgid != t->pid) {
+            parent = node_find(t->tgid);
+            if (parent >= 0 && parent != (int)i) {
+                t->parent = parent;
+                continue;
+            }
+        }
         if (t->ppid == 0 || t->ppid == t->pid)
             continue;
         parent = node_find(t->ppid);
@@ -397,19 +411,24 @@ void tree_build(const snapshot_t *s)
         t->parent = parent;
     }
 
-    /* 4. Child lists, appended in view order. */
-    for (i = 0; i < g_nnode; i++) {
-        tnode_t *t = &g_nodes[i];
+    /* 4. Child lists, appended in view order: a process's own threads
+     * first, then its child processes. */
+    for (i = 0; i < 2 * g_nnode; i++) {
+        tnode_t *t = &g_nodes[i % g_nnode];
         tnode_t *parent;
+        int thread;
 
         if (t->parent < 0)
             continue;
         parent = &g_nodes[t->parent];
+        thread = t->tgid > 0 && t->tgid != t->pid && parent->pid == t->tgid;
+        if (thread != (i < g_nnode))
+            continue;
         if (parent->first_child < 0)
-            parent->first_child = (int)i;
+            parent->first_child = (int)(i % g_nnode);
         else
-            g_nodes[parent->last_child].next_sib = (int)i;
-        parent->last_child = (int)i;
+            g_nodes[parent->last_child].next_sib = (int)(i % g_nnode);
+        parent->last_child = (int)(i % g_nnode);
     }
 
     /*
