@@ -1104,3 +1104,7 @@ un re-orden, y le dice a `main` qué datos necesitan los paneles visibles
 `proc_t` y se rellena en `read_one_proc`, y en `columns.c` se añade un
 descriptor con su formateador, su comparador y sus flags `need`.
 
+
+## Licencia
+
+mtop se distribuye bajo la licencia Apache 2.0. El texto completo está en [LICENSE](LICENSE).
