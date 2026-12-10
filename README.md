@@ -60,6 +60,58 @@ Las capturas salen de `tmux capture-pane -e` convertidas con
 `scripts/ansi2png.py` (Python 3 y Pillow; con `light` como quinto argumento
 simula una terminal de fondo claro).
 
+## Instalación
+
+Para Linux x86_64, aarch64 y ARMv7 hay binarios estáticos con musl en
+[las versiones publicadas](https://github.com/choruzo/top_new/releases).
+Descarga `mtop-linux-x86_64`, `mtop-linux-aarch64` o `mtop-linux-armv7`
+y `SHA256SUMS` de la misma versión. Comprueba el fichero descargado con
+`sha256sum --ignore-missing -c SHA256SUMS`, dale permiso de ejecución
+(`chmod +x mtop-linux-x86_64`) y ejecútalo o cópialo a tu `PATH`.
+No necesita bibliotecas compartidas.
+
+Para compilar desde el código fuente solo hacen falta un compilador C11
+y `make` en Linux:
+
+```sh
+make
+make install PREFIX=~/.local   # ~/.local/bin/mtop y ~/.local/share/man/man1/mtop.1
+# Instalación de sistema (con permisos sobre /usr/local):
+make install                  # PREFIX=/usr/local por defecto
+make uninstall PREFIX=~/.local
+```
+
+Añade `~/.local/bin` al `PATH` si tu distribución no lo incluye.
+`BINDIR` y `MANDIR` permiten cambiar los destinos; `DESTDIR` prepara una
+raíz de empaquetado sin cambiar el prefijo final:
+`make install PREFIX=/usr DESTDIR="$PWD/build/package"`.
+La documentación instalada se consulta con `man mtop`.
+
+También hay paquetes `.deb` en las versiones publicadas (`dpkg -i
+mtop_<versión>_amd64.deb`, con permisos de administración). Para construirlos:
+
+```sh
+make deb                      # estático; requiere Docker, dpkg-deb y readelf
+BINARY=./mtop make deb         # nativo; además requiere dpkg-shlibdeps
+cd packaging/arch && makepkg -si
+# En Alpine, con abuild configurado y como usuario del grupo abuild:
+cd packaging/alpine && abuild checksum && abuild -r
+```
+
+`packaging/arch/PKGBUILD` y `packaging/alpine/APKBUILD` descargan el tarball
+de la etiqueta de versión. Las recetas apuntan a v1.0; hasta publicarla,
+se puede usar un tarball local para probarlas. El checksum `SKIP` de Arch debe
+sustituirse por el de la publicación; `abuild checksum` genera el de Alpine
+antes de construir. Guarda esos checksums al distribuir las recetas.
+
+`make static ARCH=aarch64` compila con Zig/musl en un contenedor Alpine
+nativo, sin registrar binfmt en el host, y prueba el binario con QEMU en
+modo usuario dentro del contenedor. Acepta `x86_64` (por defecto), `aarch64`
+y `armv7`. `make dist` genera los tres binarios, el tarball del árbol de
+trabajo seguido por Git y `SHA256SUMS` en `build/dist/`. Estas tareas de
+distribución requieren Docker, Git, tar y sha256sum; no son requisitos para
+compilar y usar mtop de forma normal.
+
 ## Compilar y ejecutar
 
 ```bash

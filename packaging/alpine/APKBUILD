@@ -1,0 +1,30 @@
+# Contributor: mtop contributors <noreply@github.com>
+# Maintainer: mtop contributors <noreply@github.com>
+pkgname=mtop
+pkgver=1.0
+pkgrel=0
+pkgdesc="Configurable Linux process monitor and bounded process guard"
+url="https://github.com/choruzo/top_new"
+arch="all"
+license="Apache-2.0"
+makedepends="build-base"
+subpackages="$pkgname-doc"
+source="$pkgname-$pkgver.tar.gz::https://github.com/choruzo/top_new/archive/v$pkgver.tar.gz"
+builddir="$srcdir/top_new-$pkgver"
+
+build() {
+    make
+}
+
+check() {
+    make test
+}
+
+package() {
+    make PREFIX=/usr DESTDIR="$pkgdir" install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+# TODO: v1.0 is not tagged yet. Run abuild checksum after choosing the
+# published version, and commit its sha512sums before distributing the recipe.
+sha512sums=""
