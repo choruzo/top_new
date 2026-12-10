@@ -266,15 +266,18 @@ static void test_temps(sysstats_t *ss, const char *sysdir)
     join(path, sizeof path, sysdir, "class/hwmon/hwmon0/temp2_input");
     write_file(path, "55000\n");
     sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 101.0);
+    check(ss->ntemps == 3 && near(ss->temps[0].celsius, 41.0, 0.001),
+          "temp: reads are throttled for 2 s (previous values kept)");
+    sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 102.5);
     check(ss->ntemps == 3 && near(ss->temps[0].celsius, 55.0, 0.001),
-          "temp: only input is re-read between discoveries");
+          "temp: only input is re-read after the throttle period");
 
     join(path, sizeof path, sysdir, "class/hwmon/hwmon1/temp1_input");
     unlink(path);
-    sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 102.0);
+    sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 104.5);
     check(ss->ntemps == 2 && strcmp(ss->temps[0].chip, "coretemp") == 0,
           "temp: unreadable sensor skipped");
-    sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 103.0);
+    sysstats_refresh(ss, NULL, SYS_NEED_TEMP, 105.0);
     check(ss->ntemps == 2, "temp: failed read triggers a rediscovery");
 }
 
@@ -315,6 +318,40 @@ static void test_cgroups(sysstats_t *ss, const char *proc)
           near(ss->cgroups[1].cpu, 10.0, 0.001), "cgroup: sorted by cpu");
     check(ss->ncgroups == 3 && strcmp(ss->cgroups[2].name, "(none)") == 0 &&
           ss->cgroups[2].nprocs == 1, "cgroup: empty name becomes (none)");
+}
+
+/* Containers without permissions: no diskstats, net, pressure, hwmon or
+ * cgroup files. Every source must report "unavailable" and nothing crashes. */
+static void test_unavailable(sysstats_t *ss, const char *proc, const char *sysdir)
+{
+    char path[512], missing[1024];
+    snapshot_t empty;
+
+    join(path, sizeof path, proc, "diskstats");
+    unlink(path);
+    join(path, sizeof path, proc, "net/dev");
+    unlink(path);
+    join(path, sizeof path, proc, "pressure/cpu");
+    unlink(path);
+    join(path, sizeof path, proc, "pressure/memory");
+    unlink(path);
+    join(path, sizeof path, proc, "pressure/io");
+    unlink(path);
+
+    snprintf(missing, sizeof missing, "%s/container-without-sysfs", sysdir);
+    sys_root_set(missing);
+    proc_root_set(proc);
+    memset(&empty, 0, sizeof empty);
+
+    sysstats_refresh(ss, &empty,
+                     SYS_NEED_DISK | SYS_NEED_NET | SYS_NEED_PSI |
+                     SYS_NEED_TEMP | SYS_NEED_CGROUPS, 300.0);
+    check(ss->ndisks == 0, "unavailable: no diskstats means no disks");
+    check(ss->nnets == 0, "unavailable: no net/dev means no interfaces");
+    check(!ss->psi_cpu.have && !ss->psi_mem.have && !ss->psi_io.have,
+          "unavailable: no pressure files means have = 0");
+    check(ss->ntemps == 0, "unavailable: no hwmon means no sensors");
+    check(ss->ncgroups == 0, "unavailable: no snapshot means no cgroups");
 }
 
 static void test_hist(void)
@@ -430,6 +467,7 @@ int main(void)
     test_temps(&ss, sysdir);
     test_cgroups(&ss, home);
     test_hist();
+    test_unavailable(&ss, proc, sysdir);
 
     sysstats_free(&ss);
     hist_free();

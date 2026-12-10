@@ -301,6 +301,8 @@ static void base_snapshot(snapshot_t *s, proc_t *p, int pid, const char *comm)
     s->mem.avail = 600; s->mem.buffers = 10; s->mem.cached = 20;
     s->mem.swap_total = 100; s->mem.swap_free = 50;
     s->nrun = 1;
+    /* what the collector actually asked for (shr/io/fds/pss/cgroup) */
+    s->need = columns_need_all();
 }
 
 static void synthetic_tests(void)
@@ -362,6 +364,27 @@ static void synthetic_tests(void)
             check(strstr(buf, "\"fds\":null") != NULL, "unknown fds is null");
             check(strstr(buf, "\"pss\":null") != NULL, "unknown pss is null");
             check(strstr(buf, "\"mem\":null") != NULL, "NaN percentage is null");
+            free(buf);
+        }
+    }
+
+    /* Optional fields are omitted (not null) when the frame did not collect
+     * them: a default view never opens statm, so there is no "shr" key. */
+    {
+        check(columns_configure("pid,user,res,command", err, sizeof err) == 0,
+              "configure columns without SHR");
+        base_snapshot(&s, &p, 44, "noshr");
+        check((s.need & PROC_NEED_SHR) == 0, "need does not ask for SHR");
+        view_build(&s);
+        buf = mem_json(&s, &len);
+        check(buf != NULL && json_valid(buf), "JSON without SHR is valid");
+        if (buf) {
+            check(strstr(buf, "\"shr\"") == NULL,
+                  "SHR field is omitted when it was not collected");
+            check(strstr(buf, "\"io_r\"") == NULL &&
+                  strstr(buf, "\"pss\"") == NULL &&
+                  strstr(buf, "\"cgroup\"") == NULL,
+                  "other uncollected optional fields are omitted too");
             free(buf);
         }
     }
