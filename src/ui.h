@@ -105,6 +105,10 @@ double ui_redraw_due(void);
  */
 void ui_set_filter(const snapshot_t *s, const char *text, int cmdline);
 
+/* Only the processes of a cgroup (and below; "" = all), as Enter in the
+ * cgroups panel would, rebuilding the view if s is given. */
+void ui_set_cgroup(const snapshot_t *s, const char *path);
+
 /* Tree view on or off as the t key would, rebuilding if s is given (for
  * --bench-draw). */
 void ui_set_tree(const snapshot_t *s, int on);

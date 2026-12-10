@@ -544,6 +544,7 @@ unsigned ui_needs(void)
 
     if (g_threads)
         need |= PROC_NEED_THREADS;
+    need |= view_needs();       /* e.g. the cgroup filter */
     if (g_batch)
         return need | columns_need_all();
     layout_auto_watch(watch_count() > 0);
@@ -665,6 +666,13 @@ void ui_snapshot_ready(snapshot_t *s)
 void ui_set_tree(const snapshot_t *s, int on)
 {
     g_tree = on != 0;
+    if (s)
+        refilter(s);
+}
+
+void ui_set_cgroup(const snapshot_t *s, const char *path)
+{
+    view_set_cgroup(path);
     if (s)
         refilter(s);
 }
@@ -2585,6 +2593,10 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
             view_set_text("");
             refilter(s);
             ui_message("filter cleared");
+        } else if (view_cgroup()[0]) {
+            view_set_cgroup("");
+            refilter(s);
+            ui_message("cgroup filter cleared");
         } else if (view_user(NULL)) {
             view_set_user(0, 0);
             refilter(s);
