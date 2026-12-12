@@ -6,12 +6,19 @@
  *
  *   <selector> <metric> <op> <threshold> [for <duration>] -> <action>
  *
- *   selector   pid:N | name:STR | user:NAME|UID | children-of:N | system
+ *   selector   pid:N | name:STR | user:NAME|UID | children-of:N
+ *              | cgroup:PATH | system
  *              (name: is a case-insensitive substring of comm, or an anchored
- *              match when it starts with '^' and/or ends with '$')
+ *              match when it starts with '^' and/or ends with '$';
+ *              cgroup: (1.1) is every process in PATH or below it, same
+ *              matching as the view filter, see cgroup_match())
  *   metric     per process: cpu (100% = one core), rss, mem (% of RAM),
- *              threads, fds, io (read+write bytes/s)
- *              system only: memavail, swap (used), psi (memory some avg10)
+ *              threads, fds, io (read+write bytes/s),
+ *              net (1.1: TCP rx+tx bytes/s, see netproc.h)
+ *              system only: memavail, swap (used), psi (memory some avg10),
+ *              psi.cpu, psi.mem, psi.io (1.1: some avg10 %; psi.mem = psi)
+ *              stall.cpu, stall.mem, stall.io, stall.mem.full, stall.io.full
+ *              (1.1, see "Stall triggers" below)
  *   op         > | < | >= | <=
  *   threshold  number with optional unit: % (cpu, mem; for rss/memavail/swap
  *              a % of RAM / of swap), K M G T (bytes, powers of 1024),
@@ -23,6 +30,23 @@
  *              With the system selector an action other than notify/exec
  *              needs a target: "kill largest rss [of user:NAME]" /
  *              "term largest cpu ...".
+ *
+ * Stall triggers (1.1), system selector only:
+ *
+ *     system stall.mem > 150ms [in 1s] -> kill largest rss
+ *
+ *   Fires when the tasks stalled on the resource for more than the
+ *   threshold (ms or us) within the window ("in", 500ms..10s, default
+ *   1s; "some" stall, ".full" variants use "full"). Only ">" and no "for"
+ *   (the window is the duration). mtop registers a kernel PSI trigger
+ *   (write "some 150000 1000000" to /proc/pressure/memory, poll for
+ *   POLLPRI), so it reacts within the window instead of at the next
+ *   sample; guard_poll_fds() hands those descriptors to the main loop.
+ *   When the kernel refuses the trigger (no PSI or triggers, an
+ *   unprivileged user on a kernel without unprivileged triggers or with a
+ *   window that is not a multiple of 2s, a fixture root) the engine falls back to polling the "total="
+ *   stall counter every tick with the same threshold/window and logs one
+ *   info line saying so. Re-arming is like other system rules.
  *
  * Semantics:
  *   - The condition must hold on every sample for the whole duration
@@ -102,6 +126,18 @@ double guard_interval(void);
  * (mono seconds) of the next tick it wants, or 0 when there are no rules.
  */
 double guard_tick(double now);
+
+/*
+ * 1.1: descriptors of the kernel PSI triggers the rules registered, to be
+ * polled for POLLPRI by the main loop (UI, headless and detached guard).
+ * Returns how many were written to fds (at most max). The set changes
+ * when rules are added or removed, so ask again before every poll().
+ */
+int guard_poll_fds(int *fds, int max);
+
+/* A trigger descriptor is ready: the next guard_tick() runs at once
+ * (whatever the interval) and reads the trigger events. */
+void guard_kick(void);
 
 /* Log ring, i = 0 the oldest. Lines start with "HH:MM:SS ". */
 int guard_log_count(void);

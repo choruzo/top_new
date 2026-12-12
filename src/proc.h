@@ -33,6 +33,19 @@ typedef struct {
                                              previous frame, -1 unknown */
     unsigned long long pss, swap;         /* NEED_SMAPS: bytes; ULLONG_MAX
                                              when unknown              */
+    /* 1.1 */
+    double gpu;                           /* NEED_GPU: % of the busiest
+                                             GPU engine the process used
+                                             since the previous frame
+                                             (fdinfo drm-engine-*), -1
+                                             unknown / no GPU client   */
+    unsigned long long gpu_mem;           /* NEED_GPU: drm-memory-* /
+                                             drm-total-* resident bytes,
+                                             ULLONG_MAX unknown        */
+    double net_rx, net_tx;                /* NEED_NET: TCP bytes/s of
+                                             the process's sockets since
+                                             the previous frame, -1
+                                             unknown (see netproc.h)   */
     unsigned long long utime, stime;      /* cumulative ticks       */
     unsigned long long starttime;         /* ticks since boot       */
     unsigned long long vsize;             /* bytes                  */
@@ -79,6 +92,9 @@ typedef struct {
                                          (/proc/<pid>/task/<tid>) instead
                                          of one per process; pid = tid,
                                          tgid = owner process           */
+#define PROC_NEED_GPU     (1u << 7)   /* 1.1: /proc/<pid>/fdinfo drm-*   */
+#define PROC_NEED_NET     (1u << 8)   /* 1.1: TCP bytes per process
+                                         (netproc.c, sock_diag)        */
 #define PROC_NEED_DEFAULT PROC_NEED_SHR
 
 void proc_list_init(proc_list_t *l);

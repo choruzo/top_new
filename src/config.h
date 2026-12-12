@@ -58,6 +58,8 @@ typedef struct {
      * "#rrggbb [on #rrggbb] [bold] [dim] [reverse]" or "default". */
     struct { char role[32]; char spec[64]; } colors_over[CONFIG_COLORS_MAX];
     int ncolors_over;
+    /* 1.1: "profile = NAME" in mtoprc (see profile.h); "" = none */
+    char profile[33];
 } config_t;
 
 /* Fill c with the built-in defaults. */

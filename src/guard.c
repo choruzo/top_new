@@ -1022,3 +1022,14 @@ double guard_tick(double now)
     }
     return nrules || active_child() ? next_tick : 0;
 }
+
+/* 1.1 contract stubs (stall triggers), replaced by the implementation. */
+int guard_poll_fds(int *fds, int max)
+{
+    (void)fds; (void)max;
+    return 0;
+}
+
+void guard_kick(void)
+{
+}

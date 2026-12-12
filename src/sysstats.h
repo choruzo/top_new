@@ -32,6 +32,7 @@
 #define SYS_NEED_CGROUPS (1u << 20)   /* sums over the snapshot; the
                                          caller must also have asked
                                          for PROC_NEED_CGROUP          */
+#define SYS_NEED_GPU     (1u << 21)   /* 1.1: /sys/class/drm/card*        */
 #define SYS_NEED_MASK    (0xffu << 16)
 
 typedef struct {
@@ -71,6 +72,27 @@ typedef struct {
     int nprocs;
 } cg_stat_t;
 
+/*
+ * 1.1: one GPU (a DRM card with a device, connectors like card0-DP-1 left
+ * out). Everything comes from sysfs, no vendor library: amdgpu has
+ * gpu_busy_percent and mem_info_vram_*; i915/xe have no busy figure in
+ * sysfs (busy stays -1, the per-process fdinfo numbers still work);
+ * nvidia's proprietary driver exposes almost nothing (name and driver
+ * only). Unknown numbers are -1 (or 0 for the byte totals).
+ */
+typedef struct {
+    char card[16];              /* "card0"                                */
+    char name[48];              /* product name if sysfs has one, else
+                                   "vendor:device" ("1002:73bf")          */
+    char driver[16];            /* "amdgpu", "i915", "xe", "nouveau",
+                                   "nvidia"...                            */
+    double busy;                /* %, -1 unknown                          */
+    unsigned long long vram_used, vram_total;   /* bytes, 0 unknown       */
+    double freq_mhz, freq_max_mhz;              /* -1 unknown             */
+    double temp;                /* C (hwmon of the card), -1 unknown      */
+    double power_w;             /* W (hwmon power1_average/input), -1     */
+} gpu_stat_t;
+
 typedef struct sysstats {
     disk_stat_t *disks;  int ndisks;    /* whole disks, no partitions,
                                            no loop/ram devices           */
@@ -78,6 +100,7 @@ typedef struct sysstats {
     psi_t psi_cpu, psi_mem, psi_io;
     temp_stat_t *temps;  int ntemps;
     cg_stat_t *cgroups;  int ncgroups;  /* sorted by cpu, then rss, desc */
+    gpu_stat_t *gpus;    int ngpus;     /* 1.1, SYS_NEED_GPU; card order */
 } sysstats_t;
 
 void sysstats_init(sysstats_t *ss);
@@ -101,7 +124,7 @@ const char *sys_root(void);
  * Metric names: "cpu" (total %), "mem" (used %), "swap" (used %), "load"
  * (1 min), "net.rx", "net.tx" (bytes/s, all interfaces but lo), "disk.rd",
  * "disk.wr" (bytes/s, all disks), "psi.cpu", "psi.mem", "psi.io" (some
- * avg10 %), "temp" (hottest sensor, C). Returns the id or -1.
+ * avg10 %), "temp" (hottest sensor, C), "gpu" (1.1: busiest GPU %). Returns the id or -1.
  */
 int hist_find(const char *name);
 int hist_metrics(void);                 /* number of metric ids           */

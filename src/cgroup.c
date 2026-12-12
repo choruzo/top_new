@@ -295,3 +295,65 @@ void cgroup_free(void)
     g_seen_gen = 0;
     memset(g_hash, 0, sizeof g_hash);
 }
+
+/* path == want or path starts with want followed by a component boundary. */
+static int path_prefix(const char *path, const char *want, size_t wl)
+{
+    if (!wl)
+        return 1;
+    if (strncmp(path, want, wl) != 0)
+        return 0;
+    return path[wl] == '\0' || path[wl] == '/';
+}
+
+/* want appears in path at component boundaries (also as a suffix). */
+static int path_component(const char *path, const char *want, size_t wl)
+{
+    const char *p = path;
+
+    if (!wl)
+        return 1;
+    while ((p = strstr(p, want)) != NULL) {
+        if ((p == path || p[-1] == '/') &&
+            (p[wl] == '\0' || p[wl] == '/'))
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+/*
+ * Same rules as described in procinfo.h (cgroup_match). want is the path
+ * as the user gave it.
+ */
+int cgroup_match(int pid, unsigned long long starttime, const char *want_in)
+{
+    const char *want = want_in ? want_in : "";
+    const char *cg;
+    size_t wl;
+
+    while (*want == '/')
+        want++;
+    wl = strlen(want);
+    while (wl > 0 && want[wl - 1] == '/')
+        wl--;
+    if (want_in && want_in[0] == '/') {
+        cg = cgroup_get_full(pid, starttime);
+        if (!cg || !*cg)
+            return 0;                   /* unknown cgroup */
+        while (*cg == '/')
+            cg++;
+        if (wl == 0)
+            return 1;                   /* "/" matches every known cgroup */
+        return path_prefix(cg, want, wl);
+    }
+    cg = cgroup_get(pid, starttime);
+    if (cg && path_prefix(cg, want, wl))
+        return 1;
+    cg = cgroup_get_full(pid, starttime);
+    if (!cg || !*cg)
+        return 0;
+    while (*cg == '/')
+        cg++;
+    return path_component(cg, want, wl);
+}

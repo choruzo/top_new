@@ -111,6 +111,17 @@ const char *cgroup_get(int pid, unsigned long long starttime);
  * path) matches against this, so a deep "/a/b/c" is really below "/a/b".
  */
 const char *cgroup_get_full(int pid, unsigned long long starttime);
+/*
+ * Is the process in cgroup want or below it? An absolute path ("/a/b") is
+ * compared with the full path, so "/a/b" matches "/a/b" and "/a/b/c" but
+ * not "/a/bc"; "/" matches every known cgroup. A path without a leading
+ * '/' is the short display form of cgroup_get() (what the cgroups panel
+ * passes); it matches the same short form and also a full path that
+ * contains it at component boundaries, so a child of a deep cgroup is
+ * still below its group. An unknown cgroup never matches. Used by the
+ * view filter and by the guard's cgroup: selector.
+ */
+int cgroup_match(int pid, unsigned long long starttime, const char *want);
 /* Drop entries of processes not in procs (call once per frame, like
  * cmdline_gc). */
 void cgroup_gc(const proc_t *procs, size_t n);

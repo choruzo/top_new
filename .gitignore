@@ -2,3 +2,4 @@ mtop
 mtop-debug
 build/
 *.o
+scripts/__pycache__/
