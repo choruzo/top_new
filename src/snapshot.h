@@ -82,4 +82,10 @@ void snapshot_sort(snapshot_t *s, int sort_key);
  */
 void snapshot_sort_by(snapshot_t *s, proc_cmp_fn cmp, int descending);
 
+/*
+ * Test hook for the fuzz/replay harnesses: 1 when a mountinfo/mounts line
+ * marks /proc with hidepid=1/2/invisible/noaccess.
+ */
+int snapshot_mount_line_hidepid(const char *line);
+
 #endif /* MTOP_SNAPSHOT_H */

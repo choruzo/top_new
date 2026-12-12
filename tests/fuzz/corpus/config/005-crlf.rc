@@ -1,0 +1,3 @@
+theme = dark
+color.border = #ffffff bold
+rule = pid:1 rss > 1M -> term

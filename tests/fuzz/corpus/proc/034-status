@@ -1,0 +1,8 @@
+Name:	bash
+Umask:	0022
+State:	S (fixture)
+Tgid:	6
+Pid:	6
+PPid:	0
+Uid:	54321	54321	54321	54321
+Gid:	54321	54321	54321	54321

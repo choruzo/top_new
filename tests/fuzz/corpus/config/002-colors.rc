@@ -1,0 +1,5 @@
+theme = light
+color.cpu_high = #e05555 bold
+color.selection = #303040 on #d0d0d0
+color.border = default dim
+color.cpu_low = #00ff00

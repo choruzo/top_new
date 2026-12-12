@@ -1,0 +1,1 @@
+vsplit(auto, header, vsplit(auto, hsplit(50%, cpu, topmem:watch), vsplit(70%, procs, guard:auto)))

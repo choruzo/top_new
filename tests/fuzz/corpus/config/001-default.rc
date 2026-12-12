@@ -1,0 +1,11 @@
+# Distribución de la fase 1: CPU arriba, procesos abajo.
+layout = vsplit(40%, cpu, procs)
+columns = pid user cpu mem res state time command
+sort = -cpu
+delay = 1.0
+colors = 256
+ascii = auto
+mouse = on
+theme = dark
+cmdline = off
+hide_kthreads = off
