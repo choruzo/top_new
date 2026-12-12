@@ -1,6 +1,6 @@
 # Maintainer: mtop contributors <noreply@github.com>
 pkgname=mtop
-pkgver=1.0.1
+pkgver=1.1
 pkgrel=1
 pkgdesc='Configurable Linux process monitor and bounded process guard'
 arch=('x86_64' 'aarch64' 'armv7h')
