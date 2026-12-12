@@ -223,9 +223,28 @@ Navigation keys select rows. In Layout: h/v split horizontally/vertically,
 c replaces a panel, Delete/x removes, s swaps children, +/\- changes size,
 e edits size, p loads a preset, Enter edits the selected item, and
 Alt-arrows resize. In Columns: Space/Enter toggles, [/] or \-/+ reorders,
-s sorts (again reverses). In Colors: Up/Down chooses a theme, [/] scrolls
-samples. In General: Space/Enter toggles and +/\- or Left/Right changes
-the refresh delay. Picker lists accept Enter or cancel with Esc.
+s sorts (again reverses). In Colors: the list has the themes, then every
+role with a sample (* marks a customized one); Enter or Space on a theme
+uses it, on a role opens the color editor, and Delete/x puts the role back
+to the theme's colors. In General: Space/Enter toggles and +/\- or
+Left/Right changes the refresh delay. Picker lists accept Enter or cancel
+with Esc.
+.PP
+The color editor shows the role's foreground and background (each default
+or RGB, with R, G and B rows), its bold, dim and reverse attributes and a
+short palette; every change repaints the whole screen at once. Up/Down or
+Tab move between fields; Left/Right change a channel by 1, [/] \-/+ or
+PgDn/PgUp by 16; # types the color as #rrggbb or #rgb; Space switches a
+color between default and RGB, an attribute on or off, or takes the
+palette color under the cursor (into the foreground or background,
+whichever was edited last); b, d and r toggle the attributes; x returns to
+the theme's colors. Enter keeps the result and Esc restores what the role
+had. With 256, 16 or 8 colors a line tells what the colors become, and the
+sample uses that same quantization; without colors only the attributes
+show. The mouse clicks a bar to set a channel, an attribute to toggle it,
+a swatch to use it, and the wheel moves a channel by 4. W writes changed
+roles as color.ROLE lines and removes the lines of roles put back to the
+theme, leaving the rest of mtoprc as it was.
 .SH RULES
 One rule occupies one line:
 .PP
@@ -320,7 +339,8 @@ Refresh seconds (2.0); auto/none/8/16/256/true; auto/on/off; auto/on/off.
 .B theme; color.ROLE
 Themes dark (default), light and high-contrast. Role overrides accept
 FG [on BG] [bold] [dim] [reverse], with FG/BG as #rrggbb or default.
-Colors are quantized to the available depth. Roles include default, dim,
+Colors are quantized to the available depth. The setup screen edits
+these lines (see above). Roles include default, dim,
 label, value, border, border_focus, title, title_focus, col_header,
 col_sorted, selection, selection_dim, status, status_key, alert,
 cpu_low, cpu_mid, cpu_high, mem_used, mem_cache, swap, bar_track,

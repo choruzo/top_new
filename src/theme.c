@@ -395,6 +395,125 @@ int theme_overrides(void)
     return g_nover;
 }
 
+static int over_index(int role)
+{
+    int i;
+
+    for (i = 0; i < g_nover; i++)
+        if (g_over[i].role == role)
+            return i;
+    return -1;
+}
+
+static style_t def_style(const role_def_t *d)
+{
+    style_t st;
+
+    st.fg = d->fg;
+    st.bg = d->bg;
+    st.attr = d->attr;
+    return st;
+}
+
+style_t theme_role_get(int role)
+{
+    if (role < 0 || role >= ROLE_COUNT)
+        role = ROLE_DEFAULT;
+    if (!g_built)
+        rebuild();
+    return def_style(&g_cur[role]);
+}
+
+style_t theme_role_base(int role)
+{
+    if (role < 0 || role >= ROLE_COUNT)
+        role = ROLE_DEFAULT;
+    return def_style(&THEMES[g_theme].roles[role]);
+}
+
+int theme_role_custom(int role)
+{
+    return over_index(role) >= 0;
+}
+
+void theme_role_reset(int role)
+{
+    int i = over_index(role);
+
+    if (i < 0)
+        return;
+    /* keep the others in file order */
+    memmove(&g_over[i], &g_over[i + 1], (size_t)(g_nover - i - 1) * sizeof g_over[0]);
+    g_nover--;
+    rebuild();
+}
+
+int theme_role_set(int role, style_t st)
+{
+    style_t base;
+    int i;
+
+    if (role < 0 || role >= ROLE_COUNT)
+        return -1;
+    st.attr &= ATTR_BOLD | ATTR_DIM | ATTR_REVERSE;
+    if (st.fg != COLOR_DEFAULT)
+        st.fg = 0x01000000u | (st.fg & 0xffffffu);
+    if (st.bg != COLOR_DEFAULT)
+        st.bg = 0x01000000u | (st.bg & 0xffffffu);
+    base = theme_role_base(role);
+    if (st.fg == base.fg && st.bg == base.bg && st.attr == base.attr) {
+        theme_role_reset(role);
+        return 0;
+    }
+    i = over_index(role);
+    if (i < 0)
+        i = g_nover++;
+    g_over[i].role = role;
+    g_over[i].def.fg = st.fg;
+    g_over[i].def.bg = st.bg;
+    g_over[i].def.attr = st.attr;
+    g_over[i].def.mono = 0;
+    g_over[i].has_attr = st.attr != 0;
+    rebuild();
+    return 0;
+}
+
+static size_t put_spec_color(char *buf, size_t n, size_t k, uint32_t c)
+{
+    if (k >= n)
+        return k;
+    if (c == COLOR_DEFAULT)
+        return k + (size_t)snprintf(buf + k, n - k, "default");
+    return k + (size_t)snprintf(buf + k, n - k, "#%06x", (unsigned)(c & 0xffffffu));
+}
+
+char *theme_spec_format(style_t st, char *buf, size_t n)
+{
+    size_t k = 0;
+
+    if (!n)
+        return buf;
+    buf[0] = '\0';
+    k = put_spec_color(buf, n, k, st.fg);
+    if (st.bg != COLOR_DEFAULT && k < n) {
+        k += (size_t)snprintf(buf + k, n - k, " on ");
+        k = put_spec_color(buf, n, k, st.bg);
+    }
+    if ((st.attr & ATTR_BOLD) && k < n)
+        k += (size_t)snprintf(buf + k, n - k, " bold");
+    if ((st.attr & ATTR_DIM) && k < n)
+        k += (size_t)snprintf(buf + k, n - k, " dim");
+    if ((st.attr & ATTR_REVERSE) && k < n)
+        k += (size_t)snprintf(buf + k, n - k, " reverse");
+    return buf;
+}
+
+int theme_role_spec(int role, char *buf, size_t n)
+{
+    theme_spec_format(theme_role_get(role), buf, n);
+    return theme_role_custom(role);
+}
+
 /* ------------------------------------------------------------------ */
 /* detection                                                           */
 /* ------------------------------------------------------------------ */
@@ -606,6 +725,66 @@ static int to_ansi(int r, int g, int b, int sixteen, int is_fg)
     if (sixteen && mx >= 200)
         idx += 8;
     return idx;
+}
+
+/* xterm's values for the 16 ANSI colours, and their names */
+static const uint32_t ANSI_RGB[16] = {
+    0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd,
+    0xe5e5e5, 0x7f7f7f, 0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff,
+    0x00ffff, 0xffffff,
+};
+static const char *const ANSI_NAMES[8] = {
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+};
+
+static uint32_t rgb_256(int i)
+{
+    static const int lv[6] = { 0, 95, 135, 175, 215, 255 };
+
+    if (i < 16)
+        return ANSI_RGB[i];
+    if (i >= 232) {
+        int v = 8 + 10 * (i - 232);
+
+        return (uint32_t)(v << 16 | v << 8 | v);
+    }
+    i -= 16;
+    return (uint32_t)(lv[i / 36] << 16 | lv[i / 6 % 6] << 8 | lv[i % 6]);
+}
+
+uint32_t theme_quantize(uint32_t c, int is_fg, int on_default,
+                        char *name, size_t n)
+{
+    int r = (int)((c >> 16) & 255), g = (int)((c >> 8) & 255),
+        bl = (int)(c & 255), i;
+    uint32_t out;
+
+    if (c == COLOR_DEFAULT || g_level == LEVEL_NONE) {
+        if (name && n)
+            snprintf(name, n, "default");
+        return COLOR_DEFAULT;
+    }
+    switch (g_level) {
+    case LEVEL_TRUE:
+        out = c & 0xffffffu;
+        if (name && n)
+            snprintf(name, n, "#%06x", (unsigned)out);
+        break;
+    case LEVEL_256:
+        i = to_256(r, g, bl);
+        out = rgb_256(i);
+        if (name && n)
+            snprintf(name, n, "#%06x (%d)", (unsigned)out, i);
+        break;
+    default:
+        i = to_ansi(r, g, bl, g_level == LEVEL_16, is_fg && on_default);
+        out = ANSI_RGB[i];
+        if (name && n)
+            snprintf(name, n, "%s%s", i >= 8 ? "bright " : "",
+                     ANSI_NAMES[i & 7]);
+        break;
+    }
+    return 0x01000000u | out;
 }
 
 static void put_color(term_buf_t *b, uint32_t c, int is_fg, int on_default)

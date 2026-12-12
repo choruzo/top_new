@@ -321,6 +321,33 @@ overridden with `color.<role>`. Roles: `default`, `dim`, `label`, `value`,
 `link_up`, `link_down`. An unknown key, role or value is reported as
 `file:line: message`.
 
+You can also edit them in the **Colors** tab of the setup screen (`S`):
+the list shows the themes and then every role with a sample (`*` marks the
+customised ones). `Enter` on a theme uses it; on a role it opens the colour
+editor:
+
+![Colour editor](docs/screenshots/v1.1-color-editor.png)
+
+- foreground and background, each `default` or RGB with R, G and B rows:
+  `←`/`→` change a channel by 1, `[`/`]` (or `-`/`+`, `PgDn`/`PgUp`) by 16,
+  `#` types `#rrggbb` or `#rgb`, `Space` switches between default and RGB;
+- `bold`, `dim` and `reverse` (`b`, `d`, `r`, or `Space` on the row);
+- a short palette: `Space` (or a click) puts the colour into the
+  foreground or the background, whichever you edited last;
+- every change repaints the whole screen at once; `Enter` keeps it, `Esc`
+  puts back what the role had, `x` (here or in the list) returns to the
+  theme's colours;
+- with 256, 16 or 8 colours a line tells what the colours become (the
+  sample uses the same quantisation); without colours only the attributes
+  show;
+- with the mouse: click a bar to set the channel, an attribute to toggle
+  it, a swatch to use it; the wheel moves a channel by 4.
+
+`W` writes the changed roles as `color.<role>` lines (in place, or at the
+end) and removes the lines of roles put back to the theme; the rest of
+`mtoprc` is left as it was. A theme in the list is now applied with
+`Enter`, not by moving over it.
+
 ## Scripting output
 
 `--json` writes one JSON object per frame on one line (JSON Lines with

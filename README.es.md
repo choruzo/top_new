@@ -584,7 +584,7 @@ ocupa toda la pantalla). Todo se aplica al momento; `Esc` (o `q`, `S`,
 |---|---|
 | **Layout**: el árbol de divisiones como esquema sangrado; el nodo elegido se resalta en la distribución de la derecha (el título de un panel o la línea de una división) | `h` / `v` parten el panel y añaden uno nuevo a la derecha / debajo (se elige de una lista; `graph` pregunta la métrica); `c` cambia el tipo del panel; `Supr`/`x` quitan el panel o la división (el otro lado ocupa su sitio); `s` intercambia los dos lados de una división; `+`/`-` cambian su tamaño (5 % o una fila/columna; `auto` pasa al porcentaje que daba); `e` lo escribe (`40%`, `12` o `auto`); `p` carga una predefinida; `Enter` cambia el tipo de un panel o escribe el tamaño de una división; `Alt+flechas` redimensionan el panel elegido |
 | **Columns**: todas las columnas, primero las visibles en su orden, con `[✓]` y la flecha de orden | `espacio`/`Enter` muestran u ocultan; `[`/`]` (o `-`/`+`) la mueven a la izquierda / derecha; `s` ordena por ella (otra vez: invierte) |
-| **Colors**: los temas y una muestra de cada papel con su nombre | `↑`/`↓` cambian de tema al momento; `[`/`]` desplazan la muestra |
+| **Colors**: los temas y, debajo, cada papel con su nombre y una muestra (`*` marca los personalizados) | `Enter`/`espacio` sobre un tema lo aplica; sobre un papel abre el editor de colores; `Supr`/`x` devuelve el papel a los colores del tema |
 | **General**: intervalo, árbol, línea de comandos, hilos del kernel, una fila por hilo, ratón y ASCII | `espacio`/`Enter` alternan; `+`/`-`, `←`/`→` cambian el intervalo |
 
 En las listas para elegir panel, métrica o predefinida: flechas, `Enter`,
@@ -592,6 +592,31 @@ En las listas para elegir panel, métrica o predefinida: flechas, `Enter`,
 empieza por ella. Cada edición del árbol se hace escribiendo el árbol
 editado con la gramática y volviéndolo a analizar; los paneles que siguen
 conservan su estado (selección, desplazamiento, métrica) y el foco.
+
+**Editor de colores.** Muestra el primer plano y el fondo del papel (cada
+uno `default` o RGB, con filas R, G y B), sus atributos `bold`, `dim` y
+`reverse`, y una paleta corta; cada cambio repinta toda la pantalla al
+momento.
+
+![Editor de colores](docs/screenshots/v1.1-color-editor.png)
+
+- `↑`/`↓` pasan de un campo a otro y `Tab` salta al bloque siguiente;
+- `←`/`→` cambian el canal en 1; `[`/`]` (o `-`/`+`, `PgDn`/`PgUp`) en 16;
+- `#` permite escribir el color como `#rrggbb` o `#rgb`;
+- `espacio` alterna entre `default` y RGB, activa o quita un atributo, o
+  toma el color de la paleta (va al primer plano o al fondo, el último que
+  se editó); `b`, `d` y `r` alternan los atributos;
+- `x` vuelve a los colores del tema; `Enter` se queda con el resultado y
+  `Esc` deja el papel como estaba;
+- a 256, 16 u 8 colores una línea dice en qué se convierten (la muestra usa
+  esa misma cuantización); sin color solo se ven los atributos;
+- con ratón: clic en la barra fija el canal, en un atributo lo alterna y en
+  una muestra de la paleta la usa; la rueda mueve el canal de 4 en 4.
+
+`W` escribe los papeles cambiados como líneas `color.<papel>` (en su sitio o
+al final) y quita las de los papeles devueltos al tema; el resto de
+`mtoprc` queda como estaba. El tema de la lista se aplica ahora con
+`Enter`, no al pasar por encima.
 
 Con ratón: clic en una pestaña, en una fila (en Columns, clic en `[ ]`
 muestra u oculta; en General, clic alterna) o en un panel de la derecha
@@ -935,7 +960,8 @@ fila es la línea de estado (atajos, mensajes y confirmaciones).
   sustituyen también a los que se usan sin color. Un papel desconocido o un
   valor mal escrito es un error al arrancar (código 2) que lista los
   papeles. Ejemplo: `color.cpu_high = #ff5555 bold`,
-  `color.selection = #000000 on #ffd75f`.
+  `color.selection = #000000 on #ffd75f`. También se editan desde la
+  pestaña Colors de `S` (ver «Editor de colores»).
 
   Papeles: `default`, `dim`, `label`, `value`, `border`, `border_focus`,
   `title`, `title_focus`, `col_header`, `col_sorted`, `selection`,

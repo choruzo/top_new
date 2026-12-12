@@ -169,7 +169,17 @@ static const char *const SAVE_KEYS[SK_COUNT] = {
     "hide_kthreads", "threads", "mouse", "ascii",
 };
 static char g_base[SK_COUNT][512];
+/* color.<role> as loaded / last saved: the override spec, "" = none */
+static char g_color_base[ROLE_COUNT][64];
 static int g_drag_node = -1;
+
+static void color_value(int role, char *buf, size_t n)
+{
+    if (theme_role_custom(role))
+        theme_role_spec(role, buf, n);
+    else if (n)
+        buf[0] = '\0';
+}
 
 /* bottom bar items of the last frame, for clicks */
 typedef struct {
@@ -468,6 +478,8 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
     g_guard_ttl = cfg->guard_ttl > 0 ? cfg->guard_ttl : GUARD_TTL_DEFAULT;
     for (i = 0; i < SK_COUNT; i++)
         save_value(i, g_base[i], sizeof g_base[i]);
+    for (i = 0; i < ROLE_COUNT; i++)
+        color_value(i, g_color_base[i], sizeof g_color_base[i]);
     return 0;
 }
 
@@ -1106,6 +1118,9 @@ static void draw_status(void)
         put_hints(KCTX_FORM, x, y, right - 1);
     else if (g_mode == MODE_LIST && g_msg[0] && mono() - g_msg_time < MSG_SECONDS)
         cv_text(x, y, right - x - 1, g_msg, st);
+    else if (setup_is_open() && g_mode == MODE_LIST &&
+             setup_ctx() == KCTX_SETUP_COLOR)
+        put_hints(KCTX_SETUP_COLOR, x, y, right - 1);   /* owns every key */
     else if (setup_is_open() && g_mode == MODE_LIST) {
         int used;
 
@@ -2952,6 +2967,7 @@ static int bar_click(const snapshot_t *s, int x, double *delay)
             return UI_REQ_NONE;
         case KCTX_SETUP: case KCTX_SETUP_LAYOUT: case KCTX_SETUP_COLUMNS:
         case KCTX_SETUP_COLORS: case KCTX_SETUP_GENERAL: case KCTX_SETUP_LIST:
+        case KCTX_SETUP_COLOR:
             if (b->action == A_NONE)
                 return UI_REQ_NONE;
             return setup_key(s, b->keys[0], delay);
@@ -3293,17 +3309,21 @@ static void save_value(int k, char *buf, size_t n)
  * started with (mtoprc plus the command line) or from the last successful
  * save - that is, what was changed here, and only that. A command-line
  * option that was not touched is not written into the file, and a value
- * changed and changed back is not written either. Other lines of mtoprc
- * (comments, rules, color.* lines) are left alone by config_write_keys().
+ * changed and changed back is not written either. The same goes for the
+ * colours edited in the setup screen: a role whose override changed gets
+ * its color.<role> line (in place, or appended), and one whose override
+ * was dropped loses it. Other lines of mtoprc (comments, rules, other
+ * color.* lines) are left alone by config_write_keys().
  */
 void ui_save_config(void)
 {
-    static char vals[SK_COUNT][512];
-    const char *keys[SK_COUNT], *values[SK_COUNT];
+    static char vals[SK_COUNT][512], cvals[ROLE_COUNT][64];
+    static char ckeys[ROLE_COUNT][48];
+    const char *keys[SK_COUNT + ROLE_COUNT], *values[SK_COUNT + ROLE_COUNT];
     char path[512], err[256], names[160];
     const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
     size_t len = 0;
-    int i, n = 0;
+    int i, n = 0, ncol = 0;
 
     names[0] = '\0';
     for (i = 0; i < SK_COUNT; i++) {
@@ -3316,6 +3336,27 @@ void ui_save_config(void)
         if (len < sizeof names)
             len += (size_t)snprintf(names + len, sizeof names - len, "%s%s",
                                     len ? " " : "", SAVE_KEYS[i]);
+    }
+    for (i = 0; i < ROLE_COUNT; i++) {
+        color_value(i, cvals[i], sizeof cvals[i]);
+        if (strcmp(cvals[i], g_color_base[i]) == 0)
+            continue;
+        snprintf(ckeys[i], sizeof ckeys[i], "color.%s", theme_role_name(i));
+        keys[n] = ckeys[i];
+        values[n] = cvals[i][0] ? cvals[i] : NULL;      /* NULL removes */
+        n++;
+        ncol++;
+    }
+    if (ncol && len < sizeof names) {
+        if (ncol == 1) {
+            const char *k = keys[n - 1];
+
+            len += (size_t)snprintf(names + len, sizeof names - len, "%s%s",
+                                    len ? " " : "", k);
+        } else {
+            len += (size_t)snprintf(names + len, sizeof names - len,
+                                    "%s%d colors", len ? " " : "", ncol);
+        }
     }
     if (!config_path(file, path, sizeof path, err, sizeof err)) {
         ui_message("cannot save: %s", err);
@@ -3331,6 +3372,8 @@ void ui_save_config(void)
     }
     for (i = 0; i < SK_COUNT; i++)
         memcpy(g_base[i], vals[i], sizeof g_base[i]);
+    for (i = 0; i < ROLE_COUNT; i++)
+        memcpy(g_color_base[i], cvals[i], sizeof g_color_base[i]);
     ui_message("saved %s to %s", names, path);
 }
 
