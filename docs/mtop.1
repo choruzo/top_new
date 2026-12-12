@@ -179,6 +179,17 @@ Pause refresh; increase/decrease delay; refresh and redraw; suspend.
 .B S / F2; W
 Open setup; save settings changed since startup or the previous save.
 .TP
+.B p
+Choose a saved profile from a menu (the active one is checked; (none)
+means mtoprc alone) and switch to it at once. Switching changes the look:
+layout, columns, sort, theme and colors, delay, tree, threads and the
+user, command-line and kernel-thread filters. It never adds or removes
+guard rules: rule lines in a profile only apply at startup. --colors,
+--ascii and --no-mouse stay in force across a switch; other command-line
+settings give way to the profile. The status line shows the active
+profile's name next to the delay. W then also records the choice as the
+profile key of mtoprc.
+.TP
 .B Alt-arrows
 Resize the focused panel using the nearest split.
 .SS Process list and detail
@@ -229,11 +240,12 @@ In the rule editor: accept/cancel; cycle templates; clear line/delete word.
 Arrow keys and Home/End edit the text. Validation errors appear immediately.
 .SS System panels and setup
 In graph, [ and ] or Left/Right choose a metric. Disk, net and temp scroll
-with the navigation keys. In cgroups, navigation selects a row and Enter
+with the navigation keys; gpu scrolls its process list. In cgroups, navigation selects a row and Enter
 shows the selected cgroup.
 .PP
 Setup applies changes immediately. Esc, q, S or F2 closes it; W saves.
-Tab/Shift-Tab or 1 through 4 choose Layout, Columns, Colors or General.
+Tab/Shift-Tab or 1 through 5 choose Layout, Columns, Colors, General or
+Profiles (shortened to Cols, Gen and Prof when the pane is narrow).
 Navigation keys select rows. In Layout: h/v split horizontally/vertically,
 c replaces a panel, Delete/x removes, s swaps children, +/\- changes size,
 e edits size, p loads a preset, Enter edits the selected item, and
@@ -242,8 +254,18 @@ s sorts (again reverses). In Colors: the list has the themes, then every
 role with a sample (* marks a customized one); Enter or Space on a theme
 uses it, on a role opens the color editor, and Delete/x puts the role back
 to the theme's colors. In General: Space/Enter toggles and +/\- or
-Left/Right changes the refresh delay. Picker lists accept Enter or cancel
-with Esc.
+Left/Right changes the refresh delay. In Profiles: (none) and the saved
+profiles, the active one marked with *; Enter or Space (or a second click)
+switches to the selected one as p does, n saves the current settings as a
+new profile (type its name, Enter), o overwrites the selected profile with
+them and Delete/x deletes it; o and Delete ask y/N on the status line, and
+deleting the profile that mtoprc selects also removes that profile line.
+A saved profile holds the keys W would write (layout, columns, sort, theme,
+delay, tree, cmdline, hide_kthreads, threads, mouse, ascii) with their
+current values, plus a color.ROLE line for each customized role; other
+lines of an existing file, rules included, are kept. Picker lists accept
+Enter or cancel with Esc. Closing setup while the color editor is open
+cancels the edit, as Esc does.
 .PP
 The color editor shows the role's foreground and background (each default
 or RGB, with R, G and B rows), its bold, dim and reverse attributes and a
@@ -319,7 +341,7 @@ split := (vsplit | hsplit) ( size, node, node )
 size  := INTEGER% | INTEGER | auto
 panel := header | cpu | mem | topmem[:watch] | procs
        | watch | guard[:auto] | detail | disk | net
-       | psi | temp | cgroups | graph[:METRIC]
+       | psi | temp | cgroups | graph[:METRIC] | gpu
 .fi
 .PP
 vsplit stacks top and bottom; hsplit places children side by side.
@@ -335,7 +357,18 @@ no space without rules, otherwise up to 40%; that split's size is ignored.
 Elsewhere guard:auto acts as an ordinary guard panel.
 .PP
 A bare graph means graph:cpu. Metrics: cpu, mem, swap, load, net.rx, net.tx,
-disk.rd, disk.wr, psi.cpu, psi.mem, psi.io, temp and gpu.
+disk.rd, disk.wr, psi.cpu, psi.mem, psi.io, temp and gpu (graph:gpu, the
+busiest GPU that publishes a busy percentage).
+.PP
+gpu shows one block per DRM card from sysfs: name and driver, a busy bar,
+VRAM used/total with a bar, current/maximum clock, temperature and power
+when the driver publishes them. A driver without a busy figure (i915, xe,
+the proprietary nvidia driver) is shown as "busy n/a" with no bar; without
+any card the panel says "no GPU found in /sys/class/drm". Below the cards,
+when there is room, the processes using the GPU most (fdinfo, own
+processes only unless run as root), with their GPU% and VRAM; the panel
+reads fdinfo only while that list is visible. Short panels fall back to
+one line per card.
 .SH CONFIGURATION
 Default: $XDG_CONFIG_HOME/mtop/mtoprc, otherwise
 $HOME/.config/mtop/mtoprc. Built-in defaults are overridden by the file,

@@ -23,6 +23,8 @@ terminate it").
 | A test launched with a rule; the guard terminated it | `--layout server`: CPU graph, network and disks |
 | ![Setup screen](docs/screenshots/setup.png) | ![Linux console](docs/screenshots/v1-linux-console-ascii.png) |
 | Setup screen (`S`): layout, columns, colours, options | Linux console without UTF-8 (`TERM=linux LANG=C`) |
+| ![GPU panel](docs/screenshots/v1.1-gpu-panel.png) | ![Profiles tab](docs/screenshots/v1.1-profiles.png) |
+| `gpu` panel and `graph:gpu` with a VA-API encode running | Setup screen, Profiles tab: switch, save, delete |
 
 More screenshots (light theme, threads, cgroup filter, 60×20) are in
 [docs/screenshots](docs/screenshots).
@@ -128,6 +130,7 @@ apply where you are.
 | `Tab` `Shift-Tab` · `Alt+arrows` | focus next/previous panel · resize the focused panel |
 | `z` · `+` `-` · `Ctrl-L` | pause · refresh less/more often · repaint now |
 | `S` `F2` · `W` | setup screen · save changed settings to `mtoprc` |
+| `p` | switch profile (look only; guard rules never change) |
 | `↑` `↓` `j` `k` `PgUp` `PgDn` `g` `G` | move the selection |
 | `F6` · `<` `>` · `I` · `P` `M` `T` `N` | sort menu · previous/next column · invert · sort by CPU/memory/time/PID |
 | `/` · `Esc` · `u` | filter by name · clear filter (text, cgroup, user) · pick a user |
@@ -141,7 +144,8 @@ apply where you are.
 
 With marked processes, `x`, `F9`, `[`, `]`, `w` and `R` act on all of them.
 In the `graph` panel `[` `]` change the metric; `Enter` on a row of the
-`cgroups` panel shows only that cgroup's processes.
+`cgroups` panel shows only that cgroup's processes; the `gpu` panel scrolls
+its process list.
 
 **Mouse** (when the terminal supports it): click to select or focus, double
 click for the detail, wheel to scroll, click a column header to sort, drag
@@ -159,13 +163,29 @@ split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
 panel := header | cpu | mem | topmem[:watch] | procs | watch
        | guard[:auto] | detail | disk | net | psi | temp | cgroups
-       | graph[:metric]
+       | graph[:metric] | gpu
 ```
 
 Graph metrics: `cpu`, `mem`, `swap`, `load`, `net.rx`, `net.tx`, `disk.rd`,
-`disk.wr`, `psi.cpu`, `psi.mem`, `psi.io`, `temp`, `gpu`. `topmem:watch` turns
+`disk.wr`, `psi.cpu`, `psi.mem`, `psi.io`, `temp`, `gpu` (`graph:gpu`: the
+busiest GPU that publishes a busy percentage). `topmem:watch` turns
 into the watch panel while something is watched; `guard:auto` is a strip
 that only appears while there are rules.
+
+The `gpu` panel shows one block per card (from `/sys/class/drm`): name and
+driver, a busy bar, VRAM used/total, current/maximum clock, and temperature
+and power when the driver has them. A driver without a busy figure (i915,
+xe, proprietary nvidia) says `busy n/a (i915 has no sysfs figure)` instead
+of drawing an empty bar; with no card it says `no GPU found in
+/sys/class/drm`. Under the cards, when there is room, it lists the
+processes that use the GPU most (GPU% and VRAM from `fdinfo`; only your own
+processes unless you are root). It only reads `fdinfo` while that list is
+visible, and a short panel falls back to one line per card:
+
+```sh
+mtop --layout 'vsplit(auto, header, vsplit(50%, hsplit(55%, gpu, vsplit(50%, graph:gpu, mem)), procs))' \
+     --columns 'pid user gpu gpu_mem cpu mem res command' --sort -gpu_mem
+```
 
 Three presets are built in: `default`, `server` and `laptop`
 (`mtop --layout laptop`, or `layout = laptop` in `mtoprc`). Some examples:
@@ -326,6 +346,25 @@ are at most 32 bytes. A profile file cannot select another profile (no
 chains). Profiles are plain files: edit them directly, or copy the keys
 you want to differ from `mtoprc`.
 
+**Switching at run time.** `p` opens a menu with the saved profiles (the
+active one checked) and `(none)` for `mtoprc` alone; the choice applies at
+once. The setup screen has a **Profiles** tab too (`S`, then `5`): `Enter`
+switches, `n` saves the current settings as a new profile, `o` overwrites
+the selected one and `Del` deletes it (both ask `y/N`; deleting the
+profile that `mtoprc` selects also removes its `profile =` line). A saved
+profile holds the same keys `W` writes to `mtoprc` (layout, columns, sort,
+theme, delay, tree, cmdline, hide_kthreads, threads, mouse, ascii) with
+their current values, plus the custom colours; other lines of an existing
+file are kept. The active profile is shown on the status line, next to the
+delay, and `W` also stores the choice as `profile =` in `mtoprc`.
+
+A switch changes the look only: layout, columns, sort, theme and colours,
+delay, tree and thread view, and the user, command-line and kernel-thread
+filters. **It never adds or removes guard rules**: `rule` lines in a
+profile only apply at startup. `--colors`, `--ascii` and `--no-mouse`
+describe the terminal and stay in force across a switch; the other
+command-line settings give way to the profile you pick.
+
 **Themes and colours.** Themes are defined in 24-bit colour and quantised
 to whatever the terminal offers (256, 16, 8 or none). Any role can be
 overridden with `color.<role>`. Roles: `default`, `dim`, `label`, `value`,
@@ -351,8 +390,9 @@ editor:
 - a short palette: `Space` (or a click) puts the colour into the
   foreground or the background, whichever you edited last;
 - every change repaints the whole screen at once; `Enter` keeps it, `Esc`
-  puts back what the role had, `x` (here or in the list) returns to the
-  theme's colours;
+  puts back what the role had (closing the setup screen with the editor
+  open does the same), `x` (here or in the list) returns to the theme's
+  colours;
 - with 256, 16 or 8 colours a line tells what the colours become (the
   sample uses the same quantisation); without colours only the attributes
   show;

@@ -38,6 +38,16 @@ hilos y entorno.
 
 ![Detalle de un proceso](docs/screenshots/detail.png)
 
+Panel `gpu` (1.1) con `graph:gpu` al lado y las columnas `gpu`/`gpu_mem`,
+con una codificación VA-API en marcha.
+
+![Panel GPU](docs/screenshots/v1.1-gpu-panel.png)
+
+Pestaña Profiles de la configuración (1.1): cambiar de perfil, guardar el
+actual como perfil nuevo, sobrescribir y borrar.
+
+![Perfiles](docs/screenshots/v1.1-profiles.png)
+
 Un hilo por fila (`H` o `-H`).
 
 ![Hilos](docs/screenshots/threads.png)
@@ -281,6 +291,29 @@ perfil (sin cadenas). Los perfiles son ficheros de texto: edítalos
 directamente o copia en ellos las claves que quieras cambiar respecto a
 `mtoprc`.
 
+**Cambiar de perfil en marcha.** `p` abre un menú con los perfiles
+guardados (el activo marcado) y `(none)` para quedarse solo con `mtoprc`;
+lo elegido se aplica al momento. La pantalla de configuración tiene además
+una pestaña **Profiles** (`S` y luego `5`): `Enter` cambia al perfil
+elegido, `n` guarda la configuración actual como perfil nuevo (se escribe
+el nombre y `Enter`), `o` sobrescribe el elegido y `Supr`/`x` lo borra;
+las dos últimas piden `y/N` en la línea de estado, y borrar el perfil que
+selecciona `mtoprc` quita también su línea `profile =`. Un perfil guardado
+lleva las mismas claves que `W` escribe en `mtoprc` (layout, columns,
+sort, theme, delay, tree, cmdline, hide_kthreads, threads, mouse, ascii)
+con sus valores actuales, más los colores personalizados; el resto de
+líneas de un fichero que ya existía se conserva. El perfil activo aparece
+en la línea de estado, junto al intervalo, y `W` guarda además la elección
+como `profile =` en `mtoprc`.
+
+El cambio solo toca el aspecto: distribución, columnas, orden, tema y
+colores, intervalo, árbol e hilos, y los filtros de usuario, línea de
+comandos e hilos del kernel. **Nunca añade ni quita reglas del vigilante**:
+las líneas `rule` de un perfil solo se aplican al arrancar. `--colors`,
+`--ascii` y `--no-mouse` describen la terminal y se mantienen tras el
+cambio; el resto de opciones de la línea de comandos ceden ante el perfil
+elegido.
+
 La precedencia es: valores integrados < fichero < perfil < línea de
 comandos. Las opciones de la línea de comandos (`-d`, `--colors`, `--ascii`,
 `--no-mouse`, `--layout`, `--columns`, `--sort`, `-u`, `--cmdline`,
@@ -447,6 +480,7 @@ Generales:
 | `Ctrl-Z` | suspender (devuelve la terminal; `fg` para volver) |
 | `S` / `F2` | pantalla de configuración (distribución, columnas, colores y opciones; ver abajo) |
 | `W` | guardar en `mtoprc` los ajustes cambiados (ver [Guardar desde la interfaz](#guardar-desde-la-interfaz-w)) |
+| `p` | cambiar de perfil: solo el aspecto, las reglas del vigilante no cambian (ver [Perfiles](#perfiles)) |
 | `Alt+←↑↓→` | redimensionar el panel con foco: `↓`/`→` lo agrandan, `↑`/`←` lo encogen (mueve la división más cercana en esa dirección) |
 
 Lista de procesos:
@@ -574,10 +608,13 @@ Ya no quedan teclas reservadas. `k` es "subir"
 
 ### Pantalla de configuración (`S`, `F2`)
 
-A la izquierda, un panel con cuatro pestañas; a la derecha, la distribución
+A la izquierda, un panel con cinco pestañas (si no caben sus nombres
+largos se abrevian: `Cols`, `Gen`, `Prof`); a la derecha, la distribución
 real, que se actualiza en cada cambio (con menos de 75 columnas el panel
 ocupa toda la pantalla). Todo se aplica al momento; `Esc` (o `q`, `S`,
-`F2`) cierra y `W` guarda. `Tab`/`Shift-Tab` o `1`–`4` cambian de pestaña,
+`F2`) cierra y `W` guarda. Cerrar con el editor de colores abierto equivale
+a `Esc`: el papel vuelve a lo que tenía. `Tab`/`Shift-Tab` o `1`–`5`
+cambian de pestaña,
 `↑`/`↓`/`j`/`k`, `PgUp`/`PgDn`, `Home`/`End` se mueven por la lista.
 
 | Pestaña | Teclas |
@@ -586,6 +623,7 @@ ocupa toda la pantalla). Todo se aplica al momento; `Esc` (o `q`, `S`,
 | **Columns**: todas las columnas, primero las visibles en su orden, con `[✓]` y la flecha de orden | `espacio`/`Enter` muestran u ocultan; `[`/`]` (o `-`/`+`) la mueven a la izquierda / derecha; `s` ordena por ella (otra vez: invierte) |
 | **Colors**: los temas y, debajo, cada papel con su nombre y una muestra (`*` marca los personalizados) | `Enter`/`espacio` sobre un tema lo aplica; sobre un papel abre el editor de colores; `Supr`/`x` devuelve el papel a los colores del tema |
 | **General**: intervalo, árbol, línea de comandos, hilos del kernel, una fila por hilo, ratón y ASCII | `espacio`/`Enter` alternan; `+`/`-`, `←`/`→` cambian el intervalo |
+| **Profiles**: `(none)` y los perfiles guardados, el activo con `*` | `Enter`/`espacio` (o un segundo clic) cambian a él; `n` guarda el actual como perfil nuevo; `o` sobrescribe el elegido; `Supr`/`x` lo borra (los dos preguntan); las reglas del vigilante nunca cambian |
 
 En las listas para elegir panel, métrica o predefinida: flechas, `Enter`,
 `Esc` (volver sin cambiar nada) y una letra salta al siguiente nombre que
@@ -724,7 +762,7 @@ split := ("vsplit" | "hsplit") "(" size "," node "," node ")"
 size  := N% | N | auto
 panel := header | cpu | mem | topmem [":watch"] | procs | watch
        | guard [":auto"] | detail | disk | net | psi | temp | cgroups
-       | graph [":" métrica]
+       | graph [":" métrica] | gpu
 ```
 
 Tres paneles llevan argumento, pegado con dos puntos. `graph` lleva la
@@ -740,7 +778,8 @@ Las métricas son `cpu` (CPU total, %), `mem` y `swap` (% usado), `load`
 (carga a 1 minuto), `net.rx` y `net.tx` (bytes/s de todas las interfaces
 salvo `lo`), `disk.rd` y `disk.wr` (bytes/s de todos los discos),
 `psi.cpu`, `psi.mem` y `psi.io` (presión *some* avg10, %), `temp` (el
-sensor más caliente, °C) y `gpu` (la GPU con más ocupación, %). Una
+sensor más caliente, °C) y `gpu` (`graph:gpu`, la GPU con más ocupación
+entre las que publican ese porcentaje, %). Una
 métrica desconocida es un error de sintaxis que señala dónde está y lista
 las válidas.
 
@@ -777,6 +816,7 @@ abajo).
 | `temp` | una fila por sensor (chip y etiqueta) con barra y valor coloreado según sus umbrales | 16×2 |
 | `cgroups` | tabla de cgroups con procesos, %CPU y RSS sumados, en el orden que da la parte de datos | 24×2 |
 | `graph` | historial de una métrica ocupando todo el panel (ver arriba) | 12×3 |
+| `gpu` | (1.1) un bloque por tarjeta: nombre y driver, barra de ocupación, VRAM, reloj, temperatura y potencia; debajo, los procesos que más GPU usan | 20×2 |
 
 Con la distribución por defecto (o cualquier `topmem:watch`), el hueco de `topmem` muestra `watch`
 mientras la lista de vigilados no esté vacía (al arrancar con `-p` o
@@ -881,6 +921,16 @@ sin datos se explica (`no disks`, `no interfaces`, `no sensors`,
   orden). `Enter` o doble clic filtra la lista de procesos por ese cgroup y
   los que cuelgan de él; repetirlo sobre el mismo cgroup, o `Esc` en la
   lista, lo quita.
+- `gpu` (1.1) lee `/sys/class/drm`: por tarjeta, nombre y driver, barra de
+  ocupación, VRAM usada/total con barra, reloj actual/máximo y, si el
+  driver los da, temperatura y potencia. Un driver sin cifra de ocupación
+  (i915, xe, nvidia propietario) dice `busy n/a (i915 has no sysfs
+  figure)` en vez de dibujar una barra vacía; sin tarjetas dice `no GPU
+  found in /sys/class/drm`. Debajo, si cabe, los procesos que más GPU
+  usan con `GPU%` y `VRAM` (de `fdinfo`; solo los tuyos salvo como root),
+  desplazables con las teclas de lista y la rueda. Solo pide `fdinfo`
+  (`PROC_NEED_GPU`) mientras esa lista se ve; con poca altura pasa a una
+  línea por tarjeta.
 - `graph` dibuja una columna por muestra (lo nuevo a la derecha) rellena
   desde abajo con octavos de bloque `▁▂▃▄▅▆▇█` (en ASCII `#` y
   ` .:-=+*#` para la celda de arriba): con h filas hay 8·h niveles. El eje
