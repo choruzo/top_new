@@ -179,6 +179,22 @@ static int f_io_w(const proc_t *p, char *b, size_t n)
         fmt_mem(b, n, (unsigned long long)p->io_wrate);
     return ROLE_DEFAULT;
 }
+static int f_net_rx(const proc_t *p, char *b, size_t n)
+{
+    if (!(p->net_rx >= 0.0))
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, (unsigned long long)p->net_rx);
+    return ROLE_DEFAULT;
+}
+static int f_net_tx(const proc_t *p, char *b, size_t n)
+{
+    if (!(p->net_tx >= 0.0))
+        snprintf(b, n, "-");
+    else
+        fmt_mem(b, n, (unsigned long long)p->net_tx);
+    return ROLE_DEFAULT;
+}
 static int f_cgroup(const proc_t *p, char *b, size_t n)
 {
     const char *s = cgroup_get(p->pid, p->starttime);
@@ -222,6 +238,14 @@ static int c_io_r(const proc_t *a, const proc_t *b)
 static int c_io_w(const proc_t *a, const proc_t *b)
 {
     return CMP(a->io_wrate, b->io_wrate);
+}
+static int c_net_rx(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->net_rx, b->net_rx);
+}
+static int c_net_tx(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->net_tx, b->net_tx);
 }
 static int c_cgroup(const proc_t *a, const proc_t *b)
 {
@@ -289,6 +313,8 @@ static const column_t TABLE[] = {
     {"pss", "PSS", 8, ALIGN_RIGHT, 17, PROC_NEED_SMAPS, 1, f_pss, c_pss},
     {"swap", "SWAP", 8, ALIGN_RIGHT, 18, PROC_NEED_SMAPS, 1, f_swap, c_swap},
     {"cgroup", "CGROUP", 20, ALIGN_LEFT, 19, PROC_NEED_CGROUP, 0, f_cgroup, c_cgroup},
+    {"net_rx", "RX/s", 8, ALIGN_RIGHT, 20, PROC_NEED_NET, 1, f_net_rx, c_net_rx},
+    {"net_tx", "TX/s", 8, ALIGN_RIGHT, 21, PROC_NEED_NET, 1, f_net_tx, c_net_tx},
 };
 #define NTABLE ((int)(sizeof TABLE / sizeof TABLE[0]))
 
@@ -313,7 +339,7 @@ static int find(const char *id, size_t len)
 const char *columns_known(void)
 {
     return "pid user pri ni virt res shr state cpu mem time threads tgid io_r io_w fds pss swap "
-           "cgroup command";
+           "cgroup net_rx net_tx command";
 }
 
 int columns_configure(const char *spec, char *err, size_t errcap)
@@ -583,6 +609,18 @@ int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n)
         if (!(p->io_wrate >= 0.0))
             return 0;
         snprintf(buf, n, "%.1f", p->io_wrate);
+        return 1;
+    }
+    if (strcmp(id, "net_rx") == 0) {
+        if (!(p->net_rx >= 0.0))
+            return 0;
+        snprintf(buf, n, "%.1f", p->net_rx);
+        return 1;
+    }
+    if (strcmp(id, "net_tx") == 0) {
+        if (!(p->net_tx >= 0.0))
+            return 0;
+        snprintf(buf, n, "%.1f", p->net_tx);
         return 1;
     }
     if (strcmp(id, "command") == 0) {
