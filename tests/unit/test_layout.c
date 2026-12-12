@@ -12,11 +12,17 @@
  */
 #define _GNU_SOURCE
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include "canvas.h"
 #include "columns.h"
+#include "glyphs.h"
+#include "term.h"
+#include "view.h"
 #include "config.h"
 #include "layout.h"
 #include "panel.h"
@@ -95,6 +101,148 @@ static int check_moves(const char *f, size_t n, int cols, int rows,
         }
     }
     return moves;
+}
+
+/*
+ * Code points whose width a terminal may see differently: emoji, bidi and
+ * format controls, combining marks. The canvas must count them so that a
+ * row never reaches past its width (a process name spoofing the next row).
+ */
+static void canvas_widths(void)
+{
+    static const struct { const char *s; int w; } cases[] = {
+        { "\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80rkt", 9 }, /* 3 rockets */
+        { "\xE2\x80\xAE" "abc", 4 },            /* U+202E RLO: '?' */
+        { "\xE2\x81\xA6" "x", 2 },              /* U+2066 LRI */
+        { "\xEF\xBB\xBF", 1 },                  /* U+FEFF */
+        { "\xE2\x80\x8D", 1 },                  /* ZWJ */
+        { "e\xCC\x81", 1 },                     /* e + U+0301 */
+        { "a\xE0\xA4\x81", 1 },                 /* U+0901 (Mn, not 0300..036F) */
+        { "\xE2\x98\x94", 2 },                  /* U+2614 umbrella, wide */
+        { "\xF0\x9F\xA6\x80", 2 },              /* U+1F980 crab */
+        { "\xF0\x9F\xAA\x90", 2 },              /* U+1FA90 ringed planet */
+        { "\xE2\x98\xBA\xEF\xB8\x8F", 2 },      /* U+263A + VS16: 1 + '?' */
+        { "\xF0\x9F\x87\xAA\xF0\x9F\x87\xB8", 2 }, /* flag: two '?' */
+        { "\xE4\xB8\xAD", 2 },                  /* CJK */
+        { "\xC3\xA9", 1 },
+    };
+    char big[512], frame_txt[64];
+    term_buf_t out = { 0 };
+    size_t i, len = 0;
+    int used;
+
+    glyphs_init(CONFIG_OFF);
+    CHECK(cv_resize(10, 3) == 0, "cv_resize");
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int w = cv_text_width(cases[i].s);
+
+        CHECK(w == cases[i].w, "width of case %zu: %d, want %d", i, w,
+              cases[i].w);
+    }
+    /* 60 rockets and a forged tail: clipped at the row's 10 columns */
+    for (i = 0; i < 60; i++) {
+        memcpy(big + len, "\xF0\x9F\x9A\x80", 4);
+        len += 4;
+    }
+    memcpy(big + len, "FORGED\xE2\x80\xAE", 10);
+    big[len + 9] = '\0';
+    cv_clear();
+    used = cv_text(0, 1, 10, big, (style_t){ 0, 0, 0 });
+    CHECK(used == 10, "rockets: %d columns", used);
+    cv_text(0, 2, 10, "\xE2\x80\xAE" "ab\xE2\x81\xA9", (style_t){ 0, 0, 0 });
+    cv_render(&out);
+    CHECK(check_moves(out.data, out.len, 10, 3, "widths") >= 0, "moves");
+    CHECK(memmem(out.data, out.len, "FORGED", 6) == NULL, "tail drawn");
+    CHECK(memmem(out.data, out.len, "\xE2\x80\xAE", 3) == NULL &&
+          memmem(out.data, out.len, "\xE2\x81\xA9", 3) == NULL,
+          "bidi control passed to the terminal");
+    snprintf(frame_txt, sizeof frame_txt, "?ab?");
+    CHECK(memmem(out.data, out.len, frame_txt, 4) != NULL, "bidi as '?'");
+    term_buf_free(&out);
+    cv_free();
+}
+
+/* Write the frame to /dev/null: ui_render() is what ends a key hold. */
+static void render_quietly(const snapshot_t *s)
+{
+    int fd = dup(STDOUT_FILENO), nul = open("/dev/null", O_WRONLY);
+
+    ui_draw(s);
+    fflush(stdout);
+    dup2(nul, STDOUT_FILENO);
+    ui_render();
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+    close(nul);
+}
+
+/*
+ * The filter line: stray UTF-8 bytes become '?', so the text stays valid
+ * and drawing it with the cursor on a character cannot overflow (12
+ * continuation bytes after 'a' used to). Then keys typed ahead of the kill
+ * confirmation: the 'n' that came with the 'x' must not answer it.
+ */
+static void input_keys(void)
+{
+    config_t cfg;
+    static snapshot_t snap;
+    char err[256];
+    double delay = 2.0;
+    const char *f;
+    size_t n;
+    int i;
+
+    config_defaults(&cfg);
+    cfg.ascii = CONFIG_OFF;
+    cfg.mouse = CONFIG_OFF;
+    proc_root_set("tests/fixtures/basic");
+    snapshot_init(&snap);
+    ui_init(0, 120, 40);
+    CHECK(ui_configure(&cfg, 0, err, sizeof err) == 0, "configure: %s", err);
+    snapshot_refresh_ex(&snap, 'N', ui_needs());
+    ui_snapshot_ready(&snap);
+    ui_needs();
+    render_quietly(&snap);
+
+    ui_handle_key(&snap, '/', &delay);
+    ui_handle_key(&snap, 'a', &delay);
+    for (i = 0; i < 12; i++)
+        ui_handle_key(&snap, 0x80, &delay);
+    ui_handle_key(&snap, KEY_HOME, &delay);
+    ui_draw(&snap);
+    CHECK(strcmp(view_text(), "a????????????") == 0, "stray bytes: '%s'",
+          view_text());
+    ui_handle_key(&snap, KEY_END, &delay);
+    ui_handle_key(&snap, 0xBF, &delay);                 /* Latin-1 '¿' */
+    ui_handle_key(&snap, 0xC3, &delay);                 /* é */
+    ui_handle_key(&snap, 0xA9, &delay);
+    ui_handle_key(&snap, 0xE2, &delay);                 /* cut short */
+    ui_handle_key(&snap, 'b', &delay);
+    ui_handle_key(&snap, 0xC0, &delay);                 /* never valid */
+    ui_handle_key(&snap, 0xAF, &delay);
+    ui_handle_key(&snap, 0xED, &delay);                 /* surrogate */
+    ui_handle_key(&snap, 0xA0, &delay);
+    ui_handle_key(&snap, 0x80, &delay);
+    CHECK(strcmp(view_text(), "a?????????????\xC3\xA9?b???") == 0,
+          "utf-8 input: '%s'", view_text());
+    ui_handle_key(&snap, KEY_HOME, &delay);
+    ui_draw(&snap);
+    ui_handle_key(&snap, 0x15, &delay);          /* Ctrl-U */
+    ui_handle_key(&snap, 0x1b, &delay);                 /* close the line */
+    render_quietly(&snap);
+
+    /* 'x' and 'n' in one read: the dialog stays */
+    ui_handle_key(&snap, 'x', &delay);
+    ui_handle_key(&snap, 'n', &delay);
+    render_quietly(&snap);
+    f = ui_frame_data(&n);
+    CHECK(memmem(f, n, "[y/N]", 5) != NULL, "type-ahead answered the dialog");
+    ui_handle_key(&snap, 'n', &delay);                  /* seen: answers */
+    ui_draw(&snap);
+    f = ui_frame_data(&n);
+    CHECK(memmem(f, n, "[y/N]", 5) == NULL, "dialog not closed by 'n'");
+    ui_free();
+    snapshot_free(&snap);
 }
 
 static void render_sizes(int ascii)
@@ -304,6 +452,8 @@ int main(void)
           strcmp(layout_preset_name(), "laptop") == 0, "load preset");
 
     narrow_columns();
+    canvas_widths();
+    input_keys();
     render_sizes(0);
     render_sizes(1);
     restricted_notes();
