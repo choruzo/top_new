@@ -100,7 +100,12 @@ static void json_string(FILE *f, const char *s)
             continue;
         }
         len = utf8_seq_len(p);
-        if (len) {
+        if (c == 0x7f || (len == 2 && c == 0xc2 && p[1] <= 0x9f)) {
+            /* DEL and the C1 controls (U+009B is CSI for some terminals)
+             * are escaped, so `cat`-ing the output stays harmless. */
+            fprintf(f, "\\u%04x", c == 0x7f ? 0x7f : p[1]);
+            p += c == 0x7f ? 1 : 2;
+        } else if (len) {
             fwrite(p, 1, (size_t)len, f);
             p += len;
         } else {
@@ -315,7 +320,12 @@ static void csv_put(FILE *f, const char *s)
             continue;
         }
         len = utf8_seq_len(p);
-        if (len) {
+        /* U+0080..U+009F (C2 80..C2 9F) are C1 controls: U+009B is CSI
+         * for some terminals even in UTF-8, so they never go out raw. */
+        if (len == 2 && c == 0xc2 && p[1] <= 0x9f) {
+            fputc('?', f);
+            p += 2;
+        } else if (len) {
             fwrite(p, 1, (size_t)len, f);
             p += len;
         } else {

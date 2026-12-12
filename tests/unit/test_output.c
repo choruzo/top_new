@@ -411,13 +411,12 @@ static void synthetic_tests(void)
         free(csv);
     }
 
-    /* CSV has no escape for control bytes: C0, DEL and invalid UTF-8
-     * (including a lone C1 byte) become '?', while a valid UTF-8 sequence
-     * that encodes a C1 codepoint is kept, like the JSON escaper does. */
+    /* CSV has no escape for control bytes: C0, DEL, invalid UTF-8 and
+     * UTF-8 that encodes a C1 codepoint (U+0080..U+009F) become '?'. */
     {
         static const char weird[] = "\x1b[41mEVIL\x07\xc2\x9b\x80\x7fZ";
         static const char want[] =
-            "pid,command\r\n43,?[41mEVIL?\xc2\x9b??Z\r\n";
+            "pid,command\r\n43,?[41mEVIL????Z\r\n";
         char *csv = NULL;
         FILE *f;
 
