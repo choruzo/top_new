@@ -802,6 +802,7 @@ int config_write_keys(const char *path, const char *const keys[],
     int have_file = 0, fd = -1, rc = -1;
     size_t pos, i;
 
+    tmp[0] = '\0';              /* no temporary file to unlink yet */
     if (err && errcap)
         err[0] = '\0';
     if (!keys || !values || n < 0) {
@@ -834,11 +835,19 @@ int config_write_keys(const char *path, const char *const keys[],
         return -1;
     if (mkdir_p(dir, err, errcap) != 0)
         return -1;
-    if (read_whole(target, &in, err, errcap) != 0)
-        return -1;
+    /*
+     * Inspect the resolved target before reading it: a device or directory
+     * is refused, and a file owned by another uid is never opened for a
+     * rewrite (this also avoids a misleading read error for it).
+     */
     if (stat(target, &st) == 0) {
         if (!S_ISREG(st.st_mode)) {
             set_err(err, errcap, "%s: not a regular file", target);
+            goto done;
+        }
+        if (st.st_uid != geteuid()) {
+            set_err(err, errcap, "refusing to write %s: owned by uid %u",
+                    target, (unsigned)st.st_uid);
             goto done;
         }
         have_file = 1;
@@ -846,6 +855,8 @@ int config_write_keys(const char *path, const char *const keys[],
         set_err(err, errcap, "%s: %s", target, strerror(errno));
         goto done;
     }
+    if (read_whole(target, &in, err, errcap) != 0)
+        return -1;
 
     /* Keep the line ending style of the file for replaced/appended lines. */
     for (pos = 0; pos + 1 < in.len; pos++)

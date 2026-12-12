@@ -17,6 +17,7 @@
 #include "snapshot.h"
 #include "util.h"
 #include "view.h"
+#include "watch.h"
 
 static int g_checks;
 static int g_failures;
@@ -144,6 +145,21 @@ int main(void)
     check(view_count() == 5, "view: empty path disables the filter");
     check(view_needs() == 0 && !view_filtered(),
           "view: no cgroup need when the filter is off");
+
+    /* Only watched matches (pid, starttime), so a recycled PID does not
+     * reappear as the process the user selected. */
+    watch_free();
+    view_set_only_watched(1);
+    check(watch_add(10, 1010, "ten") == 0, "view: watch the first identity");
+    view_build(&s);
+    check(view_count() == 1 && seen(&s, 10),
+          "view: only-watched shows the watched identity");
+    procs[0].starttime = 9999;           /* same PID, new process */
+    view_build(&s);
+    check(view_count() == 0 && !seen(&s, 10),
+          "view: only-watched hides a recycled PID");
+    view_set_only_watched(0);
+    watch_free();
 
     cgroup_free();
     view_free();

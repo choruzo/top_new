@@ -508,6 +508,46 @@ int main(void)
             check_str(out, "delay = 4.5\n", "symlink target rewritten");
         }
 
+        /* A path that is not a regular file is refused before any temporary
+         * file exists, so the (formerly uninitialised) cleanup unlink must
+         * never run. */
+        {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "7" };
+            char directory[512];
+
+            join(directory, sizeof directory, dir, "not-a-file");
+            check(mkdir(directory, 0700) == 0, "make a directory target");
+            check(config_write_keys(directory, keys, values, 1, err,
+                                   sizeof err) != 0 &&
+                  strstr(err, "not a regular file") != NULL,
+                  "directory target is refused cleanly");
+            check(stat(directory, &st) == 0 && S_ISDIR(st.st_mode),
+                  "directory target is not unlinked");
+            check(config_write_keys("/dev/null", keys, values, 1, err,
+                                   sizeof err) != 0 &&
+                  strstr(err, "not a regular file") != NULL,
+                  "device target is refused cleanly");
+            check(access("/dev/null", F_OK) == 0, "device target is untouched");
+            rmdir(directory);
+        }
+
+        /* A target owned by another uid is refused before it is opened,
+         * even when the caller is privileged enough to write it. */
+        if (geteuid() != 0 && stat("/etc/passwd", &st) == 0 &&
+            S_ISREG(st.st_mode) && st.st_uid != geteuid()) {
+            static const char *const keys[] = { "delay" };
+            static const char *const values[] = { "7" };
+
+            check(config_write_keys("/etc/passwd", keys, values, 1, err,
+                                   sizeof err) != 0 &&
+                  strstr(err, "refusing to write") != NULL &&
+                  strstr(err, "owned by uid") != NULL,
+                  "foreign-owned target is refused");
+        } else {
+            printf("skip foreign-owner test (running as its owner)\n");
+        }
+
         /* Read-only directory: fail cleanly and leave the original intact. */
         if (geteuid() != 0) {
             static const char *const keys[] = { "delay" };
@@ -537,8 +577,6 @@ int main(void)
     /* Clean up the files we created. */
     join(path, sizeof path, dir, "home/.config/mtop/mtoprc");
     unlink(path);
-    join(path, sizeof path, dir, "home/.config/mtop");
-    rmdir(path);
     join(path, sizeof path, dir, "home/.config");
     rmdir(path);
     join(path, sizeof path, dir, "home");

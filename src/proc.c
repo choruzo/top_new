@@ -436,19 +436,54 @@ unsigned long long proc_starttime(int pid)
     return st;
 }
 
+/*
+ * A pidfd binds the signal to the identity that was checked, closing the
+ * window between the starttime read and kill(). Kernels without the
+ * syscalls still build and use the old path.
+ */
+#if defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
+#define MTOP_HAVE_PIDFD 1
+#endif
+
 int proc_signal_checked(int pid, unsigned long long starttime, int sig)
 {
     unsigned long long now;
+    int pfd = -1;
 
     if (pid <= 0) {
         errno = EINVAL;
         return -1;
     }
+    /*
+     * A synthetic proc root (fixtures, --proc-root) describes a different
+     * process namespace. A real pid read from it must never be signalled.
+     */
+    if (!proc_root_is_procfs()) {
+        errno = EPERM;
+        return -1;
+    }
+#ifdef MTOP_HAVE_PIDFD
+    pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (pfd < 0 && errno != ENOSYS)
+        return -1;
+#endif
     if (read_starttime(pid, &now) != 0 || now != starttime) {
         /* gone, unreadable or the PID was recycled by another process */
         errno = ESRCH;
+        if (pfd >= 0)
+            close(pfd);
         return -1;
     }
+#ifdef MTOP_HAVE_PIDFD
+    if (pfd >= 0) {
+        int rc = (int)syscall(SYS_pidfd_send_signal, pfd, sig, NULL, 0);
+        int saved = errno;
+
+        close(pfd);
+        errno = saved;
+        return rc;
+    }
+#endif
     return kill(pid, sig);
 }
 
@@ -795,11 +830,21 @@ int proc_renice_checked(int pid, unsigned long long starttime, int nice)
         errno = EINVAL;
         return -1;
     }
+    /* Same rule as proc_signal_checked(): a fixture pid is not real. */
+    if (!proc_root_is_procfs()) {
+        errno = EPERM;
+        return -1;
+    }
     /* Refuse a recycled PID, exactly like proc_signal_checked(). */
     if (read_starttime(pid, &now) != 0 || now != starttime) {
         errno = ESRCH;
         return -1;
     }
+    /*
+     * setpriority() has no pidfd variant, so a PID recycled between the
+     * check above and this call could still be reniced. It cannot be
+     * signalled, and the window is limited to the uid's own processes.
+     */
     if (nice < -20)
         nice = -20;
     else if (nice > 19)

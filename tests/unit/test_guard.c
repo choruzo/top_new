@@ -340,12 +340,133 @@ static void json_log_tests(void)
     }
 }
 
+static void growth_tests(void)
+{
+    int max_used = 0;
+
+    reset();
+    add("name:^short$ cpu >= 0 -> notify");
+    guard_set_interval(.05);
+    for (int i = 0; i < 10000; i++) {
+        int pid = 100000 + i;
+        char path[8192];
+
+        process(pid, 100, "short", 0, (unsigned long long)pid, 10, 0);
+        guard_tick(2.0 * i);
+        if ((int)guard_table_used() > max_used)
+            max_used = (int)guard_table_used();
+        snprintf(path, sizeof path, "%s/%d/stat", root, pid);
+        unlink(path);
+        snprintf(path, sizeof path, "%s/%d/status", root, pid);
+        unlink(path);
+        snprintf(path, sizeof path, "%s/%d", root, pid);
+        rmdir(path);
+    }
+    /* Two ticks: mark the last identity gone, then reclaim it. */
+    guard_tick(20000);
+    guard_tick(20002);
+    check(max_used <= 64, "short-lived identities do not grow the table");
+    check(guard_table_used() <= 64, "sample table is reclaimed after the processes exit");
+    check(guard_table_capacity() <= 256, "sample table capacity stays bounded");
+}
+
+static int wait_comm(pid_t pid, const char *want)
+{
+    char path[64];
+
+    snprintf(path, sizeof path, "/proc/%d/comm", (int)pid);
+    for (int i = 0; i < 200; i++) {
+        char buf[64];
+
+        if (slurp(path, buf, sizeof buf) > 0) {
+            buf[strcspn(buf, "\n")] = 0;
+            if (!strcmp(buf, want))
+                return 1;
+        }
+        poll(NULL, 0, 10);
+    }
+    return 0;
+}
+
+static int wait_gone(pid_t pid)
+{
+    char path[64];
+
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    for (int i = 0; i < 300; i++) {
+        char buf[4096];
+
+        /* A reaped process has no /proc row. A brief zombie is normal when
+         * the reparented guard is between exit and init's wait(); the bug
+         * was a zombie parented to mtop for as long as mtop lived. */
+        if (slurp(path, buf, sizeof buf) <= 0)
+            return 1;
+        poll(NULL, 0, 10);
+    }
+    return 0;
+}
+
+static void write_guard_state(int pid, const char *rule)
+{
+    char path[8192];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/mtop/%d.guard", root, pid);
+    f = fopen(path, "w");
+    assert(f);
+    assert(!chmod(path, 0600));
+    fprintf(f, "pid=%d\nstarttime=%llu\n", pid, proc_starttime(pid));
+    if (rule)
+        fprintf(f, "rule=%s\n", rule);
+    fclose(f);
+}
+
+static void remote_keep_tests(void)
+{
+    char err[256], path[8192]; guard_remote_t remotes[8];
+    int status;
+    pid_t live = fork();
+
+    assert(live >= 0);
+    if (!live) { execlp("sleep", "sleep", "5", (char *)NULL); _exit(127); }
+    proc_root_set("/proc");
+    check(wait_comm(live, "sleep"), "non-guard child has exec'd");
+    write_guard_state(live, "pid:1 rss >= 0 -> notify");
+
+    /* A live process that is not our guard (or is protected) is hidden but
+     * its state file is kept until the identity is provably dead. */
+    check(guard_remote_list(remotes, 8) == 0, "non-guard live identity is hidden");
+    snprintf(path, sizeof path, "%s/mtop/%d.guard", root, live);
+    check(access(path, F_OK) == 0, "live non-guard state file is kept");
+    check(guard_remote_stop(live, err, sizeof err) < 0, "non-guard identity is never signalled");
+
+    write_guard_state(getpid(), "pid:1 rss >= 0 -> notify");
+    snprintf(path, sizeof path, "%s/mtop/%d.guard", root, getpid());
+    check(guard_remote_list(remotes, 8) == 0, "protected identity is hidden");
+    check(access(path, F_OK) == 0, "protected identity state file is kept");
+    unlink(path);
+
+    /* Without procfs nothing can be verified: keep and hide, never unlink. */
+    write_guard_state(live, "pid:1 rss >= 0 -> notify");
+    snprintf(path, sizeof path, "%s/mtop/%d.guard", root, live);
+    proc_root_set(root);
+    check(guard_remote_list(remotes, 8) == 0, "synthetic root hides live entries");
+    check(access(path, F_OK) == 0, "synthetic root keeps the state file");
+    proc_root_set("/proc");
+
+    kill(live, SIGTERM);
+    waitpid(live, &status, 0);
+    guard_remote_list(remotes, 8);
+    check(access(path, F_OK) < 0, "state file removed once the identity is dead");
+}
+
 static void detach_tests(void)
 {
-    char err[256], path[8192], text[512]; guard_remote_t remotes[8]; int status;
+    char err[256], path[8192], text[512]; guard_remote_t remotes[8];
     proc_root_set("/proc"); reset();
     pid_t owned = fork(); assert(owned >= 0);
     if (!owned) { execlp("sleep", "sleep", "5", (char *)NULL); _exit(127); }
+    wait_comm(owned, "sleep");
     char rule[256]; snprintf(rule, sizeof rule, "pid:%d rss >= 0 -> notify", owned); add(rule);
     guard_set_dry_run(1); guard_set_interval(.05);
     FILE *jf = tmpfile(); assert(jf); guard_set_json_log(jf);
@@ -357,8 +478,7 @@ static void detach_tests(void)
         for (int i = 0; i < n; i++) if (remotes[i].pid == bg) found = remotes[i].nrules == 1;
         check(found, "remote list validates detached identity and rules");
         check(!guard_remote_attach(bg, err, sizeof err) && guard_count() == 1 && guard_dry_run(), "attach stops guard and restores dry-run rules");
-        waitpid(bg, &status, 0);
-        check(WIFEXITED(status) && WEXITSTATUS(status) == 143, "detached SIGTERM exit status");
+        check(wait_gone(bg), "detached guard exits without leaving a zombie");
         n = guard_remote_list(remotes, 8); check(n == 0, "detached state removed on exit");
         snprintf(path, sizeof path, "%s/mtop/%d.guard.jsonl", root, bg);
         {
@@ -396,8 +516,9 @@ static void detach_tests(void)
     FILE *f = fopen(path, "w"); assert(f); chmod(path, 0600);
     fprintf(f, "pid=%d\nstarttime=%llu\nrule=%s\n", owned, proc_starttime(owned), rule); fclose(f);
     check(guard_remote_stop(owned, err, sizeof err) < 0 && !kill(owned, 0), "non-mtop identity is never remotely signalled");
-    guard_remote_list(remotes, 8); check(access(path, F_OK) < 0, "stale state file deleted");
+    guard_remote_list(remotes, 8); check(access(path, F_OK) == 0, "live non-mtop state file kept");
     kill(owned, SIGTERM); waitpid(owned, NULL, 0);
+    guard_remote_list(remotes, 8); check(access(path, F_OK) < 0, "state file removed after the identity dies");
     snprintf(path, sizeof path, "%s/mtop", root); assert(!chmod(path, 0777)); add(rule);
     check(guard_detach(1, err, sizeof err) < 0 && guard_count() == 1, "writable state directory refused without losing rules");
     assert(!chmod(path, 0700));
@@ -427,7 +548,7 @@ int main(int argc, char **argv)
     char *dir = mkdtemp(template); assert(dir); snprintf(root, sizeof root, "%s", dir);
     snprintf(cmd, sizeof cmd, "cp -R tests/fixtures/guard/. %s", root); assert(system(cmd) == 0);
     setenv("XDG_RUNTIME_DIR", root, 1);
-    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); spawn_tests(); json_log_tests(); detach_tests(); guard_free();
+    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); spawn_tests(); json_log_tests(); growth_tests(); detach_tests(); remote_keep_tests(); guard_free();
     snprintf(cmd, sizeof cmd, "rm -rf %s", root); assert(system(cmd) == 0);
     printf("guard: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

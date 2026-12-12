@@ -41,6 +41,39 @@ static double output_now(void)
     return (double)time(NULL);
 }
 
+/* Length of a valid UTF-8 sequence at p (1 for ASCII), or 0 when invalid. */
+static int utf8_seq_len(const unsigned char *p)
+{
+    unsigned char c = p[0];
+
+    if (c < 0x80)
+        return 1;
+    if (c >= 0xc2 && c <= 0xdf)
+        return (p[1] >= 0x80 && p[1] <= 0xbf) ? 2 : 0;
+    if (c == 0xe0)
+        return (p[1] >= 0xa0 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if ((c >= 0xe1 && c <= 0xec) || (c >= 0xee && c <= 0xef))
+        return (p[1] >= 0x80 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if (c == 0xed)
+        return (p[1] >= 0x80 && p[1] <= 0x9f &&
+                p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
+    if (c == 0xf0)
+        return (p[1] >= 0x90 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    if (c >= 0xf1 && c <= 0xf3)
+        return (p[1] >= 0x80 && p[1] <= 0xbf &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    if (c == 0xf4)
+        return (p[1] >= 0x80 && p[1] <= 0x8f &&
+                p[2] >= 0x80 && p[2] <= 0xbf &&
+                p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+    return 0;
+}
+
 /* Write a JSON string: control chars as \u00XX, invalid UTF-8 as U+FFFD. */
 static void json_string(FILE *f, const char *s)
 {
@@ -53,7 +86,7 @@ static void json_string(FILE *f, const char *s)
     fputc('"', f);
     while (*p) {
         unsigned char c = *p;
-        int len = 0;
+        int len;
 
         if (c == '"' || c == '\\') {
             fputc('\\', f);
@@ -66,35 +99,7 @@ static void json_string(FILE *f, const char *s)
             p++;
             continue;
         }
-        if (c < 0x80) {
-            fputc((int)c, f);
-            p++;
-            continue;
-        }
-        /* Strict UTF-8 check: overlong forms and surrogates are invalid. */
-        if (c >= 0xc2 && c <= 0xdf)
-            len = (p[1] >= 0x80 && p[1] <= 0xbf) ? 2 : 0;
-        else if (c == 0xe0)
-            len = (p[1] >= 0xa0 && p[1] <= 0xbf &&
-                   p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
-        else if ((c >= 0xe1 && c <= 0xec) || (c >= 0xee && c <= 0xef))
-            len = (p[1] >= 0x80 && p[1] <= 0xbf &&
-                   p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
-        else if (c == 0xed)
-            len = (p[1] >= 0x80 && p[1] <= 0x9f &&
-                   p[2] >= 0x80 && p[2] <= 0xbf) ? 3 : 0;
-        else if (c == 0xf0)
-            len = (p[1] >= 0x90 && p[1] <= 0xbf &&
-                   p[2] >= 0x80 && p[2] <= 0xbf &&
-                   p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
-        else if (c >= 0xf1 && c <= 0xf3)
-            len = (p[1] >= 0x80 && p[1] <= 0xbf &&
-                   p[2] >= 0x80 && p[2] <= 0xbf &&
-                   p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
-        else if (c == 0xf4)
-            len = (p[1] >= 0x80 && p[1] <= 0x8f &&
-                   p[2] >= 0x80 && p[2] <= 0xbf &&
-                   p[3] >= 0x80 && p[3] <= 0xbf) ? 4 : 0;
+        len = utf8_seq_len(p);
         if (len) {
             fwrite(p, 1, (size_t)len, f);
             p += len;
@@ -269,27 +274,66 @@ void output_json(FILE *f, const snapshot_t *s)
 }
 
 /* RFC 4180: quote when the field contains a comma, a quote or a newline. */
-static void csv_field(FILE *f, const char *s)
+static int csv_needs_quote(const char *s)
 {
     const char *p;
-    int quote = 0;
 
     for (p = s; *p; p++)
-        if (*p == ',' || *p == '"' || *p == '\r' || *p == '\n') {
-            quote = 1;
-            break;
+        if (*p == ',' || *p == '"' || *p == '\r' || *p == '\n')
+            return 1;
+    return 0;
+}
+
+/*
+ * A process name is attacker-controlled. Unlike JSON, CSV has no escape for
+ * control bytes, so C0 (except the RFC 4180 CR/LF handled by quoting), DEL,
+ * and invalid UTF-8 (including lone C1 bytes) become '?'. Valid UTF-8,
+ * including a sequence that encodes a C1 codepoint, is kept as is.
+ */
+static void csv_put(FILE *f, const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+
+    while (*p) {
+        unsigned char c = *p;
+        int len;
+
+        if (c == '\r' || c == '\n') {
+            fputc((int)c, f);
+            p++;
+            continue;
         }
-    if (!quote) {
-        fputs(s, f);
-        return;
-    }
-    fputc('"', f);
-    for (p = s; *p; p++) {
-        if (*p == '"')
+        if (c == '"') {
             fputc('"', f);
-        fputc(*p, f);
+            fputc('"', f);
+            p++;
+            continue;
+        }
+        if (c < 0x20 || c == 0x7f) {
+            fputc('?', f);
+            p++;
+            continue;
+        }
+        len = utf8_seq_len(p);
+        if (len) {
+            fwrite(p, 1, (size_t)len, f);
+            p += len;
+        } else {
+            fputc('?', f);
+            p++;
+        }
     }
-    fputc('"', f);
+}
+
+static void csv_field(FILE *f, const char *s)
+{
+    int quote = csv_needs_quote(s);
+
+    if (quote)
+        fputc('"', f);
+    csv_put(f, s);
+    if (quote)
+        fputc('"', f);
 }
 
 void output_csv(FILE *f, const snapshot_t *s, int first_frame)

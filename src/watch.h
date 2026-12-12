@@ -48,6 +48,10 @@ int watch_remove(int pid);
 /* Watched (by pid, any state)? */
 int watch_contains(int pid);
 
+/* Watched with this exact identity? Used by the only-watched filter so a
+ * recycled PID is not mistaken for the process the user selected. */
+int watch_contains_id(int pid, unsigned long long starttime);
+
 /*
  * Also watch every process whose comm contains pattern (case-insensitive),
  * including ones that start later. "" turns it off. Processes added this way

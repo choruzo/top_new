@@ -35,4 +35,8 @@ int guard_pid_protected(int pid);
 void guard_after_fork(void);
 void guard_child_sample(const proc_t *p);
 void guard_bg_reset(void);
+
+/* Test hooks for the per-identity sample table (see test_guard.c). */
+size_t guard_table_capacity(void);
+size_t guard_table_used(void);
 #endif
