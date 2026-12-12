@@ -7,8 +7,34 @@ Las versiones corresponden a las etiquetas del repositorio.
 
 ### Añadido
 
+- Panel `gpu`: ocupación, VRAM, reloj, temperatura y potencia de cada GPU
+  desde `/sys/class/drm` (amdgpu, i915, xe, nouveau; el driver propietario
+  de NVIDIA solo da nombre y driver) y los procesos que más GPU usan.
+  Métrica `graph:gpu`.
+- Columnas `gpu` (%GPU) y `gpu_mem` por proceso, leídas de `fdinfo` DRM.
+- Columnas `net_rx` y `net_tx`: tráfico TCP por proceso con
+  `NETLINK_SOCK_DIAG`, sin root ni eBPF (los procesos de otros usuarios
+  necesitan root; UDP no cuenta).
+- Vigilante:
+  - selector `cgroup:PATH` para aplicar una regla a un servicio entero;
+  - métrica `net` por proceso y `psi.cpu`, `psi.mem`, `psi.io` de sistema;
+  - disparadores `stall.mem`, `stall.io`, `stall.cpu` (y `.full`) con los
+    triggers PSI del kernel, que reaccionan sin esperar al muestreo; si el
+    kernel no los admite se mide el contador `total=` en cada tick.
+- Perfiles: configuraciones con nombre en `~/.config/mtop/profiles/` que se
+  aplican encima de `mtoprc`; `--profile`, `--list-profiles`, clave
+  `profile =`, selector rápido con `p` y pestaña Profiles en la
+  configuración. Cambiar de perfil nunca toca las reglas del vigilante.
+- Editor de colores por papel en la pestaña Colors, con vista previa en
+  vivo, canales RGB, `#rrggbb`, paleta y atributos; guarda las líneas
+  `color.<role>` en `mtoprc`.
 - GIF de demostración en el README, grabado con `scripts/demo/record.sh` en
   un contenedor desechable.
+
+### Cambiado
+
+- En la pestaña Colors un tema se aplica con `Enter`, no al pasar por
+  encima.
 
 ## 1.0.1 — 2026-12-12
 
