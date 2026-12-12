@@ -1040,6 +1040,7 @@ static void stall_evaluate(guard_rule_t *r, int i, double now)
     if (!p || !(full ? p->have_full : p->have_some)) {
         r->info.state = GUARD_IDLE;
         r->info.matched = 0;
+        r->sys_pending = r->sys_false = 0;
         return;
     }
     total = full ? p->full_total : p->some_total;
@@ -1053,16 +1054,22 @@ static void stall_evaluate(guard_rule_t *r, int i, double now)
     delta_ms = (double)(total - ref) / 1000.0;
     r->info.value = delta_ms;
     if (!(delta_ms > r->threshold)) {
-        if (r->sys_fired) {
-            char text[GUARD_TEXT_MAX + 16];
+        /* Re-arm like the other system rules: one full window (the duration)
+         * of false samples before it can fire again. */
+        if (!r->sys_false) { r->sys_false = 1; r->false_since = now; }
+        if (now - r->false_since + 1e-9 >= r->info.duration) {
+            if (r->sys_fired) {
+                char text[GUARD_TEXT_MAX + 16];
 
-            snprintf(text, sizeof text, "re-armed: %.240s", r->info.text);
-            guard_json_rule("rearmed", r, NULL, 0, 0, text);
+                snprintf(text, sizeof text, "re-armed: %.240s", r->info.text);
+                guard_json_rule("rearmed", r, NULL, 0, 0, text);
+            }
+            r->sys_fired = 0;
         }
-        r->sys_fired = 0;
-        r->info.state = GUARD_ARMED;
+        r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
         return;
     }
+    r->sys_false = 0;
     if (r->sys_fired) {
         r->info.state = GUARD_FIRED;
         return;

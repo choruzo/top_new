@@ -372,11 +372,15 @@ static void new_metric_tests(void)
     check(info(0).fired == 1 && info(0).value > 900 && info(0).value < 1100,
           "stall fires when the window delta passes the threshold");
     guard_tick(2);
-    check(info(0).fired == 1 && info(0).state == GUARD_ARMED, "stall re-arms after a quiet window");
+    check(info(0).fired == 1 && info(0).state == GUARD_FIRED,
+          "one quiet sample does not re-arm yet");
+    guard_tick(3);
+    check(info(0).fired == 1 && info(0).state == GUARD_ARMED,
+          "stall re-arms after one full quiet window");
     write_file("pressure/memory",
                "some avg10=0.00 avg60=0.00 avg300=0.00 total=2000000\n"
                "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
-    guard_tick(3);
+    guard_tick(4);
     check(info(0).fired == 2, "stall fires again after re-arming");
 
     /* .full uses the full line; a us threshold is converted. */
