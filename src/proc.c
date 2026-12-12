@@ -968,7 +968,7 @@ static const prev_t *find_prev(const proc_state_t *st, int pid,
 
 void compute_proc_pct(proc_list_t *l, proc_state_t *st,
                       unsigned long long dt, unsigned long long mem_total_kb,
-                      int ncpu)
+                      int ncpu, unsigned need)
 {
     size_t i;
     double total_kb = (double)mem_total_kb;
@@ -1036,7 +1036,7 @@ void compute_proc_pct(proc_list_t *l, proc_state_t *st,
             }
             p->gpu = best;
             p->gpu_time = now;
-        } else if (pv) {
+        } else if ((need & PROC_NEED_GPU) && pv) {
             p->gpu = pv->gpu;
             p->gpu_mem = pv->gpu_mem;
             p->gpu_neng = pv->gpu_neng;

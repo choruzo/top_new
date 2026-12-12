@@ -324,7 +324,7 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
     /* One command-line cache sweep per frame, tied to this frame's processes. */
     cmdline_gc(g_list.items, g_list.n);
     cgroup_gc(g_list.items, g_list.n);
-    compute_proc_pct(&g_list, &g_proc, dt, s->mem.total, s->ncpu);
+    compute_proc_pct(&g_list, &g_proc, dt, s->mem.total, s->ncpu, frame_need);
     proc_state_save(&g_proc, &g_list);
     g_proc.have_prev = 1;
 

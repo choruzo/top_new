@@ -202,10 +202,12 @@ int proc_scan_denied(void);
  *   dt            total system jiffies since the previous frame (0 = none)
  *   mem_total_kb  MemTotal in kB, for pmem
  *   ncpu          online CPUs, so 100% means one saturated core
+ *   need          PROC_NEED_* the frame asked for: GPU values are only
+ *                 carried from prev_t while the frame still wants them
  */
 void compute_proc_pct(proc_list_t *l, proc_state_t *st,
                       unsigned long long dt, unsigned long long mem_total_kb,
-                      int ncpu);
+                      int ncpu, unsigned need);
 
 /* Copy l into st for the next frame's delta, then mark have_prev. */
 void proc_state_save(proc_state_t *st, const proc_list_t *l);

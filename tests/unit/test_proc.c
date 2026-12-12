@@ -206,7 +206,7 @@ static void gpu_tests(void)
     check(read_one_proc_ex(4242, &q, PROC_NEED_GPU) == 0,
           "gpu: read frame 2");
     list.items = &q;
-    compute_proc_pct(&list, &st, 200, 1000000, 2);
+    compute_proc_pct(&list, &st, 200, 1000000, 2, PROC_NEED_GPU);
     check(near(q.gpu, 20.0, 0.05),
           "gpu: busiest engine percentage with capacity");
     check(q.gpu_mem == 3145728ULL, "gpu: memory still known on frame 2");
@@ -227,7 +227,7 @@ static void gpu_tests(void)
     check(read_one_proc_ex(4243, &q, PROC_NEED_GPU) == 0,
           "gpu: read xe frame 2");
     list.items = &q;
-    compute_proc_pct(&list, &st, 200, 1000000, 2);
+    compute_proc_pct(&list, &st, 200, 1000000, 2, PROC_NEED_GPU);
     check(near(q.gpu, 20.0, 0.05), "gpu: xe cycles/total-cycles percentage");
 
     /* A DRM-looking fdinfo behind a non-DRM descriptor must not count. */
