@@ -1,5 +1,5 @@
 /*
- * hist.c - ring buffer of the twelve graph metrics (sysstats.h). A metric is
+ * hist.c - ring buffer of the graph metrics (sysstats.h). A metric is
  * only allocated while some graph panel shows it, so a layout without graphs
  * pays nothing. hist_push() runs after sysstats_refresh() and skips a metric
  * whose source is unavailable or still on its first (rate = -1) sample, so a
@@ -14,10 +14,10 @@
 
 static const char *const hist_names[] = {
     "cpu", "mem", "swap", "load", "net.rx", "net.tx", "disk.rd", "disk.wr",
-    "psi.cpu", "psi.mem", "psi.io", "temp"
+    "psi.cpu", "psi.mem", "psi.io", "temp", "gpu"
 };
 static const char *const hist_units[] = {
-    "%", "%", "%", "", "B/s", "B/s", "B/s", "B/s", "%", "%", "%", "C"
+    "%", "%", "%", "", "B/s", "B/s", "B/s", "B/s", "%", "%", "%", "C", "%"
 };
 
 typedef struct {
@@ -105,6 +105,8 @@ unsigned hist_needs(void)
         need |= SYS_NEED_PSI;
     if (g_hist[hist_find("temp")].refs > 0)
         need |= SYS_NEED_TEMP;
+    if (g_hist[hist_find("gpu")].refs > 0)
+        need |= SYS_NEED_GPU;
     return need;
 }
 
@@ -240,6 +242,20 @@ static void hist_push_one(const snapshot_t *s, const sysstats_t *ss, int id)
             valid = 1;
         }
         break;
+    case 12: { /* gpu: busiest GPU that exposes a busy figure */
+        int i, found = 0;
+
+        for (i = 0; i < ss->ngpus; i++) {
+            if (ss->gpus[i].busy < 0.0)
+                continue;
+            if (!found || ss->gpus[i].busy > v) {
+                v = ss->gpus[i].busy;
+                found = 1;
+            }
+        }
+        valid = found;
+        break;
+    }
     default:
         break;
     }

@@ -30,6 +30,8 @@
 #define TEMP_REDISCOVER 30.0    /* seconds between hwmon rescans      */
 #define TEMP_PERIOD 2.0         /* seconds between sensor value reads */
 #define NET_OPER_PERIOD 5.0     /* seconds between operstate reads    */
+#define GPU_REDISCOVER 10.0     /* seconds between DRM card rescans   */
+#define GPU_MAX_FREQ 8          /* i915/xe frequency files per card   */
 
 /* ------------------------------------------------------------------ */
 /* sysfs root                                                          */
@@ -123,12 +125,28 @@ static int read_double_file(const char *path, double *out)
     return 0;
 }
 
+/* Read a byte/Hz counter from a small sysfs file. */
+static int read_ull_file(const char *path, unsigned long long *out)
+{
+    char buf[64];
+    char *end;
+    unsigned long long v;
+
+    if (slurp(path, buf, sizeof buf) < 0)
+        return -1;
+    v = strtoull(buf, &end, 10);
+    if (end == buf)
+        return -1;
+    *out = v;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* private state                                                       */
 /* ------------------------------------------------------------------ */
 
 /* Capacities live here because the public structs only carry the counts. */
-static int g_cap_disks, g_cap_nets, g_cap_temps, g_cap_cgroups;
+static int g_cap_disks, g_cap_nets, g_cap_temps, g_cap_cgroups, g_cap_gpus;
 
 static void reset_sources(void);
 
@@ -797,6 +815,469 @@ static void temp_refresh(sysstats_t *ss, double now)
 }
 
 /* ------------------------------------------------------------------ */
+/* GPUs (/sys/class/drm/card*)                                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char cur[192];              /* relative to the sysfs root            */
+    char max[192];
+} gpu_freq_path_t;
+
+typedef struct {
+    char card[16];              /* "card0"                               */
+    char name[48];              /* product_name or "vendor:device"       */
+    char driver[16];            /* "amdgpu", "i915", "xe"...            */
+    char dir[96];               /* "class/drm/card0"                     */
+    char dev[144];              /* "class/drm/card0/device"              */
+    char hwmon[192];            /* "class/drm/card0/device/hwmon/hwmon2" */
+    int num;                    /* card number, for a stable order       */
+    int has_busy, has_vram, has_sclk;
+    int has_temp, has_power_avg, has_power_in;
+    gpu_freq_path_t freq[GPU_MAX_FREQ];
+    int nfreq;
+} gpu_prev_t;
+
+static gpu_prev_t *g_gprev;
+static int g_ngprev, g_capgprev;
+static double g_gpu_disc_at = -1e9;
+static int g_gpu_need_discover = 1;
+
+static int rel_path_exists(const char *rel)
+{
+    char abs[MTOP_PATH_MAX];
+    struct stat st;
+
+    return sys_path(abs, sizeof abs, "%s", rel) == 0 &&
+           stat(abs, &st) == 0;
+}
+
+static int rel_read_double(const char *rel, double *out)
+{
+    char abs[MTOP_PATH_MAX];
+
+    return sys_path(abs, sizeof abs, "%s", rel) == 0 &&
+           read_double_file(abs, out) == 0 ? 0 : -1;
+}
+
+static int rel_read_ull(const char *rel, unsigned long long *out)
+{
+    char abs[MTOP_PATH_MAX];
+
+    return sys_path(abs, sizeof abs, "%s", rel) == 0 &&
+           read_ull_file(abs, out) == 0 ? 0 : -1;
+}
+
+static void gpu_text(const char *rel, char *out, size_t cap)
+{
+    char abs[MTOP_PATH_MAX], buf[128];
+    size_t n;
+
+    out[0] = '\0';
+    if (sys_path(abs, sizeof abs, "%s", rel) != 0 ||
+        slurp(abs, buf, sizeof buf) < 0)
+        return;
+    n = strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+                     buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+        buf[--n] = '\0';
+    copy_str(out, cap, buf);
+}
+
+static void gpu_link_base(const char *rel, char *out, size_t cap)
+{
+    char abs[MTOP_PATH_MAX], link[512];
+    const char *base;
+    ssize_t n;
+
+    out[0] = '\0';
+    if (sys_path(abs, sizeof abs, "%s", rel) != 0)
+        return;
+    n = readlink(abs, link, sizeof link - 1);
+    if (n <= 0)
+        return;
+    link[n] = '\0';
+    base = strrchr(link, '/');
+    copy_str(out, cap, base ? base + 1 : link);
+}
+
+/* Strip a leading "0x"/"0X"; sysfs prints PCI ids that way. */
+static void gpu_strip_hex(char *s)
+{
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        memmove(s, s + 2, strlen(s + 2) + 1);
+}
+
+static int gpu_card_num(const char *name)
+{
+    long v;
+    char *end;
+
+    if (strncmp(name, "card", 4) != 0 || !is_all_digits(name + 4))
+        return -1;
+    v = strtol(name + 4, &end, 10);
+    if (*end || v < 0 || v > 9999)
+        return -1;
+    return (int)v;
+}
+
+static gpu_prev_t *gpu_prev_new(void)
+{
+    gpu_prev_t *p;
+
+    if (g_ngprev == g_capgprev) {
+        int cap = g_capgprev ? g_capgprev * 2 : 4;
+        gpu_prev_t *np = realloc(g_gprev, (size_t)cap * sizeof *np);
+
+        if (!np)
+            return NULL;
+        g_gprev = np;
+        g_capgprev = cap;
+    }
+    p = &g_gprev[g_ngprev++];
+    memset(p, 0, sizeof *p);
+    return p;
+}
+
+static void gpu_add_freq(gpu_prev_t *g, const char *cur, const char *max)
+{
+    if (!cur || !*cur || g->nfreq >= GPU_MAX_FREQ || !rel_path_exists(cur))
+        return;
+    copy_str(g->freq[g->nfreq].cur, sizeof g->freq[0].cur, cur);
+    g->freq[g->nfreq].max[0] = '\0';
+    if (max && *max && rel_path_exists(max))
+        copy_str(g->freq[g->nfreq].max, sizeof g->freq[0].max, max);
+    g->nfreq++;
+}
+
+static void gpu_find_hwmon(gpu_prev_t *g)
+{
+    char hbase[192], abs[MTOP_PATH_MAX], rel[224], sub[256];
+    DIR *d;
+    struct dirent *de;
+
+    if (fmt_path(hbase, sizeof hbase, "%s/hwmon", g->dev) != 0 ||
+        sys_path(abs, sizeof abs, "%s", hbase) != 0)
+        return;
+    d = opendir(abs);
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        int any = 0;
+
+        if (strncmp(de->d_name, "hwmon", 5) != 0)
+            continue;
+        if (fmt_path(rel, sizeof rel, "%s/%s", hbase, de->d_name) != 0)
+            continue;
+        if (fmt_path(sub, sizeof sub, "%s/temp1_input", rel) == 0 &&
+            rel_path_exists(sub)) {
+            g->has_temp = 1;
+            any = 1;
+        }
+        if (fmt_path(sub, sizeof sub, "%s/power1_average", rel) == 0 &&
+            rel_path_exists(sub)) {
+            g->has_power_avg = 1;
+            any = 1;
+        } else if (fmt_path(sub, sizeof sub, "%s/power1_input", rel) == 0 &&
+                   rel_path_exists(sub)) {
+            g->has_power_in = 1;
+            any = 1;
+        }
+        if (any) {
+            copy_str(g->hwmon, sizeof g->hwmon, rel);
+            break;
+        }
+    }
+    closedir(d);
+}
+
+/* i915 and xe expose the frequency in several layouts depending on the
+ * kernel generation; discovery keeps the files that exist. */
+static void gpu_scan_freqs(gpu_prev_t *g)
+{
+    char rel[192], max[192], sub[192], abs[MTOP_PATH_MAX];
+    int b;
+
+    for (b = 0; b < 2; b++) {
+        const char *base = b == 0 ? g->dir : g->dev;
+
+        if (fmt_path(rel, sizeof rel, "%s/gt_cur_freq_mhz", base) == 0 &&
+            fmt_path(max, sizeof max, "%s/gt_max_freq_mhz", base) == 0)
+            gpu_add_freq(g, rel, max);
+        if (fmt_path(sub, sizeof sub, "%s/gt", base) != 0 ||
+            sys_path(abs, sizeof abs, "%s", sub) != 0)
+            continue;
+        {
+            DIR *d = opendir(abs);
+            struct dirent *de;
+
+            if (!d)
+                continue;
+            while ((de = readdir(d)) != NULL) {
+                if (strncmp(de->d_name, "gt", 2) != 0)
+                    continue;
+                if (fmt_path(rel, sizeof rel, "%s/%s/rps_cur_freq_mhz",
+                             sub, de->d_name) == 0 &&
+                    fmt_path(max, sizeof max, "%s/%s/rps_max_freq_mhz",
+                             sub, de->d_name) == 0)
+                    gpu_add_freq(g, rel, max);
+            }
+            closedir(d);
+        }
+    }
+
+    /* xe: device/tileN/gtM/freq0/{cur_freq,max_freq} */
+    if (sys_path(abs, sizeof abs, "%s", g->dev) != 0)
+        return;
+    {
+        DIR *tiles = opendir(abs), *gts;
+        struct dirent *te, *ge;
+
+        if (!tiles)
+            return;
+        while ((te = readdir(tiles)) != NULL) {
+            char tdir[192], tabs[MTOP_PATH_MAX];
+
+            if (strncmp(te->d_name, "tile", 4) != 0)
+                continue;
+            if (fmt_path(tdir, sizeof tdir, "%s/%s", g->dev, te->d_name) != 0 ||
+                sys_path(tabs, sizeof tabs, "%s", tdir) != 0)
+                continue;
+            gts = opendir(tabs);
+            if (!gts)
+                continue;
+            while ((ge = readdir(gts)) != NULL) {
+                if (strncmp(ge->d_name, "gt", 2) != 0)
+                    continue;
+                if (fmt_path(rel, sizeof rel, "%s/%s/freq0/cur_freq",
+                             tdir, ge->d_name) == 0 &&
+                    fmt_path(max, sizeof max, "%s/%s/freq0/max_freq",
+                             tdir, ge->d_name) == 0)
+                    gpu_add_freq(g, rel, max);
+            }
+            closedir(gts);
+        }
+        closedir(tiles);
+    }
+}
+
+static int cmp_gpu_prev(const void *a, const void *b)
+{
+    const gpu_prev_t *x = a, *y = b;
+
+    return x->num < y->num ? -1 : x->num > y->num ? 1 : 0;
+}
+
+static void gpu_discover(double now)
+{
+    char base[MTOP_PATH_MAX];
+    DIR *d;
+    struct dirent *de;
+
+    g_ngprev = 0;
+    g_gpu_disc_at = now;
+    g_gpu_need_discover = 0;
+
+    if (sys_path(base, sizeof base, "class/drm") != 0)
+        return;
+    d = opendir(base);
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        int num = gpu_card_num(de->d_name);
+        char rel[192], vendor[32] = "", devid[32] = "";
+        gpu_prev_t *g;
+
+        if (num < 0)
+            continue;
+        g = gpu_prev_new();
+        if (!g)
+            break;
+        g->num = num;
+        copy_str(g->card, sizeof g->card, de->d_name);
+        if (fmt_path(g->dir, sizeof g->dir, "class/drm/%s", de->d_name) != 0 ||
+            fmt_path(g->dev, sizeof g->dev, "%s/device", g->dir) != 0) {
+            g_ngprev--;
+            continue;
+        }
+        /* Connectors (card0-DP-1) never reach here; a card without a
+         * device directory is not a PCI/DRM card this code can name. */
+        if (!rel_path_exists(g->dev)) {
+            g_ngprev--;
+            continue;
+        }
+
+        if (fmt_path(rel, sizeof rel, "%s/driver", g->dev) == 0)
+            gpu_link_base(rel, g->driver, sizeof g->driver);
+
+        if (fmt_path(rel, sizeof rel, "%s/product_name", g->dev) == 0)
+            gpu_text(rel, g->name, sizeof g->name);
+        if (!g->name[0]) {
+            if (fmt_path(rel, sizeof rel, "%s/vendor", g->dev) == 0)
+                gpu_text(rel, vendor, sizeof vendor);
+            if (fmt_path(rel, sizeof rel, "%s/device", g->dev) == 0)
+                gpu_text(rel, devid, sizeof devid);
+            gpu_strip_hex(vendor);
+            gpu_strip_hex(devid);
+            if (vendor[0] && devid[0]) {
+                char ids[96];
+
+                snprintf(ids, sizeof ids, "%s:%s", vendor, devid);
+                copy_str(g->name, sizeof g->name, ids);
+            } else if (g->driver[0])
+                copy_str(g->name, sizeof g->name, g->driver);
+            else
+                copy_str(g->name, sizeof g->name, g->card);
+        }
+
+        if (fmt_path(rel, sizeof rel, "%s/gpu_busy_percent", g->dev) == 0)
+            g->has_busy = rel_path_exists(rel);
+        {
+            char used[192], total[192];
+
+            if (fmt_path(used, sizeof used, "%s/mem_info_vram_used",
+                         g->dev) == 0 &&
+                fmt_path(total, sizeof total, "%s/mem_info_vram_total",
+                         g->dev) == 0 &&
+                rel_path_exists(used) && rel_path_exists(total))
+                g->has_vram = 1;
+        }
+        if (fmt_path(rel, sizeof rel, "%s/pp_dpm_sclk", g->dev) == 0)
+            g->has_sclk = rel_path_exists(rel);
+
+        gpu_find_hwmon(g);
+        gpu_scan_freqs(g);
+    }
+    closedir(d);
+
+    if (g_ngprev > 1)
+        qsort(g_gprev, (size_t)g_ngprev, sizeof *g_gprev, cmp_gpu_prev);
+}
+
+static int ensure_gpus(sysstats_t *ss, int n)
+{
+    if (n <= g_cap_gpus)
+        return 0;
+    if (n > 0) {
+        int cap = g_cap_gpus ? g_cap_gpus : 4;
+        gpu_stat_t *p;
+
+        while (cap < n)
+            cap *= 2;
+        p = realloc(ss->gpus, (size_t)cap * sizeof *p);
+        if (!p)
+            return -1;
+        ss->gpus = p;
+        g_cap_gpus = cap;
+    }
+    return 0;
+}
+
+static void gpu_read_sclk(const char *rel, double *cur, double *max)
+{
+    char abs[MTOP_PATH_MAX], buf[4096];
+    char *line, *save = NULL;
+
+    if (sys_path(abs, sizeof abs, "%s", rel) != 0 ||
+        slurp(abs, buf, sizeof buf) < 0)
+        return;
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char *colon = strchr(line, ':');
+        char *end;
+        double mhz;
+
+        if (!colon)
+            continue;
+        mhz = strtod(colon + 1, &end);
+        if (end == colon + 1)
+            continue;
+        if (strchr(line, '*'))
+            *cur = mhz;
+        if (mhz > *max)
+            *max = mhz;
+    }
+}
+
+static void gpu_refresh(sysstats_t *ss, double now)
+{
+    int i;
+
+    ss->ngpus = 0;
+    if (g_gpu_need_discover || now - g_gpu_disc_at >= GPU_REDISCOVER)
+        gpu_discover(now);
+
+    for (i = 0; i < g_ngprev; i++) {
+        const gpu_prev_t *g = &g_gprev[i];
+        char rel[224];
+        gpu_stat_t *out;
+        int k;
+
+        if (ensure_gpus(ss, ss->ngpus + 1) != 0)
+            break;
+        out = &ss->gpus[ss->ngpus++];
+        memset(out, 0, sizeof *out);
+        copy_str(out->card, sizeof out->card, g->card);
+        copy_str(out->name, sizeof out->name, g->name);
+        copy_str(out->driver, sizeof out->driver, g->driver);
+        out->busy = -1.0;
+        out->vram_used = out->vram_total = 0;
+        out->freq_mhz = out->freq_max_mhz = -1.0;
+        out->temp = out->power_w = -1.0;
+
+        if (g->has_busy &&
+            fmt_path(rel, sizeof rel, "%s/gpu_busy_percent", g->dev) == 0)
+            (void)rel_read_double(rel, &out->busy);
+        if (g->has_vram) {
+            if (fmt_path(rel, sizeof rel, "%s/mem_info_vram_used",
+                         g->dev) == 0)
+                (void)rel_read_ull(rel, &out->vram_used);
+            if (fmt_path(rel, sizeof rel, "%s/mem_info_vram_total",
+                         g->dev) == 0)
+                (void)rel_read_ull(rel, &out->vram_total);
+        }
+
+        if (g->has_sclk &&
+            fmt_path(rel, sizeof rel, "%s/pp_dpm_sclk", g->dev) == 0)
+            gpu_read_sclk(rel, &out->freq_mhz, &out->freq_max_mhz);
+        for (k = 0; k < g->nfreq; k++) {
+            double cur, max;
+
+            if (rel_read_double(g->freq[k].cur, &cur) == 0 &&
+                cur > out->freq_mhz)
+                out->freq_mhz = cur;
+            if (g->freq[k].max[0] &&
+                rel_read_double(g->freq[k].max, &max) == 0 &&
+                max > out->freq_max_mhz)
+                out->freq_max_mhz = max;
+        }
+
+        if (g->hwmon[0]) {
+            if (g->has_temp &&
+                fmt_path(rel, sizeof rel, "%s/temp1_input", g->hwmon) == 0) {
+                double v;
+
+                if (rel_read_double(rel, &v) == 0)
+                    out->temp = v / 1000.0;
+            }
+            if (g->has_power_avg &&
+                fmt_path(rel, sizeof rel, "%s/power1_average", g->hwmon) == 0) {
+                double v;
+
+                if (rel_read_double(rel, &v) == 0)
+                    out->power_w = v / 1e6;
+            } else if (g->has_power_in &&
+                       fmt_path(rel, sizeof rel, "%s/power1_input",
+                                g->hwmon) == 0) {
+                double v;
+
+                if (rel_read_double(rel, &v) == 0)
+                    out->power_w = v / 1e6;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* per-cgroup totals                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -977,6 +1458,11 @@ static void reset_sources(void)
     g_temp_read_at = -1e9;
     g_temp_need_discover = 1;
     g_temp_read_ok = 0;
+    free(g_gprev);
+    g_gprev = NULL;
+    g_ngprev = g_capgprev = 0;
+    g_gpu_disc_at = -1e9;
+    g_gpu_need_discover = 1;
     free(g_cghash);
     g_cghash = NULL;
     g_cghashcap = 0;
@@ -996,8 +1482,9 @@ void sysstats_free(sysstats_t *ss)
     free(ss->nets);
     free(ss->temps);
     free(ss->cgroups);
+    free(ss->gpus);
     memset(ss, 0, sizeof *ss);
-    g_cap_disks = g_cap_nets = g_cap_temps = g_cap_cgroups = 0;
+    g_cap_disks = g_cap_nets = g_cap_temps = g_cap_cgroups = g_cap_gpus = 0;
     reset_sources();
 }
 
@@ -1021,6 +1508,8 @@ void sysstats_refresh(sysstats_t *ss, const snapshot_t *s, unsigned need,
     }
     if (need & SYS_NEED_TEMP)
         temp_refresh(ss, now);
+    if (need & SYS_NEED_GPU)
+        gpu_refresh(ss, now);
     if (need & SYS_NEED_CGROUPS)
         cgroups_refresh(ss, s);
 }

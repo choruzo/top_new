@@ -87,6 +87,16 @@ static const cg_stat_t *find_cg(const sysstats_t *ss, const char *name)
     return NULL;
 }
 
+static const gpu_stat_t *find_gpu(const sysstats_t *ss, const char *card)
+{
+    int i;
+
+    for (i = 0; i < ss->ngpus; i++)
+        if (strcmp(ss->gpus[i].card, card) == 0)
+            return &ss->gpus[i];
+    return NULL;
+}
+
 static void test_disks(sysstats_t *ss, const char *proc)
 {
     char path[512];
@@ -281,6 +291,54 @@ static void test_temps(sysstats_t *ss, const char *sysdir)
     check(ss->ntemps == 2, "temp: failed read triggers a rediscovery");
 }
 
+static void test_gpus(sysstats_t *ss, const char *sysdir)
+{
+    char path[512];
+    const gpu_stat_t *g;
+
+    sysstats_refresh(ss, NULL, SYS_NEED_GPU, 100.0);
+    check(ss->ngpus == 2, "gpu: cards found, connector ignored");
+    check(ss->ngpus == 2 && strcmp(ss->gpus[0].card, "card0") == 0 &&
+          strcmp(ss->gpus[1].card, "card1") == 0,
+          "gpu: card order");
+    g = find_gpu(ss, "card0");
+    check(g != NULL && strcmp(g->driver, "amdgpu") == 0 &&
+          strcmp(g->name, "1002:73bf") == 0,
+          "gpu: amdgpu driver and vendor:device fallback");
+    check(g != NULL && near(g->busy, 37.0, 0.001) &&
+          g->vram_used == 1073741824ULL &&
+          g->vram_total == 4294967296ULL, "gpu: amdgpu busy and VRAM");
+    check(g != NULL && near(g->freq_mhz, 700.0, 0.001) &&
+          near(g->freq_max_mhz, 2000.0, 0.001),
+          "gpu: amdgpu sclk active line and maximum");
+    check(g != NULL && near(g->temp, 58.0, 0.001) &&
+          near(g->power_w, 14.5, 0.001),
+          "gpu: hwmon temperature and power1_average");
+    g = find_gpu(ss, "card1");
+    check(g != NULL && strcmp(g->driver, "i915") == 0 &&
+          strcmp(g->name, "Intel Iris Xe Graphics") == 0,
+          "gpu: i915 product_name");
+    check(g != NULL && near(g->busy, -1.0, 0.001) &&
+          g->vram_used == 0 && g->vram_total == 0,
+          "gpu: i915 has no busy/VRAM figures");
+    check(g != NULL && near(g->freq_mhz, 350.0, 0.001) &&
+          near(g->freq_max_mhz, 1200.0, 0.001),
+          "gpu: i915 gt frequency");
+    check(g != NULL && near(g->temp, 45.0, 0.001) &&
+          near(g->power_w, -1.0, 0.001),
+          "gpu: i915 temperature, power unknown");
+
+    join(path, sizeof path, sysdir, "class/drm/card0/device/gpu_busy_percent");
+    write_file(path, "55\n");
+    join(path, sizeof path, sysdir, "class/drm/card0/device/pp_dpm_sclk");
+    write_file(path, "0: 200Mhz \n1: 500Mhz \n2: 2000Mhz *\n");
+    sysstats_refresh(ss, NULL, SYS_NEED_GPU, 101.0);
+    g = find_gpu(ss, "card0");
+    check(g != NULL && near(g->busy, 55.0, 0.001) &&
+          near(g->freq_mhz, 2000.0, 0.001),
+          "gpu: values re-read every refresh");
+}
+
 static void test_cgroups(sysstats_t *ss, const char *proc)
 {
     proc_t procs[6];
@@ -345,12 +403,13 @@ static void test_unavailable(sysstats_t *ss, const char *proc, const char *sysdi
 
     sysstats_refresh(ss, &empty,
                      SYS_NEED_DISK | SYS_NEED_NET | SYS_NEED_PSI |
-                     SYS_NEED_TEMP | SYS_NEED_CGROUPS, 300.0);
+                     SYS_NEED_TEMP | SYS_NEED_GPU | SYS_NEED_CGROUPS, 300.0);
     check(ss->ndisks == 0, "unavailable: no diskstats means no disks");
     check(ss->nnets == 0, "unavailable: no net/dev means no interfaces");
     check(!ss->psi_cpu.have && !ss->psi_mem.have && !ss->psi_io.have,
           "unavailable: no pressure files means have = 0");
     check(ss->ntemps == 0, "unavailable: no hwmon means no sensors");
+    check(ss->ngpus == 0, "unavailable: no DRM class means no GPUs");
     check(ss->ncgroups == 0, "unavailable: no snapshot means no cgroups");
 }
 
@@ -360,6 +419,7 @@ static void test_hist(void)
     sysstats_t ss;
     net_stat_t nets[2];
     temp_stat_t temps[1];
+    gpu_stat_t gpus[2];
     int id, i;
 
     hist_free();
@@ -367,10 +427,14 @@ static void test_hist(void)
     memset(&ss, 0, sizeof ss);
     memset(nets, 0, sizeof nets);
     memset(temps, 0, sizeof temps);
+    memset(gpus, 0, sizeof gpus);
 
     id = hist_find("cpu");
     check(id >= 0 && hist_find("nope") == -1, "hist: find known/unknown");
-    check(hist_metrics() == 12, "hist: twelve metrics");
+    check(hist_metrics() == 13, "hist: thirteen metrics");
+    check(hist_find("gpu") >= 0 &&
+          strcmp(hist_unit(hist_find("gpu")), "%") == 0,
+          "hist: gpu metric and unit");
     check(strcmp(hist_name(id), "cpu") == 0 &&
           strcmp(hist_unit(hist_find("disk.rd")), "B/s") == 0,
           "hist: names and units");
@@ -387,15 +451,22 @@ static void test_hist(void)
           (SYS_NEED_DISK | SYS_NEED_PSI), "hist: disk and PSI needs");
     hist_disable(hist_find("disk.wr"));
     hist_disable(hist_find("psi.io"));
+    hist_enable(hist_find("gpu"));
+    check((hist_needs() & SYS_NEED_GPU) == SYS_NEED_GPU,
+          "hist: gpu metric asks for the GPU source");
 
     nets[0].name[0] = 'e'; nets[0].name[1] = 't'; nets[0].name[2] = 'h';
     nets[0].name[3] = '0'; nets[0].name[4] = '\0';
     nets[0].rx_bps = -1.0;
     temps[0].celsius = 42.0;
+    gpus[0].busy = 11.0;
+    gpus[1].busy = 42.0;
     ss.nets = nets;
     ss.nnets = 1;
     ss.temps = temps;
     ss.ntemps = 1;
+    ss.gpus = gpus;
+    ss.ngpus = 2;
     s.cpu_pct[0] = 10.0;
     s.mem.total = 100;
 
@@ -404,6 +475,9 @@ static void test_hist(void)
     check(hist_count(hist_find("net.rx")) == 0,
           "hist: first net rate (-1) is skipped, not recorded");
     check(hist_count(hist_find("temp")) == 1, "hist: temp sample recorded");
+    check(hist_count(hist_find("gpu")) == 1 &&
+          near(hist_value(hist_find("gpu"), 0), 42.0, 0.001),
+          "hist: gpu records the busiest card");
 
     for (i = 0; i < HIST_LEN + 5; i++) {
         s.cpu_pct[0] = 10.0 + (double)i * 0.1;
@@ -424,7 +498,11 @@ static void test_hist(void)
                100.0 + HIST_LEN + 4, 0.001), "hist: net ring skips only the first");
     check(near(hist_value(hist_find("temp"), HIST_LEN - 1),
                43.0 + HIST_LEN + 4, 0.001), "hist: temp tracks the hottest sensor");
+    check(hist_count(hist_find("gpu")) == HIST_LEN &&
+          near(hist_value(hist_find("gpu"), HIST_LEN - 1), 42.0, 0.001),
+          "hist: gpu remains the busiest card");
 
+    hist_disable(hist_find("gpu"));
     hist_disable(id);
     check(hist_count(id) == HIST_LEN, "hist: one disable keeps the metric");
     hist_disable(id);
@@ -465,6 +543,7 @@ int main(void)
     test_nets(&ss, proc, sysdir);
     test_psi(&ss, proc);
     test_temps(&ss, sysdir);
+    test_gpus(&ss, sysdir);
     test_cgroups(&ss, home);
     test_hist();
     test_unavailable(&ss, proc, sysdir);
