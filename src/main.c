@@ -176,9 +176,16 @@ static int setup_watch(const config_t *cfg, int batch)
             return -1;
         }
         q = end;
-        st = proc_starttime((int)pid);
-        if (st == 0) {
-            fprintf(stderr, "mtop: -p: no such process %ld\n", pid);
+        if (proc_starttime_ex((int)pid, &st) != 0) {
+            if (errno == EACCES || errno == EPERM)
+                fprintf(stderr,
+                        "mtop: -p: cannot read process %ld: permission denied "
+                        "(is /proc mounted with hidepid?)\n", pid);
+            else if (errno == ENOENT || errno == ESRCH)
+                fprintf(stderr, "mtop: -p: no such process %ld\n", pid);
+            else
+                fprintf(stderr, "mtop: -p: cannot read process %ld: %s\n",
+                        pid, strerror(errno));
             return -1;
         }
         if (watch_add((int)pid, st, NULL) < 0) {
