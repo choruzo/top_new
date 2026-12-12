@@ -17,18 +17,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 
 /*
- * Sequences written when entering / leaving. The fatal one starts with CAN
- * (0x18), which aborts an escape sequence the crash may have cut in half.
+ * Sequences written when entering / leaving. Autowrap is off while the
+ * alternate screen is up (?7l): a row that is wider than the canvas thinks
+ * (a character the terminal draws wider) is clipped at the right edge
+ * instead of spilling into the next row. Leaving starts with CAN (0x18),
+ * which aborts an escape sequence a crash or a quit may have cut in half,
+ * and ends a synchronized update (?2026) a cut frame may have left open.
  */
-static const char SEQ_ENTER[] = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J";
-static const char SEQ_LEAVE[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
-                                "\x1b[0m\x1b[?25h\x1b[?1049l";
-static const char SEQ_FATAL[] = "\x18\x1b[?1006l\x1b[?1002l\x1b[?1000l"
-                                "\x1b[0m\x1b[?25h\x1b[?1049l";
+static const char SEQ_ENTER[] = "\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[H\x1b[2J";
+static const char SEQ_LEAVE[] = "\x18\x1b[?2026l"
+                                "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+                                "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
+#define SEQ_FATAL SEQ_LEAVE
 /* Button press/release reports (1000) in SGR encoding (1006). Mouse off is
  * part of every leave sequence above, whether it was turned on or not:
  * terminals ignore resetting a mode that is not set. */
@@ -253,9 +258,20 @@ void term_get_size(term_size_t *sz)
  * memory. A sequence split across reads is completed by waiting a little
  * for the rest.
  */
-#define ESC_WAIT_MS  25     /* lone Esc vs. the start of a sequence      */
+#define ESC_WAIT_MS  50     /* lone Esc vs. the start of a sequence      */
 #define SEQ_WAIT_MS  100    /* rest of a sequence already started        */
 #define SEQ_MAX      32     /* longer CSI sequences are garbage          */
+/*
+ * A sequence can still arrive in pieces further apart than the waits above
+ * (a slow SSH link). Its bytes must not become keys ('[' renices, 'M'
+ * sorts by memory), so the decoder remembers across reads:
+ *  - a CSI / SS3 sequence cut short: the rest of it (parameter bytes and
+ *    the final byte) is dropped when it comes, for up to SKIP_MS;
+ *  - an Esc delivered alone: a '[' that follows within LATE_MS starts a
+ *    sequence, not a key.
+ */
+#define SKIP_MS      1500
+#define LATE_MS      500
 
 static unsigned char g_in[512];
 static size_t g_in_pos, g_in_len;
@@ -394,38 +410,56 @@ static void set_mouse(int b, int x, int y, int release)
     }
 }
 
+static double g_skip_until;     /* dropping the rest of a cut sequence */
+static double g_esc_at;         /* when a lone Esc was delivered        */
+
+static double mono_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* The sequence being decoded was cut short: drop its rest when it comes. */
+static int cut_short(void)
+{
+    g_skip_until = mono_ms() + SKIP_MS;
+    return KEY_NONE;
+}
+
 /*
- * Parse "ESC [ params final" starting at the '[' (offset 1). Params are
- * digits and ';'; anything else that is a valid parameter or intermediate
- * byte makes the sequence unknown. Returns the key; *len gets the bytes
- * used (0 = incomplete, treat ESC alone).
+ * Parse "[ params final" with the '[' at offset b of the undecoded input
+ * (b = 1 after an ESC). Params are digits and ';'; anything else that is a
+ * valid parameter or intermediate byte makes the sequence unknown. Returns
+ * the key; *len gets the bytes used.
  */
-static int parse_csi(size_t *len)
+static int parse_csi(size_t b, size_t *len)
 {
     int p[4] = { 0, 0, 0, 0 }, np = 0, odd = 0, lt = 0;
-    size_t off = 2;
+    size_t off = b + 1;
     int c;
 
     c = peek(off, SEQ_WAIT_MS);
     if (c == '[') {                     /* Linux console: ESC [ [ A..E */
-        c = peek(3, SEQ_WAIT_MS);
+        c = peek(b + 2, SEQ_WAIT_MS);
         if (c < 0) {
-            *len = 3;
-            return KEY_NONE;
+            *len = b + 2;
+            return cut_short();
         }
-        *len = 4;
+        *len = b + 3;
         return (c >= 'A' && c <= 'E') ? KEY_F(c - 'A' + 1) : KEY_NONE;
     }
     if (c == 'M') {                     /* legacy X10 mouse: 3 raw bytes */
-        int b = peek(3, SEQ_WAIT_MS), x = peek(4, SEQ_WAIT_MS),
-            y = peek(5, SEQ_WAIT_MS);
+        int mb = peek(b + 2, SEQ_WAIT_MS), x = peek(b + 3, SEQ_WAIT_MS),
+            y = peek(b + 4, SEQ_WAIT_MS);
 
-        if (b < 0 || x < 0 || y < 0) {
+        if (mb < 0 || x < 0 || y < 0) {
             *len = g_in_len - g_in_pos;
             return KEY_NONE;
         }
-        *len = 6;
-        set_mouse(b - 32, x - 32, y - 32, (b & 3) == 3);
+        *len = b + 5;
+        set_mouse(mb - 32, x - 32, y - 32, (mb & 3) == 3);
         return KEY_MOUSE;
     }
     if (c == '<') {
@@ -436,7 +470,7 @@ static int parse_csi(size_t *len)
         c = peek(off, SEQ_WAIT_MS);
         if (c < 0) {                    /* cut short: drop what we have */
             *len = off;
-            return KEY_NONE;
+            return cut_short();
         }
         if (c >= '0' && c <= '9') {
             if (np == 0)
@@ -461,9 +495,9 @@ static int parse_csi(size_t *len)
             return KEY_NONE;
         }
         off++;
-        if (off >= SEQ_MAX) {           /* runaway: skip it */
+        if (off >= b + SEQ_MAX) {       /* runaway: skip it */
             *len = off;
-            return KEY_NONE;
+            return cut_short();
         }
     }
     *len = off + 1;
@@ -486,6 +520,27 @@ static int parse_csi(size_t *len)
     return final_key(c);
 }
 
+/*
+ * The rest of a sequence that was cut short: parameter and intermediate
+ * bytes and its final byte are dropped. 1 if the next byte was dropped.
+ */
+static int skip_rest(void)
+{
+    int c;
+
+    if (g_skip_until == 0.0)
+        return 0;
+    c = g_in[g_in_pos];
+    if (mono_ms() > g_skip_until || c < 0x20 || c > 0x7E) {
+        g_skip_until = 0.0;             /* too late, or a new key */
+        return 0;
+    }
+    consume(1);
+    if (c >= 0x40)
+        g_skip_until = 0.0;             /* the final byte: done */
+    return 1;
+}
+
 int term_read_key(void)
 {
     int c, r;
@@ -498,28 +553,44 @@ int term_read_key(void)
         if (r <= 0)
             return KEY_EOF;
     }
+    if (skip_rest())
+        return KEY_NONE;
     c = g_in[g_in_pos];
     if (c != 0x1b) {
+        /* "[..." just after an Esc that went out alone: the rest of an
+         * escape sequence that arrived late, not keys */
+        if (c == '[' && g_esc_at != 0.0 && mono_ms() - g_esc_at < LATE_MS) {
+            g_esc_at = 0.0;
+            if (peek(1, SEQ_WAIT_MS) >= 0) {
+                int key = parse_csi(0, &len);
+
+                consume(len);
+                return key;
+            }
+        }
+        g_esc_at = 0.0;
         consume(1);
         return c;
     }
 
+    g_esc_at = 0.0;
     c = peek(1, ESC_WAIT_MS);
     if (c < 0) {                        /* nothing followed: a real Esc */
         consume(1);
+        g_esc_at = mono_ms();
         return KEY_ESC;
     }
     if (c == '[') {
-        int key = parse_csi(&len);
+        int key = parse_csi(1, &len);
         consume(len);
         return key;
     }
     if (c == 'O') {                     /* SS3: ESC O P / ESC O A ... */
         int f = peek(2, SEQ_WAIT_MS);
 
-        if (f < 0) {
+        if (f < 0) {                    /* its final byte may come later */
             consume(2);
-            return KEY_ALT('O');
+            return cut_short();
         }
         if (f >= 0x40 && f <= 0x7E) {
             consume(3);

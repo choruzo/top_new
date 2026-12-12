@@ -45,6 +45,12 @@ int cv_text(int x, int y, int maxw, const char *s, style_t st);
 
 /* Columns s would take (same rules as cv_text, no clipping). */
 int cv_text_width(const char *s);
+/* The same for the first n bytes of s (n on a character boundary). */
+int cv_text_width_n(const char *s, size_t n);
+
+/* Length in bytes of the valid UTF-8 character at s (1 for ASCII), 0 if
+ * s starts with an invalid or truncated sequence or is empty. */
+int cv_utf8_len(const char *s);
 
 /* Fill a rectangle with cp. */
 void cv_fill(rect_t r, uint32_t cp, style_t st);

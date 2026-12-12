@@ -1047,9 +1047,11 @@ arrancar. A partir del segundo frame todo son deltas reales.
   interactivo.
 - La entrada se lee con un búfer: una ráfaga (texto pegado, la rueda del
   ratón) se procesa entera y se dibuja una vez. Un `Esc` aislado se
-  distingue del inicio de una secuencia esperando 25 ms al siguiente byte;
+  distingue del inicio de una secuencia esperando 50 ms al siguiente byte;
   una secuencia ya empezada espera hasta 100 ms por byte, y las
-  desconocidas o malformadas se descartan sin bloquear. Se entienden las
+  desconocidas o malformadas se descartan sin bloquear. Si una secuencia
+  llega partida con más pausa, su resto se descarta (no se convierte en
+  teclas). Se entienden las
   teclas de función de xterm (`ESC O P`, `ESC [ 21 ~`), VT220
   (`ESC [ 11 ~`) y la consola de Linux (`ESC [ [ A`).
 - La línea de comandos (`c`) solo se pide (`cmdline_get()`) para las filas
