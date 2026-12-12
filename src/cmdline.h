@@ -19,6 +19,11 @@
  */
 const char *cmdline_get(int pid, unsigned long long starttime);
 
+/* Turn raw /proc/<pid>/cmdline bytes (NUL separators, control bytes) into
+ * printable text. Exposed for the fuzz/replay harnesses; returns the new
+ * length including the NUL, or 0 when nothing is left. */
+size_t cmdline_sanitize(char *s, size_t n);
+
 /* Drop cached entries whose process is not in procs[0..n). Once per frame. */
 void cmdline_gc(const proc_t *procs, size_t n);
 

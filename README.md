@@ -355,7 +355,13 @@ make test                      # man page, batch output on fake /proc trees, gua
 make debug                     # ./mtop-debug with ASan and UBSan
 make test BIN=./mtop-debug     # the same tests with the sanitizer build
 make CFLAGS="-O2 -Wall -Wextra -Werror -std=c11" test   # what CI uses
+make fuzz FUZZ_TIME=600        # libFuzzer (clang 18 in a container), 10 min per parser
+tests/container/hidepid.sh     # a real /proc mounted with hidepid=2, in a container
 ```
+
+The rule, layout, mtoprc and `/proc` line parsers have libFuzzer harnesses
+in `tests/fuzz/`; `make test` replays their corpus and every past crash with
+the normal compiler ([docs/fuzzing.md](docs/fuzzing.md)).
 
 `make static ARCH=aarch64` (x86_64, aarch64, armv7), `make dist` and
 `make deb` build the release files (the static builds need Docker). See

@@ -1,0 +1,1 @@
+hsplit(50%, vsplit(auto, mem, cpu), vsplit(50%, temp, psi))

@@ -1,0 +1,8 @@
+Name:	worker
+Umask:	0022
+State:	S (fixture)
+Tgid:	7
+Pid:	7
+PPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0

@@ -9,6 +9,17 @@ Las versiones corresponden a las etiquetas del repositorio.
 
 - `install.sh`: instalación desde GitHub con `curl … | sh` o `wget`, con
   comprobación SHA256, `PREFIX`, `MTOP_VERSION` y `UNINSTALL=1`.
+- Harnesses de libFuzzer (`make fuzz`) para reglas, distribuciones, `mtoprc`
+  y los analizadores de `/proc`, con corpus y regresiones; un reproductor
+  portable sin clang corre en `make test`.
+- Prueba real de `/proc` con `hidepid` en un contenedor, sin tocar el host.
+
+### Corregido
+
+- `-p PID` de un proceso oculto o ilegible distingue «no such process» de
+  «permission denied (is /proc mounted with hidepid?)» y sigue saliendo con
+  código 2.
+- Lecturas fuera de límites al analizar líneas truncadas de `stat`.
 
 ### Cambiado
 

@@ -55,7 +55,7 @@ static double g_restrict_at = -1e9;
 static int g_restrict_bits;
 
 /* A mount line for /proc with hidepid=1/2/invisible/noaccess. */
-static int mount_line_hidepid(const char *line)
+int snapshot_mount_line_hidepid(const char *line)
 {
     const char *mount = strstr(line, " /proc ");
     const char *h;
@@ -89,7 +89,7 @@ static int mounts_restricted(void)
 
             if (nl)
                 *nl = '\0';
-            if (mount_line_hidepid(line))
+            if (snapshot_mount_line_hidepid(line))
                 return 1;
             line = nl ? nl + 1 : NULL;
         }

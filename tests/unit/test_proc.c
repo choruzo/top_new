@@ -128,9 +128,23 @@ static void signal_tests(void)
 int main(void)
 {
     proc_t p;
+    unsigned long long st = 0, a, b, c;
 
     proc_root_set("tests/fixtures/basic");
     sysconst_init();
+
+    memset(&p, 0, sizeof p);
+    check(proc_parse_stat_line("42 (comm)", &p, &a) == -1,
+          "stat line ending at ')' is rejected");
+    check(proc_parse_statm_line("1 2", &a, &b, &c) == -1,
+          "short statm line is rejected");
+
+    errno = 0;
+    check(proc_starttime_ex(99999, &st) == -1 && errno == ENOENT,
+          "missing process keeps ENOENT");
+    errno = 0;
+    check(proc_starttime_ex(2, &st) == 0 && errno == 0,
+          "existing process starttime");
 
     check(read_one_proc_ex(2, &p, 0) == 0, "read kthreadd");
     check(p.pid == 2, "pid parsed");

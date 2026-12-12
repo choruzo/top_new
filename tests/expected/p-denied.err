@@ -1,0 +1,1 @@
+mtop: -p: cannot read process 3: permission denied (is /proc mounted with hidepid?)

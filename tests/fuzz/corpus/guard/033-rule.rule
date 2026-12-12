@@ -1,0 +1,1 @@
+pid:100 rss > 0 -> exec "printf '%s|%s|%s\n' \"$MTOP_PID\" \"$MTOP_VALUE\" \"$MTOP_RULE\""
