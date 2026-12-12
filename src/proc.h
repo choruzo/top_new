@@ -98,15 +98,18 @@ unsigned long long proc_starttime(int pid);
 
 /*
  * Send sig only if the process still has the given starttime, so a recycled
- * PID is never hit. Returns 0 on success, -1 and sets errno otherwise; a
- * vanished or replaced process gives ESRCH.
+ * PID is never hit. A pidfd (when the kernel has it) binds the identity to
+ * the descriptor. Returns 0 on success, -1 and sets errno otherwise; a
+ * vanished or replaced process gives ESRCH, a synthetic --proc-root gives
+ * EPERM (a fixture PID is never a real target).
  */
 int proc_signal_checked(int pid, unsigned long long starttime, int sig);
 
 /*
- * setpriority() to nice, with the same starttime check. Returns 0, or -1 and
- * errno (ESRCH if gone or replaced, EACCES/EPERM when not allowed, e.g. an
- * unprivileged user lowering the nice value).
+ * setpriority() to nice, with the same starttime check and synthetic-root
+ * refusal. Returns 0, or -1 and errno (ESRCH if gone or replaced, EACCES/
+ * EPERM when not allowed, e.g. an unprivileged user lowering the nice
+ * value; EPERM for a synthetic --proc-root).
  */
 int proc_renice_checked(int pid, unsigned long long starttime, int nice);
 
