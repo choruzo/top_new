@@ -792,9 +792,9 @@ sin datos se explica (`no disks`, `no interfaces`, `no sensors`,
   sale si es distinta de cero; con poca altura se quitan primero las filas
   *full* y después la cabecera.
 - `cgroups` tiene fila seleccionada (sigue a su cgroup aunque cambie el
-  orden). `Enter` debería filtrar la lista de procesos por ese cgroup, pero
-  el filtro de la vista solo sabe de texto y usuario: de momento lo dice en
-  la línea de estado.
+  orden). `Enter` o doble clic filtra la lista de procesos por ese cgroup y
+  los que cuelgan de él; repetirlo sobre el mismo cgroup, o `Esc` en la
+  lista, lo quita.
 - `graph` dibuja una columna por muestra (lo nuevo a la derecha) rellena
   desde abajo con octavos de bloque `▁▂▃▄▅▆▇█` (en ASCII `#` y
   ` .:-=+*#` para la celda de arriba): con h filas hay 8·h niveles. El eje
@@ -1048,22 +1048,16 @@ arrancar. A partir del segundo frame todo son deltas reales.
   limpia una vez por frame (`cmdline_gc()`) tras recolectar. El filtro usa
   una tabla KMP precalculada, así que cada cadena se recorre una vez.
 
-## Limitaciones (a propósito, para la primera versión)
+## Limitaciones
 
-- Sin hilos: se muestra el proceso, no cada `task`.
-- Sin cgroups ni detección de contenedores.
-- Sin I/O por proceso (`/proc/<pid>/io`).
 - Con miles de procesos el coste dominante son las lecturas de
-  `/proc/<pid>/{stat,statm,status}`; la búsqueda de la foto anterior ya es
+  `/proc/<pid>/{stat,statm,status}` (unos 75 ms por frame con 5000 procesos
+  y la columna SHR, 46 ms sin ella); la búsqueda de la foto anterior ya es
   logarítmica.
-
-## Ideas para la siguiente iteración
-
-1. **Árbol de procesos** usando el `ppid` que ya se parsea (campo 4) y dibujar
-   con `├─`/`└─`.
-2. **I/O y memoria detallada** desde `/proc/<pid>/io` y `/proc/<pid>/smaps_rollup`.
-3. **Hilos** leyendo `/proc/<pid>/task/`.
-4. **Salida JSON** (`--json`) para scripts, reutilizando el mismo `refresh_data()`.
+- No hay editor de colores por papel en la interfaz: las líneas `color.*`
+  se escriben a mano en `mtoprc`.
+- Con `hidepid` solo se ven los procesos propios, y `-p` con un PID ajeno
+  falla.
 
 ## Vigilante
 
