@@ -162,6 +162,67 @@ done
 
 rm -f "$out.body" "$out.diff"
 
+# Saved profiles: --profile applies a file from
+# $XDG_CONFIG_HOME/mtop/profiles on top of mtoprc, --list-profiles names
+# them and a missing profile is a clear error.
+name=profile-overlay
+total=$((total + 1))
+tmp_root=$(mktemp -d)
+mkdir -p "$tmp_root/mtop/profiles"
+cat >"$tmp_root/mtop/profiles/integ.rc" <<'EOF'
+# only the differences
+columns = pid command
+sort = -pid
+EOF
+if ! MTOP_PROC_ROOT=$FIXTURES/basic XDG_CONFIG_HOME=$tmp_root HOME=$tmp_root \
+        "$BIN" -b -n 1 --profile integ >"$out" 2>"$err" || [ -s "$err" ]; then
+    echo "FAIL $name: mtop --profile failed or wrote to stderr" >&2
+    cat "$err" >&2
+    failed=$((failed + 1))
+else
+    tail -n +2 "$out" | sed '${/^$/d;}' >"$out.body"
+    first_pid=$(awk '$1 ~ /^[0-9]+$/ { print $1; exit }' "$out.body")
+    if ! grep -q 'PID COMMAND' "$out.body"; then
+        echo "FAIL $name: profile columns were not applied" >&2
+        failed=$((failed + 1))
+    elif [ "$first_pid" != 8 ]; then
+        echo "FAIL $name: profile sort was not applied (first PID $first_pid)" >&2
+        failed=$((failed + 1))
+    else
+        echo "ok   $name"
+    fi
+fi
+if ! XDG_CONFIG_HOME=$tmp_root HOME=$tmp_root "$BIN" --list-profiles \
+        >"$out" 2>"$err" || [ -s "$err" ] || [ "$(cat "$out")" != integ ]; then
+    echo "FAIL $name: --list-profiles did not print integ" >&2
+    failed=$((failed + 1))
+fi
+# The mtoprc key selects the profile too, and --profile "" turns it off.
+printf 'profile = integ\n' >"$tmp_root/mtop/mtoprc"
+if ! MTOP_PROC_ROOT=$FIXTURES/basic XDG_CONFIG_HOME=$tmp_root HOME=$tmp_root \
+        "$BIN" -b -n 1 >"$out" 2>"$err" || [ -s "$err" ] ||
+   ! grep -q 'PID COMMAND' "$out"; then
+    echo "FAIL $name: the mtoprc profile key was not applied" >&2
+    failed=$((failed + 1))
+fi
+if ! MTOP_PROC_ROOT=$FIXTURES/basic XDG_CONFIG_HOME=$tmp_root HOME=$tmp_root \
+        "$BIN" -b -n 1 --profile "" >"$out" 2>"$err" || [ -s "$err" ] ||
+   ! grep -q 'PID USER' "$out"; then
+    echo "FAIL $name: --profile \"\" did not disable the mtoprc profile" >&2
+    failed=$((failed + 1))
+fi
+MTOP_PROC_ROOT=$FIXTURES/basic XDG_CONFIG_HOME=$tmp_root HOME=$tmp_root \
+    "$BIN" -b -n 1 --profile missing >"$out" 2>"$err"
+rc=$?
+if [ "$rc" -ne 1 ] || [ -s "$out" ] ||
+   ! grep -q "profile 'missing' not found in" "$err"; then
+    echo "FAIL $name: missing profile was not reported clearly" >&2
+    cat "$err" >&2
+    failed=$((failed + 1))
+fi
+rm -rf "$tmp_root"
+tmp_root=
+
 # `-p PID` where /proc/<pid>/stat is unreadable (hidepid=2 or a container):
 # the message must say permission denied, not "no such process", and still
 # exit 2. File modes do not stop root, so the case is skipped there.

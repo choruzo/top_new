@@ -68,4 +68,12 @@ int profile_save(const char *name, const char *const keys[],
 /* Delete a profile file. 0, or -1 with a message. */
 int profile_delete(const char *name, char *err, size_t errcap);
 
+/*
+ * Name of the profile active for this run, for the UI; "" when none. The
+ * pointer stays valid for the life of the process. profile_set_active()
+ * copies the name; an invalid name (or NULL) means no profile.
+ */
+const char *profile_active(void);
+void profile_set_active(const char *name);
+
 #endif /* MTOP_PROFILE_H */

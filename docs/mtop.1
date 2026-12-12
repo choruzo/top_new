@@ -37,6 +37,16 @@ Exit after this number of frames.
 Read this configuration instead of the default mtoprc. A missing explicit
 file is an error; a missing default file is allowed.
 .TP
+.BI \-\-profile " name"
+Apply the saved profile \fIname\fR on top of mtoprc, before any other
+command-line option. The file is
+$XDG_CONFIG_HOME/mtop/profiles/\fIname\fR.rc, else
+$HOME/.config/mtop/profiles/\fIname\fR.rc. An empty name disables the
+profile selected by mtoprc.
+.TP
+.B \-\-list-profiles
+Print the saved profile names, one per line, and exit.
+.TP
 .BI \-\-colors= mode
 Color depth: auto, none, 8, 16, 256 or true (24-bit).
 .TP
@@ -273,7 +283,9 @@ disk.rd, disk.wr, psi.cpu, psi.mem, psi.io and temp.
 .SH CONFIGURATION
 Default: $XDG_CONFIG_HOME/mtop/mtoprc, otherwise
 $HOME/.config/mtop/mtoprc. Built-in defaults are overridden by the file,
-then command-line options, regardless of argument order.
+then the selected profile, then command-line options, regardless of
+argument order. A profile is a file in the profiles directory with the
+same format and is only an overlay, so it needs just the keys it changes.
 Each line is key = value; blank lines and lines beginning with # are
 ignored. Values may be single- or double-quoted. Unknown keys are errors.
 .TP
@@ -307,6 +319,11 @@ A guard rule. May occur repeatedly.
 .B guard_interval; guard_ttl
 Sampling seconds (0.25, range 0.05 to 60); headless/detached lifetime seconds
 (3600, range 1 to 604800). An optional trailing s is accepted.
+.TP
+.B profile
+Name of the saved profile to apply after this file. Names use letters,
+digits, dot, underscore and dash, do not start with a dot and are at most
+32 bytes. A profile file must not set profile itself.
 .PP
 W saves only changed UI settings, preserving comments, other keys and rules.
 Writes use a temporary file, fsync and atomic rename, preserving file mode
@@ -345,7 +362,7 @@ First nonempty locale variable selects UTF-8 glyphs when it names UTF-8;
 otherwise ASCII. Explicit ASCII settings override detection.
 .TP
 .B XDG_CONFIG_HOME; HOME
-Base directory for the default configuration path.
+Base directory for the default configuration file and the profiles directory.
 .TP
 .B XDG_RUNTIME_DIR
 Base for the private mtop guard state directory; fallback /tmp/mtop-UID.
@@ -363,6 +380,9 @@ and measured value.
 .TP
 .B $XDG_CONFIG_HOME/mtop/mtoprc; $HOME/.config/mtop/mtoprc
 User configuration.
+.TP
+.B $XDG_CONFIG_HOME/mtop/profiles; $HOME/.config/mtop/profiles
+Saved profiles, one NAME.rc file per profile.
 .TP
 .B /proc; /sys
 Linux process and system data. Missing optional kernel facilities are
