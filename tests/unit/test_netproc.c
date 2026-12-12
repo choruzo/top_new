@@ -5,8 +5,11 @@
  */
 #define _GNU_SOURCE
 
+#include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -272,6 +275,223 @@ static void delta_cases(void)
     netproc_test_reset();
 }
 
+static int tcp_pair_family(int family, int *srv_out, int *cli_out,
+                           int *acc_out)
+{
+    struct sockaddr_storage ss;
+    socklen_t alen = sizeof ss;
+    socklen_t slen;
+    int srv, cli, acc, one = 1, sz = 1 << 20;
+
+    memset(&ss, 0, sizeof ss);
+    if (family == AF_INET6) {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)(void *)&ss;
+
+        a->sin6_family = AF_INET6;
+        a->sin6_addr = in6addr_loopback;
+        a->sin6_port = 0;
+        slen = sizeof *a;
+    } else {
+        struct sockaddr_in *a = (struct sockaddr_in *)(void *)&ss;
+
+        a->sin_family = AF_INET;
+        a->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a->sin_port = 0;
+        slen = sizeof *a;
+    }
+    srv = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (srv < 0)
+        return -1;
+    (void)setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    (void)setsockopt(srv, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+    if (bind(srv, (struct sockaddr *)&ss, slen) != 0 ||
+        listen(srv, 1) != 0 ||
+        getsockname(srv, (struct sockaddr *)&ss, &alen) != 0) {
+        close(srv);
+        return -1;
+    }
+    cli = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (cli < 0) {
+        close(srv);
+        return -1;
+    }
+    (void)setsockopt(cli, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+    if (connect(cli, (struct sockaddr *)&ss, alen) != 0) {
+        close(cli);
+        close(srv);
+        return -1;
+    }
+    acc = accept(srv, NULL, NULL);
+    if (acc < 0) {
+        close(cli);
+        close(srv);
+        return -1;
+    }
+    *srv_out = srv;
+    *cli_out = cli;
+    *acc_out = acc;
+    return 0;
+}
+
+static int tcp_pair(int *srv_out, int *cli_out, int *acc_out)
+{
+    return tcp_pair_family(AF_INET, srv_out, cli_out, acc_out);
+}
+
+static int push_bytes(int cli, int acc, size_t want)
+{
+    static char buf[65536];
+    size_t got = 0;
+
+    memset(buf, 'n', want < sizeof buf ? want : sizeof buf);
+    if (write(cli, buf, want) != (ssize_t)want)
+        return -1;
+    while (got < want) {
+        ssize_t r = read(acc, buf, want - got < sizeof buf ? want - got
+                                                        : sizeof buf);
+
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (r == 0)
+            return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+/*
+ * End-to-end check with a real loopback connection: the first frame reads
+ * the fd table and /proc/net/tcp (baseline 0), later frames use the exact
+ * per-socket queries, and a connection opened after a walk is found by the
+ * next walk and gets its own baseline. Skipped where netlink or the byte
+ * counters are not available (containers with seccomp, very old kernels).
+ */
+static void loopback_case(void)
+{
+    int srv = -1, cli = -1, acc = -1;
+    proc_t p[2];
+
+    proc_root_set("/proc");
+    netproc_test_reset();
+    if (!proc_root_is_procfs()) {
+        check(1, "tcp: skipped (not a procfs root)");
+        return;
+    }
+    memset(p, 0, sizeof p);
+    p[0].pid = p[0].tgid = getpid();
+    p[1].pid = p[1].tgid = getppid();
+    if (tcp_pair(&srv, &cli, &acc) != 0) {
+        check(0, "tcp: loopback pair");
+        netproc_test_reset();
+        return;
+    }
+    netproc_update(p, 2, 100.0);
+    if (strcmp(netproc_status(), "") != 0 || p[0].net_rx < 0.0 ||
+        p[0].net_tx < 0.0) {
+        check(1, "tcp: skipped (netlink or tcp_info unavailable)");
+        goto out;
+    }
+    check(p[0].net_rx == 0.0 && p[0].net_tx == 0.0,
+          "tcp: first frame only sets the baseline");
+
+    if (push_bytes(cli, acc, 65536) != 0) {
+        check(0, "tcp: loopback transfer");
+        goto out;
+    }
+    netproc_update(p, 2, 101.0);
+    check(p[0].net_rx >= 60000.0 && p[0].net_tx >= 60000.0,
+          "tcp: exact sampling follows loopback traffic");
+
+    if (push_bytes(cli, acc, 32768) != 0) {
+        check(0, "tcp: second loopback transfer");
+        goto out;
+    }
+    netproc_update(p, 2, 102.5);
+    check(p[0].net_rx >= 20000.0 && p[0].net_tx >= 20000.0,
+          "tcp: exact sampling uses the real elapsed time");
+
+    close(cli);
+    close(acc);
+    close(srv);
+    cli = acc = srv = -1;
+    if (tcp_pair(&srv, &cli, &acc) != 0) {
+        check(0, "tcp: second loopback pair");
+        goto out;
+    }
+    /*
+     * The last walk was at 102.5, so 104.0 still reuses the map (the old
+     * sockets' exact lookups fail, as they should); 106.0 forces a walk,
+     * which is where a connection opened after the previous walk appears.
+     */
+    netproc_update(p, 2, 104.0);
+    check(p[0].net_rx == 0.0 && p[0].net_tx == 0.0,
+          "tcp: no walk means an unknown connection stays at 0");
+    netproc_update(p, 2, 106.0);
+    check(p[0].net_rx == 0.0 && p[0].net_tx == 0.0,
+          "tcp: a connection found by the walk starts at 0");
+    if (push_bytes(cli, acc, 65536) != 0) {
+        check(0, "tcp: third loopback transfer");
+        goto out;
+    }
+    netproc_update(p, 2, 107.0);
+    check(p[0].net_rx >= 60000.0 && p[0].net_tx >= 60000.0,
+          "tcp: new connection sampled after the walk");
+
+out:
+    if (cli >= 0)
+        close(cli);
+    if (acc >= 0)
+        close(acc);
+    if (srv >= 0)
+        close(srv);
+    netproc_test_reset();
+}
+
+/* Same end-to-end check over ::1, which exercises the tcp6 id parser. */
+static void loopback_v6_case(void)
+{
+    int srv = -1, cli = -1, acc = -1;
+    proc_t p[2];
+
+    proc_root_set("/proc");
+    netproc_test_reset();
+    if (!proc_root_is_procfs() ||
+        tcp_pair_family(AF_INET6, &srv, &cli, &acc) != 0) {
+        check(1, "tcp6: skipped (IPv6 unavailable)");
+        if (srv >= 0)
+            close(srv);
+        if (cli >= 0)
+            close(cli);
+        if (acc >= 0)
+            close(acc);
+        return;
+    }
+    memset(p, 0, sizeof p);
+    p[0].pid = p[0].tgid = getpid();
+    p[1].pid = p[1].tgid = getppid();
+    netproc_update(p, 2, 200.0);
+    if (strcmp(netproc_status(), "") != 0 || p[0].net_rx < 0.0) {
+        check(1, "tcp6: skipped (netlink or tcp_info unavailable)");
+        goto out;
+    }
+    if (push_bytes(cli, acc, 65536) != 0) {
+        check(0, "tcp6: loopback transfer");
+        goto out;
+    }
+    netproc_update(p, 2, 201.0);
+    check(p[0].net_rx >= 60000.0 && p[0].net_tx >= 60000.0,
+          "tcp6: exact sampling follows loopback traffic");
+
+out:
+    close(cli);
+    close(acc);
+    close(srv);
+    netproc_test_reset();
+}
+
 static void fixture_root_case(void)
 {
     char root[] = "/tmp/mtop-netproc-XXXXXX";
@@ -299,6 +519,8 @@ int main(void)
 {
     parse_cases();
     delta_cases();
+    loopback_case();
+    loopback_v6_case();
     fixture_root_case();
     netproc_free();
     printf("%d checks, %d failures\n", checks, failures);
