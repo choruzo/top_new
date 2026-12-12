@@ -16,8 +16,11 @@
  * Cost: only when PROC_NEED_NET is asked for (net_rx / net_tx columns or
  * a guard rule). The fd walk is the expensive part, so it is spaced out
  * like the smaps pass: at most one full walk per NETPROC_WALK_MIN seconds;
- * between walks the socket->pid map is reused and only the netlink dump
- * runs. No allocation per frame in steady state (tables grow and are
+ * each walk also reads /proc/net/tcp{,6} for the 4-tuple of every owned
+ * socket, and between walks the socket->pid map is reused and only exact
+ * SOCK_DIAG_BY_FAMILY queries for those sockets run (batches of 64), which
+ * costs well under a millisecond; a full dump of the active TCP states is
+ * the fallback when that path fails. No allocation per frame in steady state (tables grow and are
  * reused). Netlink unavailable (old kernel, seccomp, --proc-root
  * fixture) -> every value -1 and netproc_status() says why.
  */
