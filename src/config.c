@@ -802,6 +802,7 @@ int config_write_keys(const char *path, const char *const keys[],
     int have_file = 0, fd = -1, rc = -1;
     size_t pos, i;
 
+    tmp[0] = '\0';              /* no temporary file to unlink yet */
     if (err && errcap)
         err[0] = '\0';
     if (!keys || !values || n < 0) {
@@ -839,6 +840,11 @@ int config_write_keys(const char *path, const char *const keys[],
     if (stat(target, &st) == 0) {
         if (!S_ISREG(st.st_mode)) {
             set_err(err, errcap, "%s: not a regular file", target);
+            goto done;
+        }
+        if (st.st_uid != geteuid()) {
+            set_err(err, errcap, "refusing to write %s: owned by uid %u",
+                    target, (unsigned)st.st_uid);
             goto done;
         }
         have_file = 1;
