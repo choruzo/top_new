@@ -1410,6 +1410,119 @@ Pendiente o a revisar con la parte de datos:
 
 ---
 
+## Red por proceso (1.1): optimización y medidas
+
+Máquina de referencia: 16 CPUs, ~520 procesos reales, 2026-12-12. La carga
+del sistema no estaba controlada (otros trabajos saturaban varios núcleos),
+así que se midió el **tiempo de CPU del proceso** por frame con
+`clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` y se alternaron el binario anterior
+y el nuevo en cada repetición; los tiempos de pared solo se usan como
+referencia. Cada cifra es la mediana de 5–7 repeticiones, 40–60 frames por
+repetición.
+
+### Lo que dijo el perfilado
+
+- El coste del volcado completo **no** dependía del número de sockets. Con
+  todos los estados, `sendto`+`recv` costaban ~12–15 ms; filtrar estados
+  (281 → 103 sockets activos) bajaba a ~8 ms, pero una máscara con **cero**
+  sockets coincidentes seguía costando 8–12 ms. El kernel recorre la tabla
+  *ehash* completa aunque el filtro descarte todo, así que filtrar estados
+  solo no bastaba.
+- Entre 2 y 5 sockets nuevos por cada recorrido de 2 s, casi todos `unix`:
+  pedir un volcado por cada uno habría vuelto al coste de antes.
+- Leer `/proc/net/tcp` + `/proc/net/tcp6` cuesta ~2,3 ms con ~280 sockets
+  (y crece con el número de sockets del *netns*).
+- Una petición exacta `SOCK_DIAG_BY_FAMILY` por socket, agrupada en un solo
+  `sendmsg` por lote de 64, cuesta ~0,3 ms con ~60 sockets y ~0,5 ms con
+  ~100. Devuelve el mismo `tcp_info` que el volcado.
+
+### Qué se cambió
+
+- `idiag_states` pide solo los estados que pueden mover bytes:
+  ESTABLISHED, SYN_SENT, SYN_RECV, FIN_WAIT1/2, CLOSE_WAIT, LAST_ACK y
+  CLOSING. LISTEN no tiene carga útil y TIME_WAIT/CLOSE no tienen fd.
+  Decisión: un socket que pasa a TIME_WAIT pierde su último delta parcial
+  (el tramo entre la última muestra y el cierre); se documenta en
+  `netproc.c`, igual que la regla de la primera muestra.
+- Cada recorrido de fd (2 s) lee `/proc/net/tcp{,6}` y obtiene el *4-tuple*
+  exacto de cada socket activo. Entre recorridos, cada frame pide los
+  contadores con una petición exacta por socket, en lotes. El volcado
+  completo queda como **respaldo** (si `/proc/net/tcp` no se puede leer o
+  falla la vía exacta).
+- El recorrido sigue siendo el único que asigna dueños. Si un inodo ahora
+  tiene otro *4-tuple* (inodo reutilizado por una conexión nueva), se
+  reinicia su base: la primera muestra vuelve a ser 0.
+- El socket netlink se reutiliza entre frames, los búferes son de 64 KiB y
+  solo se pide `INET_DIAG_INFO`.
+- El recorrido se salta hilos del kernel y zombis. Si ningún proceso
+  visible tiene sockets, no hay ni volcado ni consultas.
+
+### Medidas
+
+Coste aislado de `netproc_update()` (la lista de procesos ya está leída),
+~520 procesos, 60 frames:
+
+| Escenario | Antes | Después |
+|---|---|---|
+| frames sin recorrido de fd (mediana) | 18,1 ms (13,0–20,2) | 0,43 ms (0,30–0,44) |
+| frame que recorre fds (recorrido forzado en cada frame) | 29,8 ms (28,4–48,0) | 22,7 ms (21,7–33,0) |
+
+En el segundo escenario el frame nuevo incluye la lectura de
+`/proc/net/tcp{,6}` (~2,3 ms) y ya no incluye el volcado (~8–12 ms). La
+varianza es alta porque el resto de la máquina competía por CPU y caché.
+
+Frame completo con y sin las columnas `net_rx`/`net_tx` (copia de
+`tests/bench_data.c` con una pasada `NET`, 40 frames seguidos; el frame de
+calentamiento queda fuera de la mediana):
+
+| Medida | Antes | Después |
+|---|---|---|
+| extra de `net_rx`/`net_tx` sobre el mismo frame sin ellas | 14,0 ms (12,3–14,0) | 1,0 ms (0–3) |
+| `/proc` real, vista sin columnas de red | ~11–14 ms | ~11–14 ms |
+
+El `--bench` de `main.c` no pide columnas de red, por eso la tabla usa el
+banco equivalente con una pasada `NET`. El primer frame con red paga el
+recorrido completo (~30 ms) y solo sirve de base.
+
+Verificación funcional real: `python3 -m http.server` en un puerto alto y
+`curl --limit-rate 800k` contra él, con
+`--columns "pid net_rx net_tx command"` y `-d 1`. Las tasas de `curl`
+(RX) y de `python3` (TX) coinciden frame a frame (±10 %) con el límite, y
+la primera muestra es 0. `tests/unit/test_netproc.c` añade dos casos
+extremo a extremo (IPv4 e IPv6 sobre `::1`) que comprueban la base 0, la
+vía exacta, el tiempo transcurrido y el descubrimiento de una conexión
+nueva en el siguiente recorrido; se saltan si no hay netlink o
+`tcp_info`.
+
+### Límites que quedan
+
+- El recorrido de fds sigue costando ~20–30 ms cada 2 s. Con el `delay`
+  por defecto (2,0 s) cae en **cada** frame, así que el frame real con red
+  cuesta ~22–31 ms, no < 5 ms; el objetivo de < 5 ms solo se cumple entre
+  recorridos. Reducirlo exige otra fuente de dueños (eBPF, fuera del
+  alcance) o espaciar más el recorrido. Se evaluó saltarse procesos cuyo
+  número de fds no cambia, pero un cambio de socket que reutiliza el mismo
+  número de fd se perdería hasta el siguiente barrido completo; no se
+  implementó.
+- Una conexión abierta entre dos recorridos aparece en el siguiente
+  (≤ 2 s). Los bytes anteriores al descubrimiento no se atribuyen y su
+  primera muestra es 0. Una conexión que nace y muere dentro de esos 2 s
+  puede no verse.
+- TIME_WAIT pierde el último delta parcial, como se ha dicho.
+- `/proc/net/tcp` se lee en cada recorrido que vea algún fd de socket
+  (~2,3 ms con ~280 sockets). Si no se puede leer, se vuelve al volcado
+  completo de respaldo, con el coste antiguo.
+- La petición exacta usa `idiag_if = 0` porque `/proc/net/tcp` no publica
+  el ifindex; para sockets atados a una interfaz concreta el respaldo por
+  volcado sí lo rellena. En sockets normales está verificado con IPv4 e
+  IPv6 en las pruebas.
+- `netproc.h` sigue describiendo en su párrafo de coste el volcado por
+  frame; actualizar ese texto queda fuera de los ficheros de esta rama.
+- Los sockets de otros usuarios siguen sin poder atribuirse sin root (sin
+  cambios).
+
+---
+
 ## Esquema de teclas propuesto (propio, parecido a htop)
 
 | Tecla | Acción |
