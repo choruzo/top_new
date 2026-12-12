@@ -1,0 +1,1 @@
+vsplit(auto, header, vsplit(60%, hsplit(50%, vsplit(50%, graph:net.rx, vsplit(50%, psi, temp)), vsplit(50%, net, vsplit(50%, disk, cgroups))), procs))

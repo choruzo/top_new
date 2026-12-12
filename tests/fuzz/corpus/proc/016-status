@@ -1,0 +1,8 @@
+Name:	idle
+Umask:	0022
+State:	S (fixture)
+Tgid:	8
+Pid:	8
+PPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0

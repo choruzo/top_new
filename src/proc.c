@@ -108,7 +108,8 @@ static const char *skip_fields(const char *s, int n)
  * Parse fields 3 (state) to 24 (rss) of /proc/<pid>/stat. The comm may contain
  * spaces and parentheses, so everything starts after the *last* ')'.
  */
-static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
+int proc_parse_stat_line(const char *buf, proc_t *p,
+                         unsigned long long *rss_pages)
 {
     const char *lp = strchr(buf, '(');
     const char *rp = strrchr(buf, ')');
@@ -117,6 +118,9 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
     unsigned long long v;
 
     if (!lp || !rp || rp < lp)
+        return -1;
+    /* Field 3 starts after ") "; a line ending at ')' would read past NUL. */
+    if (rp[1] != ' ')
         return -1;
     {
         size_t clen = (size_t)(rp - lp - 1);
@@ -167,8 +171,8 @@ static int parse_stat(const char *buf, proc_t *p, unsigned long long *rss_pages)
     return 0;
 }
 
-static int parse_statm(const char *buf, unsigned long long *size,
-                       unsigned long long *res, unsigned long long *shr)
+int proc_parse_statm_line(const char *buf, unsigned long long *size,
+                          unsigned long long *res, unsigned long long *shr)
 {
     const char *s = buf;
 
@@ -256,7 +260,7 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
             denied = 1;
         goto fail;
     }
-    if (parse_stat(buf, p, &rss_pages) != 0)
+    if (proc_parse_stat_line(buf, p, &rss_pages) != 0)
         goto fail;
     p->rss = rss_pages * page_size;
 
@@ -270,7 +274,7 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
                 denied = 1;
             goto fail;
         }
-        if (parse_statm(buf, &size_pages, &res_pages, &shr_pages) != 0)
+        if (proc_parse_statm_line(buf, &size_pages, &res_pages, &shr_pages) != 0)
             goto fail;
         if (!p->vsize)
             p->vsize = size_pages * page_size;
@@ -354,7 +358,7 @@ int pd_task(int tgid, int tid, proc_t *p, int *processor)
     p->nfds = -1;
     p->pss = p->swap = p->io_read = p->io_write = ULLONG_MAX;
     p->io_rrate = p->io_wrate = -1;
-    if (parse_stat(buf, p, &pages))
+    if (proc_parse_stat_line(buf, p, &pages))
         return -1;
     p->rss = pages * (unsigned long long)sysconst()->page_size;
     *processor = -1;
@@ -384,26 +388,43 @@ int read_one_proc(int pid, proc_t *p)
     return read_one_proc_ex(pid, p, PROC_NEED_DEFAULT);
 }
 
-/* Read field 22 of /proc/<pid>/stat. Returns 0 on success, -1 if it is gone. */
+/* Read field 22 of /proc/<pid>/stat. Returns 0 on success, -1 if it is gone
+ * (errno says why: ENOENT/ESRCH for a missing process, EACCES/EPERM when /proc
+ * hides it). */
 static int read_starttime(int pid, unsigned long long *out)
 {
     char path[MTOP_PATH_MAX], buf[4096];
     char *rp;
     unsigned long long st = 0;
+    ssize_t n;
 
-    if (proc_path(path, sizeof path, "%d/stat", pid) != 0)
+    if (proc_path(path, sizeof path, "%d/stat", pid) != 0) {
+        errno = ENAMETOOLONG;
         return -1;
-    if (slurp(path, buf, sizeof buf) <= 0)
+    }
+    n = slurp(path, buf, sizeof buf);
+    if (n <= 0) {
+        if (n == 0)
+            errno = ESRCH;      /* empty file: no such process */
         return -1;
+    }
     rp = strrchr(buf, ')');
-    if (!rp)
-        return -1;
+    if (!rp || rp[1] != ' ')
+        goto bad;
     if (sscanf(rp + 2,
                "%*c %*s %*s %*s %*s %*s %*s %*s %*s %*s "
                "%*s %*s %*s %*s %*s %*s %*s %*s %*s %llu", &st) != 1)
-        return -1;
+        goto bad;
     *out = st;
     return 0;
+bad:
+    errno = ESRCH;
+    return -1;
+}
+
+int proc_starttime_ex(int pid, unsigned long long *out)
+{
+    return read_starttime(pid, out);
 }
 
 unsigned long long proc_starttime(int pid)

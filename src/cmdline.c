@@ -155,7 +155,7 @@ static size_t fmt_pid(char *buf, int pid)
  * ASCII "..." when it does not fit. Returns the new length, NUL included, or
  * 0 when nothing is left (empty file, only separators).
  */
-static size_t sanitize_cmdline(char *s, size_t n)
+size_t cmdline_sanitize(char *s, size_t n)
 {
     const size_t content_max = CMDLINE_TEXT_MAX - 1 - 3; /* room for "..." */
     size_t in, out = 0;
@@ -236,7 +236,7 @@ const char *cmdline_get(int pid, unsigned long long starttime)
 
         if (n <= 0)
             return NULL;            /* kernel thread, zombie, gone, denied */
-        len = sanitize_cmdline(raw, (size_t)n);
+        len = cmdline_sanitize(raw, (size_t)n);
     }
     if (len == 0)
         return NULL;                /* an empty command line means "none"  */

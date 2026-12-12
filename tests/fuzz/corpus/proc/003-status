@@ -1,0 +1,8 @@
+Name:	my (weird) proc
+Umask:	0022
+State:	R (fixture)
+Tgid:	3
+Pid:	3
+PPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0

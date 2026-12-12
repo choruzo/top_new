@@ -39,7 +39,8 @@ mkdir -p "$EXPECTED"
 TMP=${TMPDIR:-/tmp}
 out=$TMP/mtop-test-out.$$
 err=$TMP/mtop-test-err.$$
-trap 'rm -f "$out" "$err"' EXIT HUP INT TERM
+tmp_root=
+trap 'rm -f "$out" "$err"; [ -z "$tmp_root" ] || rm -rf "$tmp_root"' EXIT HUP INT TERM
 
 failed=0
 total=0
@@ -160,6 +161,39 @@ for c in "$ROOT"/tests/cases/*.errargs; do
 done
 
 rm -f "$out.body" "$out.diff"
+
+# `-p PID` where /proc/<pid>/stat is unreadable (hidepid=2 or a container):
+# the message must say permission denied, not "no such process", and still
+# exit 2. File modes do not stop root, so the case is skipped there.
+if [ "$(id -u)" -eq 0 ]; then
+    echo "skip p-denied (running as root: file modes do not deny access)"
+else
+    name=p-denied
+    want=$EXPECTED/$name.err
+    total=$((total + 1))
+    tmp_root=$(mktemp -d)
+    cp -R "$FIXTURES/basic/." "$tmp_root/"
+    chmod 000 "$tmp_root/3/stat"
+    MTOP_PROC_ROOT=$tmp_root "$BIN" -b -n 1 -p 3 >"$out" 2>"$err"
+    rc=$?
+    chmod 600 "$tmp_root/3/stat"
+    if [ "$rc" -ne 2 ] || [ -s "$out" ]; then
+        echo "FAIL $name: expected exit code 2 and no output, got $rc" >&2
+        cat "$err" >&2
+        failed=$((failed + 1))
+    elif [ "$UPDATE" = 1 ]; then
+        cp "$err" "$want"
+        echo "updated $name"
+    elif [ -f "$want" ] && diff -u "$want" "$err" >"$out.diff"; then
+        echo "ok   $name"
+    else
+        echo "FAIL $name:" >&2
+        [ -f "$out.diff" ] && cat "$out.diff" >&2
+        failed=$((failed + 1))
+    fi
+    rm -rf "$tmp_root"
+    tmp_root=
+fi
 
 if [ "$failed" -ne 0 ]; then
     echo "$failed de $total fixtures fallaron" >&2

@@ -39,7 +39,8 @@ UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_view $(UNIT_DIR)/test_snapshot \
              $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
-             $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term
+             $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term \
+             $(UNIT_DIR)/test_fuzz
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -129,6 +130,15 @@ $(UNIT_DIR)/test_layout: tests/unit/test_layout.c $(LAYOUT_TEST_SRC) $(UNIT_HDRS
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_layout.c $(LAYOUT_TEST_SRC)
 
+# Portable fuzz regression replay: feeds tests/fuzz/corpus and regressions
+# through the same functions libFuzzer uses. No clang required.
+FUZZ_SRC := tests/fuzz/replay.c tests/fuzz/fuzz_guard.c \
+            tests/fuzz/fuzz_layout.c tests/fuzz/fuzz_config.c \
+            tests/fuzz/fuzz_proc.c
+$(UNIT_DIR)/test_fuzz: $(FUZZ_SRC) $(LAYOUT_TEST_SRC) $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ $(FUZZ_SRC) $(LAYOUT_TEST_SRC)
+
 $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ $<
@@ -149,6 +159,11 @@ bench-guard: build/bench_guard
 static:
 	@ARCH="$(ARCH)" sh scripts/build-static.sh
 
+# libFuzzer in a throwaway container (needs Docker and clang 18 inside it).
+FUZZ_TIME ?= 60
+fuzz:
+	@FUZZ_TIME="$(FUZZ_TIME)" sh tests/fuzz/docker-run.sh
+
 clean:
 	rm -f $(PROG) mtop-debug
 	rm -rf build
@@ -167,7 +182,7 @@ dist:
 deb:
 	@sh packaging/deb/build-deb.sh
 
-.PHONY: all clean install uninstall debug test static dist deb bench-guard
+.PHONY: all clean install uninstall debug test static dist deb bench-guard fuzz
 
 $(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)

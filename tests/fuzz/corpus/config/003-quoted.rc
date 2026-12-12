@@ -1,0 +1,6 @@
+layout = "vsplit(40%, cpu, procs)"
+columns = "pid user command"
+sort = "-cpu"
+user = "user name"
+watch_name = "a\"b\\c"
+rule = "name:stress rss > 2G for 5s -> term"

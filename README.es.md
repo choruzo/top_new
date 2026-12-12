@@ -368,6 +368,9 @@ de estado dice qué claves se guardaron y en qué ruta, o el error.
 make test                        # salida batch de las fixtures
 make debug                       # mtop-debug con ASan/UBSan
 make test BIN=./mtop-debug       # las mismas pruebas con el binario de depuración
+make fuzz                        # libFuzzer (clang 18) en un contenedor
+make fuzz FUZZ_TIME=600          # 10 minutos por harness
+tests/container/hidepid.sh       # /proc con hidepid real, en un contenedor
 make static                      # binario estático con musl vía Docker
 UPDATE=1 tests/run.sh            # regenerar tests/expected/
 scripts/mkfakeproc.sh 5000 /tmp/fakeproc
@@ -385,6 +388,12 @@ versiones de `stat` para los tests unitarios de CPU por núcleo. La salida
 comprueba su validez con un analizador RFC 8259, los escapes y el filtrado.
 `MTOP_FAKE_TIME` fija el campo `time` para que los ficheros esperados no
 cambien.
+
+Los analizadores de reglas, distribuciones, `mtoprc` y de las líneas de
+`/proc` tienen harnesses de libFuzzer en `tests/fuzz/` y un reproductor
+portable que forma parte de `make test`; ver [docs/fuzzing.md](docs/fuzzing.md).
+El caso real de `/proc` montado con `hidepid` se prueba sin tocar el host con
+`tests/container/hidepid.sh` (Docker, no forma parte de `make test`).
 
 ## Teclas
 
