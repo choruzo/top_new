@@ -27,7 +27,7 @@
 #define KEY_BTAB  1008   /* Shift-Tab (ESC [ Z) */
 #define KEY_INS   1009
 #define KEY_DEL   1010
-#define KEY_ESC   0x1b   /* a lone Esc (no byte followed within ~25 ms) */
+#define KEY_ESC   0x1b   /* a lone Esc (no byte followed within ~50 ms) */
 #define KEY_F(n)  (1100 + (n))   /* F1..F12 */
 #define KEY_MOUSE 1200   /* details in term_mouse()                     */
 /* Alt+arrows: ESC [ 1 ; 3 A (also ;9) and ESC ESC [ A / ESC ESC O A.
@@ -111,8 +111,9 @@ void term_get_size(term_size_t *sz);
  * Decode one key from a small input buffer: plain bytes, CSI / SS3
  * sequences (xterm, VT220 "ESC [ 11 ~", Linux console "ESC [ [ A"),
  * function keys and mouse reports. A lone Esc is told apart from a
- * sequence by waiting ~25 ms for the next byte. Unknown or malformed
- * sequences are swallowed and give KEY_NONE. Returns KEY_EOF on EOF or
+ * sequence by waiting ~50 ms for the next byte. Unknown or malformed
+ * sequences are swallowed and give KEY_NONE, and so is the rest of one
+ * that arrives in pieces too far apart (it never becomes keys). Returns KEY_EOF on EOF or
  * read error and KEY_NONE if the read was interrupted by a signal.
  */
 int term_read_key(void);
