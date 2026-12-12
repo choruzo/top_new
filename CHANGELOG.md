@@ -3,6 +3,11 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+- Paquetes `.rpm` x86_64 y aarch64 equivalentes a los `.deb` (`make rpm`),
+  con LICENSE como `%license` y el manual comprimido.
+
 ## 1.1 — 2026-12-12
 
 ### Añadido

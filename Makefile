@@ -189,7 +189,10 @@ dist:
 deb:
 	@sh packaging/deb/build-deb.sh
 
-.PHONY: all clean install uninstall debug test static dist deb bench-guard fuzz
+rpm:
+	@sh packaging/rpm/build-rpm.sh
+
+.PHONY: all clean install uninstall debug test static dist deb rpm bench-guard fuzz
 
 $(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)

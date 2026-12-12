@@ -59,6 +59,48 @@ docker run --rm -v "$PWD/build/dist:/packages:ro" debian:12-slim sh -ec '
 Debian slim excluye los manuales mediante la configuración de dpkg; por
 eso se retira esa exclusión dentro del contenedor de prueba.
 
+## Paquete RPM
+
+```sh
+RPM_ARCH=x86_64 BINARY=build/dist/mtop-linux-x86_64 make rpm
+RPM_ARCH=aarch64 BINARY=build/dist/mtop-linux-aarch64 make rpm
+BINARY=./mtop OUT=build/rpm-native make rpm
+```
+
+Se necesitan rpmbuild, readelf y gzip. El script comprueba que el ELF
+coincide con `RPM_ARCH`, trabaja en un `_topdir` temporal que borra al salir
+y deja `mtop-<versión>-1.<arch>.rpm` en `build/dist/`. El paquete instala
+`/usr/bin/mtop`, el manual comprimido en `/usr/share/man/man1/mtop.1.gz`,
+LICENSE como `%license` y README.md como `%doc`. La versión de desarrollo
+`1.0-dev` se empaqueta como `1.0~dev`, que ordena antes que la final.
+
+Un binario estático no tiene entradas NEEDED; en ese caso el spec desactiva
+la generación automática de dependencias y el paquete solo declara
+`rpmlib(...)`. Por eso el paquete aarch64 se puede construir en un host
+x86_64 con `rpmbuild --target aarch64`: el spec desactiva debuginfo, strip y
+los scripts `brp_*` de la arquitectura del host. Un binario dinámico
+(`BINARY=./mtop`) conserva las dependencias que calcula rpm.
+
+Comprobación e instalación en contenedores desechables:
+
+```sh
+rpm -qpi build/dist/mtop-1.1-1.x86_64.rpm
+rpm -qpl build/dist/mtop-1.1-1.x86_64.rpm
+rpm -qpR build/dist/mtop-1.1-1.x86_64.rpm
+docker run --rm -v "$PWD/build/dist:/packages:ro" fedora:41 sh -ec '
+  dnf install -y /packages/mtop-*.x86_64.rpm
+  mtop -V
+  mtop -b -n 1 >/dev/null
+  man -w mtop
+  dnf remove -y mtop
+'
+docker run --rm -v "$PWD/build/dist:/packages:ro" opensuse/leap:15.6 sh -ec '
+  zypper --no-gpg-checks install -y /packages/mtop-*.x86_64.rpm
+  mtop -b -n 1 >/dev/null
+  zypper --no-gpg-checks remove -y mtop
+'
+```
+
 ## Arch Linux y Alpine
 
 Las recetas apuntan a la etiqueta v1.0 del archivo de GitHub, que se extrae
@@ -96,6 +138,6 @@ CI ejecuta GCC y Clang con avisos como errores y ASan/UBSan, además del
 manual con groff. Las pruebas que usan procfs real solo señalan procesos
 creados por ellas mismas; no requieren systemd, sensores ni acceso root.
 La publicación comprueba la coincidencia entre etiqueta y versión, genera
-los tres estáticos y paquetes Debian amd64/arm64, actualiza SHA256SUMS y
-crea la versión con GitHub CLI. Validar YAML localmente no ejecuta GitHub
+los tres estáticos y paquetes Debian amd64/arm64 y RPM x86_64/aarch64,
+actualiza SHA256SUMS y crea la versión con GitHub CLI. Validar YAML localmente no ejecuta GitHub
 Actions ni publica nada.

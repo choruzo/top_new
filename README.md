@@ -64,9 +64,11 @@ chmod +x mtop-linux-x86_64 && ./mtop-linux-x86_64
 ```
 
 **Packages.** Releases also carry `.deb` files (`sudo dpkg -i
-mtop_1.0_amd64.deb`, or `_arm64`). Recipes for Arch Linux and Alpine are in
-[`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and
-[`packaging/alpine/APKBUILD`](packaging/alpine/APKBUILD)
+mtop_1.1_amd64.deb`, or `_arm64`) and `.rpm` files (`sudo dnf install
+./mtop-1.1-1.x86_64.rpm`, or the `aarch64` one) from the
+[release page](https://github.com/choruzo/top_new/releases). Recipes for Arch
+Linux and Alpine are in [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
+and [`packaging/alpine/APKBUILD`](packaging/alpine/APKBUILD)
 (`cd packaging/arch && makepkg -si`).
 
 **From source.** Only a C11 compiler and `make` are needed:
@@ -489,8 +491,9 @@ The rule, layout, mtoprc and `/proc` line parsers have libFuzzer harnesses
 in `tests/fuzz/`; `make test` replays their corpus and every past crash with
 the normal compiler ([docs/fuzzing.md](docs/fuzzing.md)).
 
-`make static ARCH=aarch64` (x86_64, aarch64, armv7), `make dist` and
-`make deb` build the release files (the static builds need Docker). See
+`make static ARCH=aarch64` (x86_64, aarch64, armv7), `make dist`,
+`make deb` and `make rpm` build the release files (the static builds need
+Docker). See
 [docs/distribution.md](docs/distribution.md) (Spanish). Development notes,
 the design and the history are in [README.es.md](README.es.md),
 [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md), in Spanish.

@@ -134,12 +134,16 @@ raíz de empaquetado sin cambiar el prefijo final:
 `make install PREFIX=/usr DESTDIR="$PWD/build/package"`.
 La documentación instalada se consulta con `man mtop`.
 
-También hay paquetes `.deb` en las versiones publicadas (`dpkg -i
-mtop_<versión>_amd64.deb`, con permisos de administración). Para construirlos:
+También hay paquetes `.deb` (`sudo dpkg -i mtop_<versión>_amd64.deb`) y
+`.rpm` (`sudo dnf install ./mtop-<versión>-1.x86_64.rpm`) en las versiones
+publicadas; para aarch64 se usa el fichero `arm64` o `aarch64`
+correspondiente. Para construirlos:
 
 ```sh
 make deb                      # estático; requiere Docker, dpkg-deb y readelf
 BINARY=./mtop make deb         # nativo; además requiere dpkg-shlibdeps
+make rpm                      # estático; requiere rpmbuild y readelf
+BINARY=./mtop make rpm         # nativo; rpm calcula las dependencias
 cd packaging/arch && makepkg -si
 # En Alpine, con abuild configurado y como usuario del grupo abuild:
 cd packaging/alpine && abuild checksum && abuild -r
