@@ -30,6 +30,7 @@ static const char S_SCOLS[]   = "Setup: Columns tab";
 static const char S_SCOLORS[] = "Setup: Colors tab";
 static const char S_SGEN[]    = "Setup: General tab";
 static const char S_SLIST[]   = "Setup: choosing a panel, metric or size";
+static const char S_SCOLOR[]  = "Setup: editing the colours of a role";
 
 static const keybind_t TABLE[] = {
     /* ctx         action        keys                                   section    keyname           help                                               bar      hint      prio */
@@ -171,9 +172,8 @@ static const keybind_t TABLE[] = {
     { KCTX_SETUP_COLUMNS, A_S_MOVE_DOWN, { ']', '+' },                  S_SCOLS,   NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_SETUP_COLUMNS, A_S_SORT, { 's' },                            S_SCOLS,   "s",              "Sort by the column (again: invert)",               "s",     "sort",     3 },
 
-    { KCTX_SETUP_COLORS, A_S_TOGGLE, { ' ', '\r', '\n' },               S_SCOLORS, "Up Down",        "Choose the theme (applied at once)",               "Up/Dn", "theme",    1 },
-    { KCTX_SETUP_COLORS, A_S_MORE,  { ']', '+' },                       S_SCOLORS, "[ ]",            "Scroll the role preview",                          "[ ]",   "roles",    2 },
-    { KCTX_SETUP_COLORS, A_S_LESS,  { '[', '-' },                       S_SCOLORS, NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLORS, A_S_TOGGLE, { ' ', '\r', '\n' },               S_SCOLORS, "Enter Space",    "On a theme: use it; on a role: edit its colours",  "Enter", "use/edit", 1 },
+    { KCTX_SETUP_COLORS, A_S_REMOVE, { KEY_DEL, 'x' },                  S_SCOLORS, "Del x",          "Role back to the theme's colours",                 "x",     "theme",    2 },
 
     { KCTX_SETUP_GENERAL, A_S_TOGGLE, { ' ', '\r', '\n' },              S_SGEN,    "Space Enter",    "Switch the option on / off",                       "Space", "toggle",   1 },
     { KCTX_SETUP_GENERAL, A_S_MORE, { '+', '=', KEY_RIGHT },            S_SGEN,    "+ - Left Right", "Refresh delay +0.5 s / -0.5 s",                    "+/-",   "delay",    2 },
@@ -182,6 +182,22 @@ static const keybind_t TABLE[] = {
     { KCTX_SETUP_LIST, A_S_ACCEPT, { '\r', '\n', ' ' },                  S_SLIST,   "Enter",          "Use it",                                           "Enter", "ok",       1 },
     { KCTX_SETUP_LIST, A_S_CANCEL, { KEY_ESC },                         S_SLIST,   "Esc",            "Back without changing anything",                   "Esc",   "back",     1 },
     { KCTX_SETUP_LIST, A_NONE,      { 0 },                              S_SLIST,   "Up Down letters", "Move; letters jump to a name",                    "Up/Dn", "move",     2 },
+
+    { KCTX_SETUP_COLOR, A_C_ACCEPT, { '\r', '\n' },                      S_SCOLOR,  "Enter",          "Keep the colours (W saves them)",                  "Enter", "ok",       1 },
+    { KCTX_SETUP_COLOR, A_C_CANCEL, { KEY_ESC },                        S_SCOLOR,  "Esc",            "Cancel: the role gets back what it had",           "Esc",   "cancel",   1 },
+    { KCTX_SETUP_COLOR, A_C_UP,     { KEY_UP, 'k' },                    S_SCOLOR,  "Up Down Tab",    "Move between the fields (Tab: next block)",        NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_DOWN,   { KEY_DOWN, 'j' },                  S_SCOLOR,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_SECTION, { '\t', KEY_BTAB },                S_SCOLOR,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_LESS,   { KEY_LEFT, 'h', ',' },             S_SCOLOR,  "Left Right",     "Channel -1 / +1; move in the attributes and palette", "<- ->", "1",     2 },
+    { KCTX_SETUP_COLOR, A_C_MORE,   { KEY_RIGHT, 'l', '.' },            S_SCOLOR,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_LESS16, { '[', '-', KEY_ALT_LEFT, KEY_PGDN }, S_SCOLOR, "[ ] - + PgDn PgUp", "Channel -16 / +16",                          "[ ]",   "16",       3 },
+    { KCTX_SETUP_COLOR, A_C_MORE16, { ']', '+', KEY_ALT_RIGHT, KEY_PGUP }, S_SCOLOR, NULL,            NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_HEX,    { '#' },                            S_SCOLOR,  "#",              "Type the colour as #rrggbb (or #rgb)",             "#",     "hex",      3 },
+    { KCTX_SETUP_COLOR, A_C_TOGGLE, { ' ' },                            S_SCOLOR,  "Space",          "Colour: default / RGB; attribute on / off; pick from the palette", "Space", "toggle", 4 },
+    { KCTX_SETUP_COLOR, A_C_BOLD,   { 'b' },                            S_SCOLOR,  "b d r",          "Bold / dim / reverse on or off",                   "b d r", "attr",     5 },
+    { KCTX_SETUP_COLOR, A_C_DIM,    { 'd' },                            S_SCOLOR,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_REVERSE, { 'r' },                           S_SCOLOR,  NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP_COLOR, A_C_RESET,  { 'x', KEY_DEL },                   S_SCOLOR,  "x Del",          "Back to the theme's colours (Esc still restores)", "x",     "theme",    4 },
 };
 
 const keybind_t *keys_table(size_t *n)

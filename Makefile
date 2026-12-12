@@ -39,7 +39,7 @@ UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_tree $(UNIT_DIR)/test_view $(UNIT_DIR)/test_snapshot \
              $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
-             $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term \
+             $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term $(UNIT_DIR)/test_theme \
              $(UNIT_DIR)/test_fuzz
 UNIT_HDRS := $(wildcard src/*.h)
 
@@ -123,6 +123,9 @@ $(UNIT_DIR)/test_output: tests/unit/test_output.c src/output.c src/columns.c src
 $(UNIT_DIR)/test_term: tests/unit/test_term.c src/term.c src/config.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_term.c src/term.c src/config.c
+$(UNIT_DIR)/test_theme: tests/unit/test_theme.c src/theme.c src/term.c src/config.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_theme.c src/theme.c src/term.c src/config.c
 # The layout needs the panels, and they need most of the program: link
 # every module except main.c.
 LAYOUT_TEST_SRC := $(filter-out src/main.c,$(SRC))

@@ -109,6 +109,48 @@ int theme_override(const char *role, const char *spec, char *err, size_t n);
 void theme_clear_overrides(void);
 int theme_overrides(void);
 
+/*
+ * The colours of a role as the table has them, whatever the colour level:
+ * theme_role_get() the effective ones (theme plus override),
+ * theme_role_base() the theme's own. theme_role_custom() tells whether a
+ * color.<role> override is in force.
+ */
+style_t theme_role_get(int role);
+style_t theme_role_base(int role);
+int theme_role_custom(int role);
+
+/*
+ * Override a role with st (fg, bg, attr), as a color.<role> line would.
+ * A value equal to the theme's drops the override instead. Attributes
+ * other than bold, dim and reverse are ignored. Returns 0, -1 for a bad
+ * role.
+ */
+int theme_role_set(int role, style_t st);
+/* Drop the override of a role: back to the theme's value. */
+void theme_role_reset(int role);
+
+/*
+ * The spec text of st, as color.<role> takes it: "#rrggbb on #rrggbb
+ * bold dim reverse", "default" for a terminal colour ("default on
+ * #202020"), "default" alone for no colours and no attributes. Writes at
+ * most n bytes (40 are always enough) and returns buf.
+ */
+char *theme_spec_format(style_t st, char *buf, size_t n);
+/* The effective spec of a role into buf; returns theme_role_custom(). */
+int theme_role_spec(int role, char *buf, size_t n);
+
+/*
+ * What colour c becomes at the current level: c itself in 24-bit, the
+ * nearest xterm-256 colour, or one of the 8/16 ANSI colours (their usual
+ * xterm values; the real ones depend on the terminal's palette).
+ * COLOR_DEFAULT stays the default, and so does everything without colours.
+ * is_fg / on_default as in the output (text on the terminal's background
+ * maps differently). name (may be NULL) gets a short description:
+ * "#d75f5f (167)", "bright red", "default".
+ */
+uint32_t theme_quantize(uint32_t c, int is_fg, int on_default,
+                        char *name, size_t n);
+
 /* Same style with another foreground (keeps bg and attributes). */
 style_t theme_with_fg(style_t st, uint32_t fg);
 
