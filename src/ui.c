@@ -92,6 +92,12 @@ static int g_mode;
  * cursor as a byte offset, at most g_ecap - 1 bytes */
 static char g_edit[GUARD_TEXT_MAX];
 static int g_elen, g_ecur, g_ecap = VIEW_TEXT_MAX;
+/* A UTF-8 character still arriving byte by byte (keys come one byte at
+ * a time): its bytes so far and its length. */
+static char g_upend[4];
+static int g_upn, g_uneed;
+/* Input dropped until the next frame is written (see ui_handle_key()). */
+static int g_hold;
 
 /* the rule form (R, a) and the ttl prompt (D) */
 enum { FORM_RULE, FORM_TTL };
@@ -710,14 +716,25 @@ static void sanitize_text(char *dst, size_t cap, const char *text)
     while (text[i] && o < cap - 1) {
         unsigned char c = (unsigned char)text[i];
 
-        if (c == 0xC2 && (unsigned char)text[i + 1] >= 0x80 &&
-            (unsigned char)text[i + 1] <= 0x9F) {
-            dst[o++] = '?';
-            i += 2;
+        int n;
+
+        if (c < 0x80) {
+            dst[o++] = (c < 0x20 || c == 0x7F) ? '?' : (char)c;
+            i++;
             continue;
         }
-        dst[o++] = (c < 0x20 || c == 0x7F) ? '?' : (char)c;
-        i++;
+        /* a lone 0x80..0xFF byte is not passed on: 0x9B is CSI on a
+         * terminal in 8-bit mode */
+        n = cv_utf8_len(text + i);
+        if (n == 0 || (c == 0xC2 && (unsigned char)text[i + 1] <= 0x9F) ||
+            o + (size_t)n > cap - 1) {
+            dst[o++] = '?';
+            i += n ? (size_t)n : 1;
+            continue;
+        }
+        memcpy(dst + o, text + i, (size_t)n);
+        o += (size_t)n;
+        i += (size_t)n;
     }
     dst[o] = '\0';
 }
@@ -980,13 +997,7 @@ static void put_hints(int ctx, int x, int y, int xmax)
 /* Display width of the first n bytes of s. */
 static int width_n(const char *s, int n)
 {
-    char tmp[VIEW_TEXT_MAX];
-
-    if (n > (int)sizeof tmp - 1)
-        n = (int)sizeof tmp - 1;
-    memcpy(tmp, s, (size_t)n);
-    tmp[n] = '\0';
-    return cv_text_width(tmp);
+    return n > 0 ? cv_text_width_n(s, (size_t)n) : 0;
 }
 
 /* The edited text in [x, x+fw): scrolled so the cursor shows, with a
@@ -1012,7 +1023,8 @@ static void draw_field(int x, int y, int fw, style_t st)
         if (g_ecur < g_elen) {
             int k = 1;
 
-            while (g_ecur + k < g_elen && (g_edit[g_ecur + k] & 0xC0) == 0x80)
+            while (g_ecur + k < g_elen && k < 4 &&
+                   (g_edit[g_ecur + k] & 0xC0) == 0x80)
                 k++;
             memcpy(under, g_edit + g_ecur, (size_t)k);
             under[k] = '\0';
@@ -1778,6 +1790,7 @@ static int parse_ttl(const char *t, double *out, char *err, size_t n)
 
 static void edit_set(const char *text)
 {
+    g_upn = 0;
     snprintf(g_edit, sizeof g_edit, "%s", text);
     if ((int)strlen(g_edit) > g_ecap - 1)
         g_edit[g_ecap - 1] = '\0';
@@ -2286,6 +2299,7 @@ void ui_draw(const snapshot_t *s)
 
 int ui_render(void)
 {
+    g_hold = 0;                 /* a frame went out: dialogs are on screen */
     if (g_out.len == 0)
         return 0;
     return term_write_all(STDOUT_FILENO, g_out.data, g_out.len);
@@ -2743,6 +2757,7 @@ static int edit_action(int action)
 {
     int i;
 
+    g_upn = 0;
     switch (action) {
     case A_F_BACKSPACE: edit_delete(prev_char(g_ecur), g_ecur); break;
     case A_F_DELETE:    edit_delete(g_ecur, next_char(g_ecur)); break;
@@ -2764,16 +2779,67 @@ static int edit_action(int action)
     return 1;
 }
 
-/* Printable ASCII and UTF-8 bytes go into the text. Returns 1 if added. */
+static int insert_bytes(const char *b, int n)
+{
+    if (g_elen + n > g_ecap - 1)
+        return 0;
+    memmove(g_edit + g_ecur + n, g_edit + g_ecur,
+            (size_t)(g_elen - g_ecur + 1));
+    memcpy(g_edit + g_ecur, b, (size_t)n);
+    g_ecur += n;
+    g_elen += n;
+    return 1;
+}
+
+/*
+ * Printable ASCII and UTF-8 characters go into the text; a byte that is
+ * not part of valid UTF-8 (a stray continuation byte, a Latin-1 terminal
+ * sending 0xBF for an inverted question mark) becomes '?', so the text
+ * is always valid UTF-8. Returns 1 if the text changed.
+ */
 static int edit_insert(int key)
 {
-    if (key < 0x20 || key >= 0x100 || key == 0x7F || g_elen >= g_ecap - 1)
+    int changed = 0;
+
+    if (key < 0x20 || key >= 0x100 || key == 0x7F) {
+        g_upn = 0;
         return 0;
-    memmove(g_edit + g_ecur + 1, g_edit + g_ecur,
-            (size_t)(g_elen - g_ecur + 1));
-    g_edit[g_ecur++] = (char)key;
-    g_elen++;
-    return 1;
+    }
+    if (g_upn > 0 && (key & 0xC0) != 0x80) {
+        changed = insert_bytes("?", 1);         /* truncated sequence */
+        g_upn = 0;
+    }
+    if (key < 0x80) {
+        char c = (char)key;
+
+        return insert_bytes(&c, 1) | changed;
+    }
+    if ((key & 0xC0) == 0x80) {
+        if (g_upn == 0)
+            return insert_bytes("?", 1);
+        g_upend[g_upn++] = (char)key;
+        if (g_upn < g_uneed)
+            return changed;
+        g_upn = 0;
+        {
+            char tmp[5];
+
+            memcpy(tmp, g_upend, (size_t)g_uneed);
+            tmp[g_uneed] = '\0';
+            if (cv_utf8_len(tmp) != g_uneed ||
+                ((unsigned char)tmp[0] == 0xC2 && (unsigned char)tmp[1] <= 0x9F))
+                return insert_bytes("?", 1);    /* overlong, surrogate, C1 */
+            return insert_bytes(tmp, g_uneed);
+        }
+    }
+    g_uneed = key >= 0xC2 && key <= 0xDF ? 2
+            : key >= 0xE0 && key <= 0xEF ? 3
+            : key >= 0xF0 && key <= 0xF4 ? 4 : 0;
+    if (g_uneed == 0)
+        return insert_bytes("?", 1) | changed;  /* 0xC0, 0xC1, 0xF5.. */
+    g_upend[0] = (char)key;
+    g_upn = 1;
+    return changed;
 }
 
 static int filter_action(const snapshot_t *s, int action, int key)
@@ -3039,7 +3105,41 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
 /* keys                                                                */
 /* ------------------------------------------------------------------ */
 
+/* The confirmation dialog on screen, if any: a signal sent or a rule
+ * removed by the next key. */
+static int open_dialog(void)
+{
+    if (g_confirm.active)
+        return 1;
+    if (g_ask.active)
+        return 2;
+    if (g_mode == MODE_MENU && g_menu.kind == MENU_SIGNAL)
+        return 3;
+    return 0;
+}
+
+static int handle_key(const snapshot_t *s, int key, double *delay);
+
+/*
+ * Keys typed ahead of a confirmation (a paste of "xy", F9 then Enter in
+ * one read) must not answer a dialog the user has not seen: once a key
+ * opens one, the keys after it are dropped until the next frame is out.
+ */
 int ui_handle_key(const snapshot_t *s, int key, double *delay)
+{
+    int before, after, req;
+
+    if (g_hold && key != 0x03)  /* Ctrl-C still quits */
+        return UI_REQ_NONE;
+    before = open_dialog();
+    req = handle_key(s, key, delay);
+    after = open_dialog();
+    if (after != 0 && after != before)
+        g_hold = 1;
+    return req;
+}
+
+static int handle_key(const snapshot_t *s, int key, double *delay)
 {
     const keybind_t *b;
 

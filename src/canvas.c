@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cpwidth.h"
 #include "glyphs.h"
 
 typedef struct {
@@ -27,20 +28,25 @@ static const style_t PLAIN = { 0, 0, 0 };
 
 int cv_resize(int w, int h)
 {
-    cell_t *c;
+    cell_t *c, *p;
 
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     if (w == g_w && h == g_h && g_cells)
         return 0;
-    c = realloc(g_cells, (size_t)w * (size_t)h * sizeof *c);
-    if (!c)
+    /* both new grids first: on failure the old ones stay as they were,
+     * still matching g_w and g_h */
+    c = malloc((size_t)w * (size_t)h * sizeof *c);
+    p = malloc((size_t)w * (size_t)h * sizeof *p);
+    if (!c || !p) {
+        free(c);
+        free(p);
         return -1;
+    }
+    free(g_cells);
+    free(g_prev);
     g_cells = c;
-    c = realloc(g_prev, (size_t)w * (size_t)h * sizeof *c);
-    if (!c)
-        return -1;
-    g_prev = c;
+    g_prev = p;
     g_w = w;
     g_h = h;
     g_valid = 0;
@@ -119,28 +125,35 @@ void cv_put(int x, int y, uint32_t cp, style_t st)
 /* text                                                                */
 /* ------------------------------------------------------------------ */
 
-/* Columns taken by a code point. Not full wcwidth(): just the common
- * zero-width marks and the big East Asian wide / emoji blocks. */
+/*
+ * Columns taken by a code point: 0 (combining mark, dropped), 1, 2, or -1
+ * for code points drawn as '?' (format and bidi controls, unassigned code
+ * points, and those terminals disagree on). The locale's wcwidth() is not
+ * used: the static build has none worth the name. A wrong width here
+ * shifts the rest of the row, so when in doubt the answer is -1.
+ */
 static int cp_width(uint32_t cp)
 {
-    static const uint32_t zero[][2] = {
-        { 0x0300, 0x036F }, { 0x200B, 0x200F }, { 0xFE00, 0xFE0F },
-    };
-    static const uint32_t wide[][2] = {
-        { 0x1100, 0x115F }, { 0x2E80, 0x303E }, { 0x3041, 0x33FF },
-        { 0x3400, 0x4DBF }, { 0x4E00, 0x9FFF }, { 0xA000, 0xA4CF },
-        { 0xAC00, 0xD7A3 }, { 0xF900, 0xFAFF }, { 0xFE30, 0xFE4F },
-        { 0xFF00, 0xFF60 }, { 0xFFE0, 0xFFE6 }, { 0x1F300, 0x1F64F },
-        { 0x1F900, 0x1F9FF }, { 0x20000, 0x3FFFD },
-    };
-    size_t i;
+    size_t lo = 0, hi = sizeof CPW_TABLE / sizeof CPW_TABLE[0];
 
-    for (i = 0; i < sizeof zero / sizeof zero[0]; i++)
-        if (cp >= zero[i][0] && cp <= zero[i][1])
-            return 0;
-    for (i = 0; i < sizeof wide / sizeof wide[0]; i++)
-        if (cp >= wide[i][0] && cp <= wide[i][1])
-            return 2;
+    if (cp >= 0x20000) {
+        if (cp <= 0x3FFFD)
+            return 2;                   /* CJK extensions B.. */
+        if (cp >= 0xE0100 && cp <= 0xE01EF)
+            return 0;                   /* variation selectors supplement */
+        return -1;                      /* tags, private use planes */
+    }
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+
+        if (cp < CPW_TABLE[mid].lo)
+            hi = mid;
+        else if (cp > CPW_TABLE[mid].hi)
+            lo = mid + 1;
+        else
+            return CPW_TABLE[mid].cls == CPW_ZERO ? 0
+                 : CPW_TABLE[mid].cls == CPW_WIDE ? 2 : -1;
+    }
     return 1;
 }
 
@@ -167,6 +180,16 @@ static int utf8_decode(const unsigned char *s, uint32_t *cp)
     return len;
 }
 
+int cv_utf8_len(const char *s)
+{
+    uint32_t cp;
+    unsigned char c = (unsigned char)*s;
+
+    if (c < 0x80)
+        return c ? 1 : 0;
+    return utf8_decode((const unsigned char *)s, &cp);
+}
+
 /* Next displayable character of s: code point, width, bytes consumed. */
 static size_t next_char(const unsigned char *s, uint32_t *cp, int *w)
 {
@@ -191,6 +214,10 @@ static size_t next_char(const unsigned char *s, uint32_t *cp, int *w)
             return (size_t)n;
         }
         *w = cp_width(*cp);
+        if (*w < 0) {
+            *cp = '?';
+            *w = 1;
+        }
         return (size_t)n;
     }
 }
@@ -223,14 +250,20 @@ int cv_text(int x, int y, int maxw, const char *s, style_t st)
 
 int cv_text_width(const char *s)
 {
+    return cv_text_width_n(s, (size_t)-1);
+}
+
+int cv_text_width_n(const char *s, size_t n)
+{
     const unsigned char *p = (const unsigned char *)s;
+    size_t i = 0;
     int used = 0;
 
-    while (*p) {
+    while (i < n && p[i]) {
         uint32_t cp;
         int w;
 
-        p += next_char(p, &cp, &w);
+        i += next_char(p + i, &cp, &w);
         used += w;
     }
     return used;
