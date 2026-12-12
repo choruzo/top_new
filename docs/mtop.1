@@ -71,9 +71,10 @@ Hide kernel threads.
 Start with a process tree. Sorting applies between siblings.
 .TP
 .BR \-H ", " \-\-threads
-Show one row per thread. Tree view is disabled while showing threads.
+Show one row per thread. In tree view each thread is listed under its
+process, before the child processes.
 .TP
-.BI \-p " PID[,PID...]"
+.BR \-p ", " \-\-pid " " \fIPID\fR[,\fIPID\fR...]
 Watch these processes. In batch mode show only watched processes.
 The long alias is \-\-pid.
 .TP
@@ -165,7 +166,8 @@ Choose sort column; previous/next column; reverse sort; sort by CPU,
 memory, time or PID.
 .TP
 .B /; Esc; u
-Text filter; clear text filter then user filter; choose user.
+Text filter; clear the text filter, then the cgroup filter, then the user
+filter; choose user.
 .TP
 .B c; K; H; t
 Toggle command lines, hidden kernel threads, thread rows or tree view.
