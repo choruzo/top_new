@@ -102,12 +102,26 @@ static int add_internal(int pid, unsigned long long starttime,
                         const char *comm, int by_name)
 {
     watch_t *w;
+    int empty = -1;
+    int i;
 
-    if (watch_contains(pid))
-        return 1;
-    if (nwatch >= WATCH_MAX)
-        return -1;
-    w = &table[nwatch++];
+    /* Reuse a dead row for the same pid: that is what lets --watch-name
+     * pick up a new process whose pid matches an entry that already died. */
+    for (i = 0; i < nwatch; i++) {
+        if (table[i].pid != pid)
+            continue;
+        if (table[i].starttime == starttime && table[i].alive)
+            return 1;
+        if (!table[i].alive)
+            empty = i;
+    }
+    if (empty >= 0) {
+        w = &table[empty];
+    } else {
+        if (nwatch >= WATCH_MAX)
+            return -1;
+        w = &table[nwatch++];
+    }
     memset(w, 0, sizeof *w);
     w->pid = pid;
     w->starttime = starttime;
@@ -146,6 +160,16 @@ int watch_contains(int pid)
 
     for (i = 0; i < nwatch; i++)
         if (table[i].pid == pid)
+            return 1;
+    return 0;
+}
+
+int watch_contains_id(int pid, unsigned long long starttime)
+{
+    int i;
+
+    for (i = 0; i < nwatch; i++)
+        if (table[i].pid == pid && table[i].starttime == starttime)
             return 1;
     return 0;
 }
@@ -210,7 +234,7 @@ void watch_update(const snapshot_t *s)
         for (k = 0; k < s->nprocs; k++) {
             const proc_t *p = &s->procs[k];
 
-            if (watch_contains(p->pid))
+            if (watch_contains_id(p->pid, p->starttime))
                 continue;
             if (ignore_find(p->pid, p->starttime) >= 0)
                 continue;

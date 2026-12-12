@@ -64,6 +64,8 @@ int main(void)
     check(watch_add(100, 1000, NULL) == 0, "watch: add");
     check(watch_add(100, 1000, NULL) == 1, "watch: duplicate add");
     check(watch_contains(100), "watch: contains");
+    check(watch_contains_id(100, 1000), "watch: contains id");
+    check(!watch_contains_id(100, 2000), "watch: recycled pid is a different identity");
     check(watch_add(101, 1001, "worker") == 0, "watch: second add");
     check(watch_remove(101) == 0, "watch: remove");
     check(!watch_contains(101), "watch: removed is gone");
@@ -177,6 +179,29 @@ int main(void)
         check(watch_take_event(ev, sizeof ev) == 1, "watch: drained events");
     check(strstr(ev, "process 1009") != NULL, "watch: newest event last");
     check(watch_take_event(ev, sizeof ev) == 0, "watch: queue empty");
+
+    /* --- name rule re-adds a recycled pid whose old entry is dead -- */
+    watch_free();
+    watch_set_name("fire");
+    fill(&p, 400, 4000, "fire", 1.0, 1024, 1);
+    s = snap(&p, 1);
+    watch_update(&s);
+    check(watch_count() == 1 && watch_get(0)->alive &&
+          watch_get(0)->starttime == 4000, "watch: name rule adds first identity");
+    fill(&p, 400, 5000, "bash", 1.0, 1024, 1);
+    s = snap(&p, 1);
+    watch_update(&s);                 /* pid 400 died and came back as bash */
+    check(watch_count() == 1 && !watch_get(0)->alive,
+          "watch: recycled pid without the name is dead");
+    fill(&p, 400, 6000, "fire", 2.0, 2048, 2);
+    s = snap(&p, 1);
+    watch_update(&s);                 /* same pid, new identity, name matches */
+    check(watch_count() == 1 && watch_get(0)->alive &&
+          watch_get(0)->starttime == 6000,
+          "watch: name rule re-adds a process after its pid was reused");
+    check(watch_value(watch_get(0), WATCH_CPU, 0) == 2.0,
+          "watch: re-added identity starts a fresh ring");
+    watch_set_name("");
 
     watch_free();
     printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -183,7 +183,7 @@ static int contains(const char *hay)
 
 static int matches(const proc_t *p)
 {
-    if (g_only_watched && !watch_contains(p->pid))
+    if (g_only_watched && !watch_contains_id(p->pid, p->starttime))
         return 0;
     if (g_user_on && p->uid != g_user)
         return 0;
