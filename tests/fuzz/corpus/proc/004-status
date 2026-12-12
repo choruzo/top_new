@@ -1,0 +1,8 @@
+Name:	zombie
+Umask:	0022
+State:	Z (fixture)
+Tgid:	4
+Pid:	4
+PPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0

@@ -97,6 +97,22 @@ int read_one_proc_ex(int pid, proc_t *p, unsigned need);
 unsigned long long proc_starttime(int pid);
 
 /*
+ * Same read, but returns 0/-1 and leaves errno from the failing step:
+ * ENOENT/ESRCH when the process is gone, EACCES/EPERM when /proc hides it
+ * (hidepid, containers). setup_watch() uses this to report the right reason.
+ */
+int proc_starttime_ex(int pid, unsigned long long *out);
+
+/*
+ * Test hooks for the fuzz/replay harnesses (tests/fuzz): parse one
+ * /proc/<pid>/stat or /proc/<pid>/statm line. Return 0 or -1.
+ */
+int proc_parse_stat_line(const char *buf, proc_t *p,
+                         unsigned long long *rss_pages);
+int proc_parse_statm_line(const char *buf, unsigned long long *size,
+                          unsigned long long *res, unsigned long long *shr);
+
+/*
  * Send sig only if the process still has the given starttime, so a recycled
  * PID is never hit. Returns 0 on success, -1 and sets errno otherwise; a
  * vanished or replaced process gives ESRCH.

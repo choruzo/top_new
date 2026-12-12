@@ -1,0 +1,8 @@
+Name:	diskwait
+Umask:	0022
+State:	D (fixture)
+Tgid:	5
+Pid:	5
+PPid:	0
+Uid:	54321	54321	54321	54321
+Gid:	54321	54321	54321	54321

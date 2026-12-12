@@ -1,0 +1,5 @@
+/*
+ * Empty proc fixture for the fuzz harnesses: a plain directory (not procfs)
+ * keeps guard_add() from probing /proc/pressure/memory, so guard_check() and
+ * guard_add() can be compared on syntax alone.
+ */

@@ -1,0 +1,6 @@
+# a valid theme with overrides: batch output does not change
+theme = light
+color.cpu_high = #ff0000 on #000000 bold reverse
+color.border = default
+color.selection = bold
+color.graph = default on #102030
