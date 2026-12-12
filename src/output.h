@@ -25,8 +25,9 @@
  *            collected or omitted}]}
  *
  * Optional fields appear only when that frame collected them: "shr" (the
- * SHR column was active), "io_r"/"io_w" (I/O column), "fds", "pss"/"swap"
- * (smaps) and "cgroup". A field that was collected but is unknown is null.
+ * SHR column was active), "io_r"/"io_w" (I/O column), "net_rx"/"net_tx"
+ * (TCP per-process rates), "fds", "pss"/"swap" (smaps) and "cgroup". A
+ * field that was collected but is unknown is null.
  * The frame's needs live in snapshot_t.need; they are not re-derived from
  * the columns, which may have changed after collection.
  *

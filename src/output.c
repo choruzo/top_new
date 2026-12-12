@@ -253,6 +253,12 @@ void output_json(FILE *f, const snapshot_t *s)
             fputs(",\"io_w\":", f);
             json_rate(f, p->io_wrate);
         }
+        if (need & PROC_NEED_NET) {
+            fputs(",\"net_rx\":", f);
+            json_rate(f, p->net_rx);
+            fputs(",\"net_tx\":", f);
+            json_rate(f, p->net_tx);
+        }
         if (need & PROC_NEED_FDS) {
             fputs(",\"fds\":", f);
             if (p->nfds < 0)

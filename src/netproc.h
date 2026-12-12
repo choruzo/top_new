@@ -47,9 +47,23 @@ void netproc_free(void);
 
 /* Test hook: parse one buffer of NETLINK_SOCK_DIAG replies (nlmsghdr
  * stream) into (inode, rx, tx) triples. Returns the count, -1 on a
- * malformed buffer. */
+ * malformed buffer or an NLMSG_ERROR. rx/tx are ULLONG_MAX when the
+ * tcp_info attribute is missing or too short for that counter. */
 int netproc_parse_diag(const void *buf, size_t len,
                        unsigned long *inodes, unsigned long long *rx,
                        unsigned long long *tx, int max);
+
+/*
+ * Test hooks for the inode map and the per-socket deltas, without netlink or
+ * /proc: feed one synthetic frame with explicit inode -> pid owners. The
+ * first sample of a socket only sets the baseline (rate 0), like the real
+ * collector. netproc_test_reset() clears every table.
+ */
+void netproc_test_reset(void);
+int netproc_test_frame(proc_t *procs, size_t n,
+                       const unsigned long *inodes,
+                       const unsigned long long *rx,
+                       const unsigned long long *tx,
+                       const int *pids, size_t nsock, double now);
 
 #endif /* MTOP_NETPROC_H */

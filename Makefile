@@ -25,7 +25,7 @@ DEBUG_OBJ := $(patsubst src/%.c,build/debug/%.o,$(SRC))
 # Unit tests are small C programs with their own main(), linked against the
 # modules under test. `make test BIN=./mtop-debug` builds them with the same
 # sanitizer flags and in a separate directory so the two builds never clash.
-UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/snapshot.c src/cmdline.c
+UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/snapshot.c src/cmdline.c src/netproc.c
 ifeq ($(TESTBIN),mtop-debug)
 UNIT_CFLAGS := $(CFLAGS) $(DEBUG_CFLAGS) -Isrc
 UNIT_DIR := build/unit-debug
@@ -40,7 +40,7 @@ UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
              $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term $(UNIT_DIR)/test_theme \
-             $(UNIT_DIR)/test_fuzz $(UNIT_DIR)/test_profile
+             $(UNIT_DIR)/test_fuzz $(UNIT_DIR)/test_profile $(UNIT_DIR)/test_netproc
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -97,9 +97,9 @@ $(UNIT_DIR)/test_view: tests/unit/test_view.c src/view.c src/watch.c src/cmdline
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c
 
-$(UNIT_DIR)/test_snapshot: tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_snapshot: tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c
 
 $(UNIT_DIR)/test_tree: tests/unit/test_tree.c src/tree.c src/view.c src/watch.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -194,6 +194,10 @@ deb:
 $(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c
+
+$(UNIT_DIR)/test_netproc: tests/unit/test_netproc.c src/netproc.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_netproc.c src/netproc.c src/util.c
 
 build/bench_data: tests/bench_data.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p build

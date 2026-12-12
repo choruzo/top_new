@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "cmdline.h"
+#include "netproc.h"
 #include "procinfo.h"
 #include "util.h"
 
@@ -151,6 +152,7 @@ void snapshot_free(snapshot_t *s)
     g_restrict_at = -1e9;
     g_restrict_bits = 0;
     cgroup_free();
+    netproc_free();
     proc_list_free(&g_list);
     proc_state_free(&g_proc);
     cpu_lines_free(&g_stat_lines);
@@ -321,6 +323,20 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
     scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);
     s->ndenied = proc_scan_denied();
     s->need = frame_need;
+    /*
+     * TCP traffic is only collected when a column or a rule asked for it;
+     * otherwise the two fields stay explicit unknowns, never stale zeros.
+     */
+    if (need & PROC_NEED_NET) {
+        netproc_update(g_list.items, g_list.n, mono());
+    } else {
+        size_t i;
+
+        for (i = 0; i < g_list.n; i++) {
+            g_list.items[i].net_rx = -1.0;
+            g_list.items[i].net_tx = -1.0;
+        }
+    }
     /* One command-line cache sweep per frame, tied to this frame's processes. */
     cmdline_gc(g_list.items, g_list.n);
     cgroup_gc(g_list.items, g_list.n);
