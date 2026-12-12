@@ -13,6 +13,7 @@
 #define _GNU_SOURCE
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,11 @@
 #include "config.h"
 #include "layout.h"
 #include "panel.h"
+#include "guard.h"
+#include "profile.h"
+#include "setup.h"
 #include "snapshot.h"
+#include "sysstats.h"
 #include "ui.h"
 #include "util.h"
 
@@ -376,6 +381,201 @@ static void restricted_notes(void)
     snapshot_free(&snap);
 }
 
+/* Does the frame hold text t (the canvas writes runs of plain text)? */
+static int frame_has(const char *t)
+{
+    size_t n;
+    const char *f = ui_frame_data(&n);
+
+    return memmem(f, n, t, strlen(t)) != NULL;
+}
+
+/*
+ * 1.1: the gpu panel on the sysfs fixture (an amdgpu card with a busy
+ * figure and an i915 card without one), at every size down to 1x1, and
+ * with no GPU at all.
+ */
+static void gpu_panel(void)
+{
+    static const int sizes[][2] = {
+        { 120, 40 }, { 80, 24 }, { 40, 10 }, { 30, 6 }, { 20, 4 },
+        { 2, 2 }, { 1, 1 }, { 120, 40 },
+    };
+    config_t cfg;
+    static snapshot_t snap;
+    static sysstats_t ss;
+    char err[256], what[64];
+    size_t i;
+
+    config_defaults(&cfg);
+    cfg.ascii = CONFIG_ON;
+    cfg.colors = CONFIG_COLOR_16;
+    cfg.mouse = CONFIG_OFF;
+    snprintf(cfg.layout, sizeof cfg.layout, "vsplit(70%%, gpu, procs)");
+    proc_root_set("tests/fixtures/basic");
+    sys_root_set("tests/fixtures/sysdata/sys");
+    snapshot_init(&snap);
+    sysstats_init(&ss);
+    ui_init(0, 120, 40);
+    CHECK(ui_configure(&cfg, 0, err, sizeof err) == 0, "configure: %s", err);
+    CHECK((ui_needs() & SYS_NEED_GPU) != 0, "gpu panel asks for SYS_NEED_GPU");
+    snapshot_refresh_ex(&snap, 'N', ui_needs());
+    sysstats_refresh(&ss, &snap, ui_needs() & SYS_NEED_MASK, mono());
+    snap.sys = &ss;
+    ui_snapshot_ready(&snap);
+    for (i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        const char *f;
+        size_t n;
+
+        ui_set_size(sizes[i][0], sizes[i][1]);
+        ui_needs();
+        ui_draw(&snap);
+        f = ui_frame_data(&n);
+        snprintf(what, sizeof what, "gpu %dx%d", sizes[i][0], sizes[i][1]);
+        check_moves(f, n, sizes[i][0], sizes[i][1], what);
+        if (i == 0) {
+            CHECK(frame_has("busy n/a (i915 has no sysfs figure)"),
+                  "i915 busy n/a");
+            CHECK(frame_has("Intel Iris Xe Graphics"), "i915 name");
+            CHECK(frame_has("1.0G/4.0G"), "amdgpu vram");
+            CHECK(frame_has("700/2000 MHz"), "amdgpu clock");
+            CHECK(frame_has("GPU processes"), "process list shown");
+            CHECK((ui_needs() & PROC_NEED_GPU) != 0,
+                  "room for the list: PROC_NEED_GPU");
+        }
+    }
+    /* a short panel: no process list, no fdinfo walk */
+    CHECK(layout_load("vsplit(3, gpu, procs)", err, sizeof err) == 0,
+          "short layout: %s", err);
+    ui_layout_edited();
+    ui_set_size(120, 24);
+    ui_needs();
+    ui_draw(&snap);
+    CHECK((ui_needs() & PROC_NEED_GPU) == 0,
+          "short gpu panel: no fdinfo (h %d, cards %d)",
+          layout_panel(0)->rect.h, layout_panel(0)->hidden);
+    CHECK((ui_needs() & SYS_NEED_GPU) != 0, "short gpu panel: sysfs still");
+
+    /* no card at all */
+    sys_root_set("tests/fixtures/basic");
+    sysstats_refresh(&ss, &snap, SYS_NEED_GPU, mono());
+    ui_set_size(120, 40);
+    ui_draw(&snap);
+    CHECK(frame_has("no GPU found in tests/fixtures/basic/class/drm"),
+          "no GPU message");
+    sys_root_set("/sys");
+    ui_free();
+    sysstats_free(&ss);
+    snapshot_free(&snap);
+}
+
+/*
+ * 1.1: switching profiles at run time, from the p menu and from the
+ * setup screen's Profiles tab: the look changes (columns, delay, theme),
+ * the guard rules never do, (none) goes back to mtoprc, and saving and
+ * deleting go through profile.c.
+ */
+static void profile_switch(void)
+{
+    static snapshot_t snap;
+    config_t cfg;
+    char dir[] = "/tmp/mtop-test-prof.XXXXXX", path[512], err[256];
+    double delay = 2.0;
+    FILE *fp;
+    int rules;
+
+    if (!mkdtemp(dir)) {
+        CHECK(0, "mkdtemp");
+        return;
+    }
+    setenv("XDG_CONFIG_HOME", dir, 1);
+    snprintf(path, sizeof path, "%s/mtop", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mtop/profiles", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/mtop/profiles/narrow.rc", dir);
+    fp = fopen(path, "w");
+    if (!fp) {
+        CHECK(0, "cannot write %s", path);
+        return;
+    }
+    fprintf(fp, "columns = pid command\ndelay = 7\ntheme = light\n"
+                "rule = name:zzz rss > 50G -> term\n");
+    fclose(fp);
+
+    config_defaults(&cfg);
+    cfg.ascii = CONFIG_OFF;
+    cfg.mouse = CONFIG_OFF;
+    proc_root_set("tests/fixtures/basic");
+    snapshot_init(&snap);
+    guard_init();
+    CHECK(guard_add("name:keepme rss > 40G -> term", err, sizeof err) >= 0,
+          "guard_add: %s", err);
+    rules = guard_count();
+    ui_init(0, 120, 40);
+    ui_keep_cli_setting("ascii", "on");
+    CHECK(ui_configure(&cfg, 0, err, sizeof err) == 0, "configure: %s", err);
+    snapshot_refresh_ex(&snap, 'N', ui_needs());
+    ui_snapshot_ready(&snap);
+    render_quietly(&snap);
+
+    /* p, Down, Enter: the first saved profile */
+    ui_handle_key(&snap, 'p', &delay);
+    render_quietly(&snap);
+    CHECK(frame_has("Profile (guard rules stay)"), "profile menu title");
+    ui_handle_key(&snap, KEY_DOWN, &delay);
+    ui_handle_key(&snap, '\r', &delay);
+    CHECK(strcmp(profile_active(), "narrow") == 0, "active: '%s'",
+          profile_active());
+    CHECK(columns_count() == 2, "profile columns (%d)", columns_count());
+    CHECK(delay == 7.0, "profile delay (%g)", delay);
+    CHECK(glyphs_ascii(), "--ascii kept across the switch");
+    CHECK(guard_count() == rules, "rules unchanged (%d, was %d)",
+          guard_count(), rules);
+    render_quietly(&snap);
+    CHECK(frame_has("narrow 7.0s"), "active profile on the status line");
+
+    /* (none): back to mtoprc (here: the defaults) */
+    CHECK(ui_profile_switch(&snap, "", &delay) & UI_REQ_REFRESH, "switch");
+    CHECK(profile_active()[0] == '\0', "no profile active");
+    CHECK(columns_count() > 2 && delay == 2.0, "defaults back");
+    CHECK(guard_count() == rules, "rules unchanged after (none)");
+
+    /* a missing profile changes nothing */
+    ui_profile_switch(&snap, "nope", &delay);
+    CHECK(profile_active()[0] == '\0' && delay == 2.0, "missing profile");
+
+    /* save as new (no question), then overwrite asks y/N */
+    ui_profile_ask_save("saved");
+    snprintf(path, sizeof path, "%s/mtop/profiles/saved.rc", dir);
+    CHECK(access(path, F_OK) == 0, "saved.rc written");
+    CHECK(strcmp(profile_active(), "saved") == 0, "saved becomes active");
+    ui_profile_ask_save("saved");
+    render_quietly(&snap);
+    CHECK(frame_has("Overwrite profile 'saved'"), "overwrite asks");
+    ui_handle_key(&snap, 'n', &delay);
+
+    /* delete asks, then removes the file and the active mark */
+    ui_profile_ask_delete("saved");
+    render_quietly(&snap);
+    CHECK(frame_has("Delete profile 'saved'"), "delete asks");
+    ui_handle_key(&snap, 'y', &delay);
+    CHECK(access(path, F_OK) != 0, "saved.rc deleted");
+    CHECK(profile_active()[0] == '\0', "deleted profile not active");
+
+    ui_free();
+    snapshot_free(&snap);
+    guard_free();
+    snprintf(path, sizeof path, "%s/mtop/profiles/narrow.rc", dir);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/mtop/profiles", dir);
+    rmdir(path);
+    snprintf(path, sizeof path, "%s/mtop", dir);
+    rmdir(path);
+    rmdir(dir);
+    unsetenv("XDG_CONFIG_HOME");
+}
+
 int main(void)
 {
     static const char *const exprs[] = {
@@ -390,6 +590,7 @@ int main(void)
         "vsplit(auto, header, vsplit(70%, procs, guard:auto))",
         "hsplit(60%, procs, detail)",
         "hsplit(auto, topmem:watch, guard)",
+        "vsplit(60%, hsplit(50%, gpu, graph:gpu), procs)",
     };
     char err[512], t[1024];
     size_t i;
@@ -457,6 +658,8 @@ int main(void)
     render_sizes(0);
     render_sizes(1);
     restricted_notes();
+    gpu_panel();
+    profile_switch();
 
     if (failures) {
         fprintf(stderr, "test_layout: %d failures\n", failures);

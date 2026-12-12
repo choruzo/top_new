@@ -17,17 +17,23 @@
 #include "keys.h"
 #include "layout.h"
 #include "panel.h"
+#include "profile.h"
 #include "sysstats.h"
 #include "theme.h"
 #include "ui.h"
 
-enum { TAB_LAYOUT, TAB_COLUMNS, TAB_COLORS, TAB_GENERAL, NTABS };
+enum { TAB_LAYOUT, TAB_COLUMNS, TAB_COLORS, TAB_GENERAL, TAB_PROFILES,
+       NTABS };
 static const char *const TAB_NAMES[NTABS] = {
-    "Layout", "Columns", "Colors", "General"
+    "Layout", "Columns", "Colors", "General", "Profiles"
+};
+/* when the long names do not fit the pane */
+static const char *const TAB_SHORT[NTABS] = {
+    "Layout", "Cols", "Colors", "Gen", "Prof"
 };
 
 /* the choosers inside the Layout tab, and the size field */
-enum { SUB_NONE, SUB_KIND, SUB_METRIC, SUB_PRESET, SUB_SIZE };
+enum { SUB_NONE, SUB_KIND, SUB_METRIC, SUB_PRESET, SUB_SIZE, SUB_NAME };
 enum { OP_SPLIT_H, OP_SPLIT_V, OP_REPLACE };
 
 #define ITEMS_MAX (2 * LAYOUT_MAX_PANELS)
@@ -53,6 +59,14 @@ static int g_list_first;            /* item shown on the first list row   */
 
 static layout_item_t g_items[ITEMS_MAX];
 static int g_nitems;
+
+/* Profiles tab: row 0 is "(none)", then the saved profiles. The list is
+ * read from the directory when the tab needs it after a change, never
+ * on every frame. */
+static char g_pnames[PROFILE_LIST_MAX][PROFILE_NAME_MAX];
+static int g_npnames, g_pstale = 1;
+static char g_pname[PROFILE_NAME_MAX];  /* the new name being typed */
+static int g_pname_len;
 
 /* ------------------------------------------------------------------ */
 /* colour editor (Colors tab, Enter on a role)                         */
@@ -638,12 +652,39 @@ static void draw_editor(rect_t p, int y0, int avail)
 
 /* ------------------------------------------------------------------ */
 
+/* Read the profile names again if something changed; with sel_active,
+ * select the active profile's row. */
+static void load_profiles(int sel_active)
+{
+    int i;
+
+    if (g_pstale) {
+        g_npnames = profile_list(g_pnames, PROFILE_LIST_MAX);
+        g_pstale = 0;
+        sel_active = 1;
+    }
+    if (sel_active) {
+        g_sel[TAB_PROFILES] = 0;
+        for (i = 0; i < g_npnames; i++)
+            if (strcmp(g_pnames[i], profile_active()) == 0)
+                g_sel[TAB_PROFILES] = i + 1;
+    }
+    if (g_sel[TAB_PROFILES] > g_npnames)
+        g_sel[TAB_PROFILES] = g_npnames;
+}
+
+void setup_profiles_changed(void)
+{
+    g_pstale = 1;
+}
+
 void setup_open(void)
 {
     int i;
 
     g_open = 1;
     g_sub = SUB_NONE;
+    g_pstale = 1;
     /* the Colors list starts on the theme in use */
     if (g_sel[TAB_COLORS] < theme_count())
         for (i = 0; i < theme_count(); i++)
@@ -653,8 +694,9 @@ void setup_open(void)
 
 void setup_close(void)
 {
+    /* closing with the colour editor open is a cancel, as Esc */
     if (E.open)
-        edit_close(1);
+        edit_close(0);
     g_open = 0;
     g_sub = SUB_NONE;
 }
@@ -734,6 +776,7 @@ static int list_len(int tab)
     case TAB_LAYOUT:  load_items(); return g_nitems;
     case TAB_COLUMNS: return columns_table_count();
     case TAB_COLORS:  return theme_count() + ROLE_COUNT;
+    case TAB_PROFILES: load_profiles(0); return 1 + g_npnames;
     default:          return OPT_COUNT;
     }
 }
@@ -1072,6 +1115,49 @@ static void set_theme(int i)
                ? " (plus the color. lines of mtoprc)" : "");
 }
 
+/* The selected profile name, "" on the (none) row. */
+static const char *sel_profile(void)
+{
+    int i;
+
+    load_profiles(0);
+    i = g_sel[TAB_PROFILES] - 1;
+    return i >= 0 && i < g_npnames ? g_pnames[i] : "";
+}
+
+static int profiles_action(const snapshot_t *s, int action, double *delay)
+{
+    char name[PROFILE_NAME_MAX];
+    int r;
+
+    snprintf(name, sizeof name, "%s", sel_profile());
+    switch (action) {
+    case A_S_TOGGLE:
+        r = ui_profile_switch(s, name, delay);
+        load_profiles(1);
+        return r;
+    case A_S_P_NEW:
+        g_pname[g_pname_len = 0] = '\0';
+        g_sub = SUB_NAME;
+        break;
+    case A_S_P_SAVE:
+        if (!name[0])
+            ui_message("(none) is mtoprc itself: W saves the changes there");
+        else
+            ui_profile_ask_save(name);
+        break;
+    case A_S_REMOVE:
+        if (!name[0])
+            ui_message("select a profile to delete");
+        else
+            ui_profile_ask_delete(name);
+        break;
+    default:
+        break;
+    }
+    return UI_REQ_NONE;
+}
+
 static int tab_action(const snapshot_t *s, int action, double *delay)
 {
     switch (g_tab) {
@@ -1099,6 +1185,8 @@ static int tab_action(const snapshot_t *s, int action, double *delay)
             }
         }
         return UI_REQ_NONE;
+    case TAB_PROFILES:
+        return profiles_action(s, action, delay);
     default:
         if (action == A_S_TOGGLE)
             return ui_option_change(s, g_sel[TAB_GENERAL],
@@ -1118,6 +1206,28 @@ static int sub_key(int key)
 
     if (b && b->action == A_S_CANCEL) {
         g_sub = SUB_NONE;
+        return UI_REQ_NONE;
+    }
+    if (g_sub == SUB_NAME) {
+        if (b && b->action == A_S_ACCEPT && key != ' ') {
+            g_sub = SUB_NONE;
+            if (g_pname_len == 0)
+                ui_message("no name typed: nothing saved");
+            else
+                ui_profile_ask_save(g_pname);
+            return UI_REQ_NONE;
+        }
+        if ((key == 127 || key == 8) && g_pname_len > 0)
+            g_pname[--g_pname_len] = '\0';
+        else if (key == 0x15)
+            g_pname[g_pname_len = 0] = '\0';
+        else if (((key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z') ||
+                  (key >= '0' && key <= '9') || key == '_' || key == '-' ||
+                  (key == '.' && g_pname_len > 0)) &&
+                 g_pname_len + 1 < (int)sizeof g_pname) {
+            g_pname[g_pname_len++] = (char)key;
+            g_pname[g_pname_len] = '\0';
+        }
         return UI_REQ_NONE;
     }
     if (g_sub == SUB_SIZE) {
@@ -1245,7 +1355,7 @@ int setup_mouse(const snapshot_t *s, const term_mouse_t *m, double *delay)
         return UI_REQ_NONE;
     row = g_list_first + m->y - g_list_y;
     if (g_sub != SUB_NONE) {
-        if (g_sub == SUB_SIZE)
+        if (g_sub == SUB_SIZE || g_sub == SUB_NAME)
             return UI_REQ_NONE;
         if (row >= 0 && row < g_nchoice) {
             g_csel = row;
@@ -1276,6 +1386,13 @@ int setup_mouse(const snapshot_t *s, const term_mouse_t *m, double *delay)
         if (m->x < g_pane.x + 5)
             return columns_action(A_S_TOGGLE);
         return UI_REQ_NONE;
+    }
+    if (g_tab == TAB_PROFILES) {
+        int again = g_sel[g_tab] == row;
+
+        g_sel[g_tab] = row;
+        /* a click on the selected profile switches to it */
+        return again ? profiles_action(s, A_S_TOGGLE, delay) : UI_REQ_NONE;
     }
     if (g_tab == TAB_GENERAL) {
         int again = g_sel[g_tab] == row;
@@ -1448,10 +1565,41 @@ static void draw_general_tab(rect_t p, int y, int rows)
     }
 }
 
+static void draw_profiles_tab(rect_t p, int y, int rows)
+{
+    int n, first, i;
+    const char *act = profile_active();
+
+    load_profiles(0);
+    n = 1 + g_npnames;
+    first = scroll_for(&g_scroll[TAB_PROFILES], g_sel[TAB_PROFILES], n, rows);
+    g_list_first = first;
+    for (i = 0; i < rows && first + i < n; i++) {
+        int k = first + i, cur;
+        char line[64];
+
+        if (k == 0) {
+            cur = !act[0];
+            snprintf(line, sizeof line, "(%s) (none)  mtoprc only",
+                     cur ? "*" : " ");
+        } else {
+            cur = strcmp(g_pnames[k - 1], act) == 0;
+            snprintf(line, sizeof line, "(%s) %s", cur ? "*" : " ",
+                     g_pnames[k - 1]);
+        }
+        draw_row(p, y + i, k == g_sel[TAB_PROFILES], line,
+                 theme_style(cur ? ROLE_VALUE : ROLE_DEFAULT));
+    }
+    if (g_npnames == 0 && rows >= 3)
+        cv_text(p.x + 1, y + 2, p.w - 2, "No saved profiles yet: n saves one",
+                theme_style(ROLE_DIM));
+}
+
 static void draw_chooser(rect_t p, int y, int rows)
 {
     int first, i;
-    const char *title = g_sub == SUB_PRESET ? "Load which layout?"
+    const char *title = g_sub == SUB_NAME ? "Name of the new profile:"
+                      : g_sub == SUB_PRESET ? "Load which layout?"
                       : g_sub == SUB_METRIC ? "Which metric?"
                       : g_op == OP_REPLACE ? "Change the panel to:"
                       : g_op == OP_SPLIT_V ? "New panel below:"
@@ -1460,6 +1608,18 @@ static void draw_chooser(rect_t p, int y, int rows)
     cv_text(p.x + 1, y, p.w - 2, title, theme_style(ROLE_LABEL));
     y++;
     rows--;
+    if (g_sub == SUB_NAME) {
+        char line[64];
+
+        g_list_first = 0;
+        snprintf(line, sizeof line, "%s_", g_pname);
+        cv_text(p.x + 1, y, p.w - 2, line, theme_style(ROLE_SELECTION));
+        cv_text(p.x + 1, y + 2, p.w - 2, "letters, digits . _ - (32 max)",
+                theme_style(ROLE_DIM));
+        cv_text(p.x + 1, y + 3, p.w - 2, "Enter saves, Esc cancels",
+                theme_style(ROLE_DIM));
+        return;
+    }
     if (g_sub == SUB_SIZE) {
         char line[64];
 
@@ -1522,7 +1682,11 @@ void setup_draw(const snapshot_t *s, rect_t p, rect_t area)
           "x role back to the theme",
           "* custom: color.<role> in mtoprc" },
         { "Space toggle  + - delay", "", "" },
+        { "Enter switch  n save as new",
+          "o overwrite  Del delete",
+          "Guard rules never change" },
     };
+    const char *const *names;
     int x, i, y, rows, legend = 3;
 
     (void)s;
@@ -1531,12 +1695,19 @@ void setup_draw(const snapshot_t *s, rect_t p, rect_t area)
     if (p.w < 10 || p.h < 6)
         return;
 
-    /* tabs */
+    /* tabs: the long names when they fit */
+    {
+        int need = 0;
+
+        for (i = 0; i < NTABS; i++)
+            need += cv_text_width(TAB_NAMES[i]) + 2;
+        names = need <= p.w ? TAB_NAMES : TAB_SHORT;
+    }
     x = p.x;
     for (i = 0; i < NTABS; i++) {
         char t[16];
 
-        snprintf(t, sizeof t, " %s ", TAB_NAMES[i]);
+        snprintf(t, sizeof t, " %s ", names[i]);
         g_tab_x[i] = x;
         x += cv_text(x, p.y, p.x + p.w - x, t,
                      theme_style(i == g_tab ? ROLE_TITLE_FOCUS : ROLE_TITLE));
@@ -1563,6 +1734,8 @@ void setup_draw(const snapshot_t *s, rect_t p, rect_t area)
         draw_columns_tab(p, y, rows);
     else if (g_tab == TAB_COLORS)
         draw_colors_tab(p, y, rows);
+    else if (g_tab == TAB_PROFILES)
+        draw_profiles_tab(p, y, rows);
     else
         draw_general_tab(p, y, rows);
 

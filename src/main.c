@@ -622,6 +622,13 @@ int main(int argc, char **argv)
 
     /* configuration errors are reported before the screen is touched */
     ui_set_config_file(opt_config);
+    /* a profile switch at run time keeps what describes the terminal */
+    if (opt_colors)
+        ui_keep_cli_setting("colors", opt_colors);
+    if (opt_ascii)
+        ui_keep_cli_setting("ascii", "on");
+    if (opt_no_mouse)
+        ui_keep_cli_setting("mouse", "off");
     if (ui_configure(&cfg, batch && bench_draw <= 0, err, sizeof err) < 0) {
         fprintf(stderr, "mtop: %s\n", err);
         return 2;

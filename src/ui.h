@@ -39,6 +39,13 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap);
 void ui_set_config_file(const char *path);
 
 /*
+ * 1.1: a command-line setting that a profile switch at run time keeps
+ * (config_set() key and value). main passes the ones that describe the
+ * terminal: --colors, --ascii, --no-mouse. At most 4.
+ */
+void ui_keep_cli_setting(const char *key, const char *value);
+
+/*
  * batch != 0 means plain text: no ANSI sequences, no truncation to the
  * terminal width and no selection. In interactive mode cols/rows come from
  * term_get_size().

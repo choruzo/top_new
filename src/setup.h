@@ -55,6 +55,19 @@ void ui_layout_edited(void);
  * the status line. */
 void ui_save_config(void);
 
+/*
+ * 1.1: profiles (profile.h). ui_profile_switch() applies a profile at run
+ * time ("" = none: mtoprc alone): the look changes, guard rules never do;
+ * returns UI_REQ_* flags. ui_profile_ask_save() writes the current
+ * settings into a profile (asking first when it exists) and
+ * ui_profile_ask_delete() deletes one after a y/N on the status line.
+ * setup_profiles_changed() tells the Profiles tab to read the list again.
+ */
+int ui_profile_switch(const snapshot_t *s, const char *name, double *delay);
+void ui_profile_ask_save(const char *name);
+void ui_profile_ask_delete(const char *name);
+void setup_profiles_changed(void);
+
 /* General tab options. */
 enum { OPT_DELAY, OPT_TREE, OPT_CMDLINE, OPT_KTHREADS, OPT_THREADS,
        OPT_MOUSE, OPT_ASCII, OPT_COUNT };
