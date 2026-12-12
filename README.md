@@ -185,15 +185,32 @@ condition has held for a while:
 
 | Part | Values |
 |---|---|
-| selector | `pid:N`, `name:STR` (case-insensitive substring of the name; `^` and `$` anchor it), `user:NAME` or `user:UID`, `children-of:N` (all current descendants), `system` |
-| metric | per process: `cpu` (100% = one core), `rss`, `mem` (% of RAM), `threads`, `fds`, `io` (read + write bytes/s); with `system`: `memavail`, `swap` (used), `psi` (memory *some* avg10) |
+| selector | `pid:N`, `name:STR` (case-insensitive substring of the name; `^` and `$` anchor it), `user:NAME` or `user:UID`, `children-of:N` (all current descendants), `cgroup:PATH` (every process in PATH or below it, like the cgroup filter), `system` |
+| metric | per process: `cpu` (100% = one core), `rss`, `mem` (% of RAM), `threads`, `fds`, `io` (read + write bytes/s), `net` (TCP rx + tx bytes/s; unknown when it cannot be read); with `system`: `memavail`, `swap` (used), `psi` (memory *some* avg10), `psi.cpu`, `psi.mem` (alias of `psi`), `psi.io`, and the stall triggers below |
 | op | `>` `<` `>=` `<=` |
-| threshold | a number; `K` `M` `G` `T` are powers of 1024; `%` for `cpu`, `mem`, and for `rss`/`memavail`/`swap` as a share of RAM or swap; `io` accepts `/s` |
+| threshold | a number; `K` `M` `G` `T` are powers of 1024; `%` for `cpu`, `mem`, and for `rss`/`memavail`/`swap` as a share of RAM or swap; `io` and `net` accept `/s` |
 | duration | `500ms`, `5s`, `1m`; without `for` it fires on the first sample |
 | action | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "command"` |
 
+Stall triggers are `system` rules with a different tail:
+
+```text
+system stall.mem > 150ms [in 1s] -> kill largest rss
+```
+
+`stall.cpu`, `stall.mem`, `stall.io` and the `.full` variants
+(`stall.mem.full`, `stall.io.full`) use stall time in `ms` or `us`; the
+window after `in` is 500ms to 10s (1s by default), only `>` is accepted and
+`for` is not used. mtop registers a kernel PSI trigger so it reacts within
+the window; if the kernel refuses it (no PSI, no unprivileged triggers, a
+window that is not a multiple of 2s, or a non-procfs `--proc-root`) it
+samples the `total=` counter every tick with the same threshold and window
+and logs one info line.
+
 With `system`, a signal action needs a target: `term largest rss`,
-`kill largest cpu of user:1000`, `stop largest cpu`.
+`kill largest cpu of user:1000`, `stop largest cpu`. A process `net` value
+that cannot be read (another user's sockets, no netlink, a fixture root) is
+`-1` and never satisfies a condition.
 
 Rules come from `--rule` (repeatable), `rule = ...` lines in `mtoprc`, or
 the UI (`R` on a process, `a` for a blank rule with templates on `Tab`).

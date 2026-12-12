@@ -751,8 +751,9 @@ int main(int argc, char **argv)
         double last_draw = 0.0;
 
         while (!term_should_quit()) {
-            struct pollfd pfd[2];
-            int nfds = 1, timeout, pr;
+            struct pollfd pfd[2 + GUARD_RULES_MAX];
+            int guard_fds[GUARD_RULES_MAX];
+            int nfds = 1, base_nfds, ngfds, timeout, pr, guard_ready = 0;
             double now = mono(), wait;
 
             pfd[0].fd = STDIN_FILENO;
@@ -763,6 +764,16 @@ int main(int argc, char **argv)
                 pfd[1].events = POLLIN;
                 pfd[1].revents = 0;
                 nfds = 2;
+            }
+            /* Kernel PSI triggers from the guard; the set changes with the
+             * rules, so ask again before every poll. */
+            base_nfds = nfds;
+            ngfds = guard_poll_fds(guard_fds, GUARD_RULES_MAX);
+            for (int i = 0; i < ngfds; i++) {
+                pfd[nfds].fd = guard_fds[i];
+                pfd[nfds].events = POLLPRI;
+                pfd[nfds].revents = 0;
+                nfds++;
             }
 
             wait = next_refresh - now;
@@ -796,7 +807,14 @@ int main(int argc, char **argv)
             timeout = wait <= 0.0 ? 0 : (int)(wait * 1000.0) + 1;
 
             pr = poll(pfd, (nfds_t)nfds, timeout);
-            if (pr > 0 && nfds == 2 && pfd[1].revents)
+            if (pr > 0)
+                for (int i = base_nfds; i < nfds; i++)
+                    if (pfd[i].revents) { guard_ready = 1; break; }
+            if (guard_ready) {
+                guard_kick();
+                ui_guard_kick();
+            }
+            if (pr > 0 && base_nfds >= 2 && pfd[1].revents)
                 term_drain_wakeup();
             if (pr > 0 && pfd[0].revents) {
                 int req = 0, eof = 0;

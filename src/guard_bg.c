@@ -91,6 +91,8 @@ int guard_spawn(char *const argv[], char *err, size_t cap)
     if (!pid) {
         char filename[64]; int fd;
         close(pipefd[0]);
+        /* Never inherit the parent's PSI trigger descriptors. */
+        guard_close_triggers();
         if (setpgid(0, 0)) goto failed;
         fd = open("/dev/null", O_RDONLY);
         if (fd < 0) goto failed;
@@ -230,7 +232,21 @@ int guard_run_headless(double ttl)
         double delay = next > 0 ? next - now : guard_interval();
         if (delay > start + ttl - now) delay = start + ttl - now;
         int ms = delay > 0 ? (int)(delay * 1000) + 1 : 0;
-        poll(NULL, 0, ms);
+        {
+            /* Wait for the next interval or a kernel PSI trigger. */
+            struct pollfd pfd[GUARD_RULES_MAX];
+            int fds[GUARD_RULES_MAX];
+            int n = guard_poll_fds(fds, GUARD_RULES_MAX), pr;
+
+            for (int i = 0; i < n; i++) {
+                pfd[i].fd = fds[i];
+                pfd[i].events = POLLPRI;
+                pfd[i].revents = 0;
+            }
+            pr = poll(n ? pfd : NULL, (nfds_t)n, ms);
+            if (pr > 0)
+                guard_kick();
+        }
     }
     while (guard_take_event(line, sizeof line)) fprintf(stderr, "%s\n", line);
     sigprocmask(SIG_BLOCK, &interrupts, NULL);

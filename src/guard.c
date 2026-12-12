@@ -1,12 +1,15 @@
 /* Guard sampling and actions. Tables only grow when new identities arrive. */
 #define _GNU_SOURCE
 #include "guard_internal.h"
+#include "netproc.h"
+#include "procinfo.h"
 #include "sysinfo.h"
 #include "util.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -23,10 +26,10 @@ typedef struct { double since, escalation; unsigned pending:1, fired:1, kill_pen
 typedef struct {
     proc_t p;
     unsigned long long ticks, io_bytes;
-    double at, io_at, cpu, io;
-    unsigned generation, io_generation, fd_generation;
+    double at, io_at, cpu, io, net;
+    unsigned generation, io_generation, fd_generation, net_generation;
     uint32_t members;
-    int used, have_cpu, have_io, ever, gone, uncertain, fds;
+    int used, have_cpu, have_io, have_net, ever, gone, uncertain, fds;
     evaluation_t eval[GUARD_RULES_MAX];
 } sample_t;
 static guard_rule_t rules[GUARD_RULES_MAX];
@@ -326,6 +329,8 @@ void guard_after_fork(void)
 {
     own_pid = getpid();
     for (int i = 0; i < nrules; i++) rules[i].exec_pid = 0;
+    /* A detached guard must never share the parent's PSI trigger fds. */
+    guard_close_triggers();
     nretired = 0;
 }
 
@@ -350,9 +355,21 @@ void guard_init(void)
     }
     guard_protect(getppid());
 }
+static void stall_trigger_close(guard_rule_t *r);
+static void rule_release(guard_rule_t *r)
+{
+    stall_trigger_close(r);
+    free(r->stall_hist);
+    r->stall_hist = NULL;
+    r->stall_n = r->stall_head = 0;
+    r->stall_tried = 0;
+}
 void guard_clear(void)
 {
-    for (int i = 0; i < nrules; i++) retire_helper(rules[i].exec_pid);
+    for (int i = 0; i < nrules; i++) {
+        retire_helper(rules[i].exec_pid);
+        rule_release(rules + i);
+    }
     nrules = 0; occupied = 0; memset(pid_cache, 0, sizeof pid_cache);
     if (table) memset(table, 0, capacity * sizeof *table);
     next_tick = next_scan = 0; alive_count = ever_matched = 0;
@@ -375,19 +392,32 @@ int guard_check(const char *text, char *err, size_t cap)
 }
 int guard_add(const char *text, char *err, size_t cap)
 {
+    static const char *const files[3] = {"cpu", "memory", "io"};
     guard_rule_t r;
+    int pidx;
     if (guard_parse(text, &r, err, cap)) return -1;
-    if (r.metric == GM_PSI && proc_root_is_procfs()) {
-        char buf[4096]; double psi;
-        if (slurp_at(proc_root_fd(), "pressure/memory", buf, sizeof buf) <= 0 ||
-            !strstr(buf, "some avg10=") || sscanf(strstr(buf, "some avg10="), "some avg10=%lf", &psi) != 1) {
-            if (cap) snprintf(err, cap, "column 1: memory PSI is unavailable in /proc/pressure/memory");
+    pidx = guard_metric_pressure(r.metric);
+    if (pidx >= 0 && !guard_metric_is_stall(r.metric) && proc_root_is_procfs()) {
+        char rel[32], buf[4096]; double psi;
+        snprintf(rel, sizeof rel, "pressure/%s", files[pidx]);
+        if (slurp_at(proc_root_fd(), rel, buf, sizeof buf) <= 0 ||
+            !strstr(buf, "some avg10=") ||
+            sscanf(strstr(buf, "some avg10="), "some avg10=%lf", &psi) != 1) {
+            if (cap) snprintf(err, cap, "column 1: PSI for %s is unavailable in /proc/pressure/%s",
+                              guard_metric_names[r.metric], files[pidx]);
             return -1;
         }
     }
     if (nrules == GUARD_RULES_MAX) {
         if (cap) snprintf(err, cap, "at most %d rules", GUARD_RULES_MAX);
         return -1;
+    }
+    if (guard_metric_is_stall(r.metric)) {
+        r.stall_hist = calloc(GUARD_STALL_SAMPLES, sizeof *r.stall_hist);
+        if (!r.stall_hist) {
+            if (cap) snprintf(err, cap, "out of memory for the stall history");
+            return -1;
+        }
     }
     rules[nrules] = r; next_tick = next_scan = 0;
     return nrules++;
@@ -396,6 +426,7 @@ int guard_remove(int i)
 {
     if (i < 0 || i >= nrules) return -1;
     retire_helper(rules[i].exec_pid);
+    rule_release(rules + i);
     memmove(rules + i, rules + i + 1, (size_t)(nrules - i - 1) * sizeof *rules);
     for (size_t k = 0; k < capacity; k++) if (table[k].used) {
         sample_t *s = table + k;
@@ -419,6 +450,10 @@ void guard_set_enabled(int i, int on)
     rules[i].enabled = !!on;
     rules[i].info.state = on ? GUARD_IDLE : GUARD_DISABLED;
     rules[i].sys_pending = rules[i].sys_false = 0;
+    if (!on) {
+        stall_trigger_close(rules + i);
+        rules[i].stall_tried = 0;
+    }
     for (size_t k = 0; k < capacity; k++) {
         table[k].eval[i].pending = 0;
         if (!on) table[k].eval[i].kill_pending = 0;
@@ -587,6 +622,7 @@ static int matches(const guard_rule_t *r, const proc_t *p)
     if (r->selector == GS_PID) return r->pid == p->pid;
     if (r->selector == GS_NAME) return name_matches(r->name, p->comm);
     if (r->selector == GS_USER) return r->uid == p->uid;
+    if (r->selector == GS_CGROUP) return cgroup_match(p->pid, p->starttime, r->name);
     if (r->selector == GS_SYSTEM && r->largest >= 0)
         return !protected(p) && (!r->target_user || r->target_uid == p->uid);
     return 0;
@@ -763,6 +799,7 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
         if (child < 0) { guard_log_event("error", action_name(r->action), r, p, 0, 0, r->info.unit, "exec failed: %s", strerror(errno)); return 0; }
         if (!child) {
             char number[64]; int fd;
+            guard_close_triggers();
             setpgid(0, 0);
             snprintf(number, sizeof number, "%d", pid); setenv("MTOP_PID", number, 1);
             snprintf(number, sizeof number, "%.12g", value); setenv("MTOP_VALUE", number, 1);
@@ -777,15 +814,15 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
         guard_log_event("error", action_name(r->action), r, p, 1, value, r->info.unit, "%s failed: %s", context, strerror(errno)); return 0;
     }
     /* The complete, normalised condition is available in guard_info(). */
-    static const char *metrics[] = {"cpu", "rss", "mem", "threads", "fds", "io", "memavail", "swap", "psi"};
     static const char *ops[] = {">", "<", ">=", "<="};
     char current[32], limit[32];
     quantity(current, sizeof current, value, r->info.unit);
     quantity(limit, sizeof limit, r->threshold, r->percent ? "%" : r->info.unit);
     guard_log_event(dry_run ? "would_fire" : "fired", action_name(r->action),
                     r, p, 1, value, r->info.unit,
-                    "%s%s %s %s %s %s for %.4gs", dry_run ? "would " : "", context,
-                    metrics[r->metric], current, ops[r->op], limit, r->info.duration);
+                    "%s%s %s %s %s %s %s %.4gs", dry_run ? "would " : "", context,
+                    guard_metric_names[r->metric], current, ops[r->op], limit,
+                    guard_metric_is_stall(r->metric) ? "in" : "for", r->info.duration);
     r->info.fired++; return 1;
 }
 static int compare(double value, double threshold, int op)
@@ -832,47 +869,292 @@ static unsigned memory_sample(meminfo_t *m)
     }
     return flags;
 }
+/* ---- PSI: one read per resource per tick, shared by psi.* and stall.* -- */
+typedef struct {
+    int have_some, have_full;
+    double some10;
+    unsigned long long some_total, full_total;
+} pressure_t;
+static pressure_t tick_pressure[3];
+static unsigned tick_pressure_ready;
+static const char *const pressure_files[3] = {"cpu", "memory", "io"};
+
+static int pressure_parse(const char *buf, pressure_t *p)
+{
+    const char *line = buf;
+
+    memset(p, 0, sizeof *p);
+    while (line && *line) {
+        char kind[8];
+        double a, b, c;
+        unsigned long long total;
+        const char *end = strchr(line, '\n');
+
+        if (sscanf(line, "%7s avg10=%lf avg60=%lf avg300=%lf total=%llu",
+                   kind, &a, &b, &c, &total) == 5) {
+            if (!strcmp(kind, "some")) {
+                p->have_some = 1; p->some10 = a; p->some_total = total;
+            } else if (!strcmp(kind, "full")) {
+                p->have_full = 1; p->full_total = total;
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return p->have_some || p->have_full;
+}
+
+static const pressure_t *pressure_current(int idx)
+{
+    char rel[32], buf[4096];
+
+    if (idx < 0 || idx > 2)
+        return NULL;
+    if (!(tick_pressure_ready & (1u << (unsigned)idx))) {
+        tick_pressure_ready |= 1u << (unsigned)idx;
+        memset(&tick_pressure[idx], 0, sizeof tick_pressure[idx]);
+        snprintf(rel, sizeof rel, "pressure/%s", pressure_files[idx]);
+        if (slurp_at(proc_root_fd(), rel, buf, sizeof buf) > 0)
+            pressure_parse(buf, &tick_pressure[idx]);
+    }
+    return &tick_pressure[idx];
+}
+
+/* ---- stall triggers: kernel PSI trigger, or the "total=" fallback ----- */
+static guard_stall_sample_t *stall_hist_at(guard_rule_t *r, unsigned i)
+{
+    return &r->stall_hist[(r->stall_head + i) % GUARD_STALL_SAMPLES];
+}
+
+static void stall_hist_push(guard_rule_t *r, double now, unsigned long long total)
+{
+    if (!r->stall_hist)
+        return;
+    if (r->stall_n < GUARD_STALL_SAMPLES) {
+        stall_hist_at(r, r->stall_n)->at = now;
+        stall_hist_at(r, r->stall_n)->total = total;
+        r->stall_n++;
+    } else {
+        /* Full: overwrite the oldest and move the head forward. */
+        r->stall_hist[r->stall_head].at = now;
+        r->stall_hist[r->stall_head].total = total;
+        r->stall_head = (r->stall_head + 1) % GUARD_STALL_SAMPLES;
+    }
+}
+
+/* Newest sample not after `when` (history is in time order). */
+static int stall_ref(guard_rule_t *r, double when, unsigned long long *out)
+{
+    int found = 0;
+    unsigned long long total = 0;
+
+    for (unsigned i = 0; i < r->stall_n; i++) {
+        guard_stall_sample_t *s = stall_hist_at(r, i);
+
+        if (s->at <= when + 1e-9) { total = s->total; found = 1; }
+    }
+    if (found) *out = total;
+    return found;
+}
+
+static void stall_trigger_drain(guard_rule_t *r)
+{
+    struct pollfd p;
+    char buf[512];
+
+    if (r->stall_fd < 0)
+        return;
+    p.fd = r->stall_fd; p.events = POLLPRI; p.revents = 0;
+    if (poll(&p, 1, 0) > 0 && p.revents)
+        while (read(r->stall_fd, buf, sizeof buf) > 0) {}
+}
+
+static void stall_trigger_close(guard_rule_t *r)
+{
+    if (r->stall_fd >= 0) {
+        close(r->stall_fd);
+        r->stall_fd = -1;
+    }
+}
+
+void guard_close_triggers(void)
+{
+    for (int i = 0; i < nrules; i++) {
+        stall_trigger_close(rules + i);
+        rules[i].stall_tried = 0;
+    }
+}
+
+/* Register the kernel trigger once. On any refusal the engine keeps the rule
+ * and samples the "total=" counter every tick, logging one info line. */
+static void stall_trigger_setup(guard_rule_t *r)
+{
+    const char *res = guard_metric_stall_resource(r->metric);
+    const char *name = guard_metric_names[r->metric];
+    char rel[32], cmd[64];
+    unsigned long long threshold_us, window_us;
+    int fd, len;
+    ssize_t n;
+
+    if (r->stall_tried || !res)
+        return;
+    r->stall_tried = 1;
+    if (!proc_root_is_procfs()) {
+        guard_log("%s: proc root is not procfs; sampling total= every tick", name);
+        return;
+    }
+    snprintf(rel, sizeof rel, "pressure/%s", res);
+    fd = openat(proc_root_fd(), rel, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        guard_log("%s: cannot open /proc/pressure/%s (%s); sampling total= every tick",
+                  name, res, strerror(errno));
+        return;
+    }
+    threshold_us = (unsigned long long)(r->threshold * 1000.0 + .5);
+    window_us = (unsigned long long)(r->info.duration * 1e6 + .5);
+    len = snprintf(cmd, sizeof cmd, "%s %llu %llu\n",
+                   guard_metric_stall_full(r->metric) ? "full" : "some",
+                   threshold_us, window_us);
+    errno = 0;
+    n = len > 0 ? write(fd, cmd, (size_t)len) : -1;
+    if (n != len) {
+        int saved = errno;
+
+        close(fd);
+        guard_log("%s: kernel refused the PSI trigger%s%s; sampling total= every tick",
+                  name, saved ? ": " : "", saved ? strerror(saved) : "");
+        return;
+    }
+    r->stall_fd = fd;
+}
+
+/* Fire or re-arm one stall rule from the "total=" delta over its window. */
+static void stall_evaluate(guard_rule_t *r, int i, double now)
+{
+    const pressure_t *p = pressure_current(guard_metric_pressure(r->metric));
+    int full = guard_metric_stall_full(r->metric);
+    unsigned long long total, ref;
+    double cutoff, delta_ms;
+
+    /* Consume the POLLPRI event even if the main loop already saw it. */
+    stall_trigger_drain(r);
+    if (!p || !(full ? p->have_full : p->have_some)) {
+        r->info.state = GUARD_IDLE;
+        r->info.matched = 0;
+        r->sys_pending = r->sys_false = 0;
+        return;
+    }
+    total = full ? p->full_total : p->some_total;
+    stall_hist_push(r, now, total);
+    r->info.matched = 1;
+    cutoff = now - r->info.duration;
+    if (r->stall_n < 2 || !stall_ref(r, cutoff, &ref) || total < ref) {
+        r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
+        return;
+    }
+    delta_ms = (double)(total - ref) / 1000.0;
+    r->info.value = delta_ms;
+    if (!(delta_ms > r->threshold)) {
+        /* Re-arm like the other system rules: one full window (the duration)
+         * of false samples before it can fire again. */
+        if (!r->sys_false) { r->sys_false = 1; r->false_since = now; }
+        if (now - r->false_since + 1e-9 >= r->info.duration) {
+            if (r->sys_fired) {
+                char text[GUARD_TEXT_MAX + 16];
+
+                snprintf(text, sizeof text, "re-armed: %.240s", r->info.text);
+                guard_json_rule("rearmed", r, NULL, 0, 0, text);
+            }
+            r->sys_fired = 0;
+        }
+        r->info.state = r->sys_fired ? GUARD_FIRED : GUARD_ARMED;
+        return;
+    }
+    r->sys_false = 0;
+    if (r->sys_fired) {
+        r->info.state = GUARD_FIRED;
+        return;
+    }
+    r->info.since = now;
+    r->info.state = GUARD_ARMED;
+    const proc_t *target = NULL; double largest = -1;
+    if (r->largest >= 0) {
+        for (size_t k = 0; k < capacity; k++) {
+            sample_t *s = table + k;
+            if (!s->used || s->generation != generation || !(s->members & (UINT32_C(1) << i)) || !matches(r, &s->p)) continue;
+            double x = r->largest == GM_RSS ? (double)s->p.rss : s->cpu;
+            if (r->largest == GM_CPU && !s->have_cpu) continue;
+            if (x > largest) { largest = x; target = &s->p; }
+        }
+        if (!target) {
+            r->info.state = GUARD_IDLE;
+            return;
+        }
+    }
+    if (action(r, target, delta_ms)) {
+        r->sys_fired = 1;
+        r->info.state = GUARD_FIRED;
+        if (target) {
+            for (size_t k = 0; k < capacity; k++) if (&table[k].p == target && !table[k].ever) {
+                table[k].ever = ever_matched = 1;
+                alive_count++;
+            }
+        }
+    }
+}
+
 double guard_tick(double now)
 {
-    meminfo_t mem; double psi = NAN; int need_mem = 0, need_psi = 0, fullscan = 0;
-    uint32_t child_mask = 0; unsigned mem_fields = 0;
+    meminfo_t mem; int need_mem = 0, fullscan = 0;
+    int need_net = 0, need_cgroup = 0;
+    uint32_t child_mask = 0; unsigned mem_fields = 0, scan_need = 0;
     if (!nrules && !active_child()) { reap_helpers(); return 0; }
     if (!isfinite(now) || (next_tick && now + 1e-9 < next_tick)) return next_tick;
     next_tick = now + interval; generation++; reap_helpers();
     table_maybe_compact();
     memset(&mem, 0, sizeof mem);
+    tick_pressure_ready = 0;
     for (int i = 0; i < nrules; i++) {
         guard_rule_t *r = rules + i;
         if (r->exec_pid && waitpid(r->exec_pid, NULL, WNOHANG) == r->exec_pid) r->exec_pid = 0;
         r->info.matched = 0; r->info.value = 0; r->info.worst_pid = 0; r->info.since = 0;
         r->info.state = r->enabled ? GUARD_IDLE : GUARD_DISABLED;
         if (!r->enabled) continue;
-        if (r->selector == GS_NAME || r->selector == GS_USER || r->largest >= 0) fullscan = 1;
+        if (r->selector == GS_NAME || r->selector == GS_USER ||
+            r->selector == GS_CGROUP || r->largest >= 0) fullscan = 1;
         if (r->selector == GS_CHILDREN) child_mask |= UINT32_C(1) << i;
+        if (r->selector == GS_CGROUP) need_cgroup = 1;
+        if (r->metric == GM_NET) { need_net = 1; fullscan = 1; }
         if (r->metric == GM_MEM || r->metric == GM_MEMAVAIL || r->metric == GM_SWAP || (r->percent && r->metric == GM_RSS)) need_mem = 1;
-        if (r->metric == GM_PSI) need_psi = 1;
+        if (guard_metric_is_stall(r->metric)) stall_trigger_setup(r);
     }
     if (need_mem) mem_fields = memory_sample(&mem);
-    if (need_psi) {
-        char buf[4096], *s;
-        if (slurp_at(proc_root_fd(), "pressure/memory", buf, sizeof buf) > 0 && (s = strstr(buf, "some avg10=")))
-            if (sscanf(s, "some avg10=%lf", &psi) != 1 || !isfinite(psi) || psi < 0) psi = NAN;
-    }
+    if (need_cgroup) scan_need |= PROC_NEED_CGROUP;
+    if (need_net) scan_need |= PROC_NEED_NET;
     for (size_t k = 0; k < capacity; k++) table[k].members &= ~child_mask;
-    if (fullscan && (!next_scan || now + 1e-9 >= next_scan)) {
+    if (fullscan && (!next_scan || now + 1e-9 >= next_scan || need_net)) {
         int a, b, c, d;
         next_scan = now + 1;
         for (size_t k = 0; k < capacity; k++) {
-            for (int i = 0; i < nrules; i++) if (rules[i].selector == GS_NAME || rules[i].selector == GS_USER || rules[i].largest >= 0)
+            for (int i = 0; i < nrules; i++) if (rules[i].selector == GS_NAME || rules[i].selector == GS_USER ||
+                rules[i].selector == GS_CGROUP || rules[i].largest >= 0)
                 table[k].members &= ~(UINT32_C(1) << i);
         }
-        if (!scan_procs_ex(&scan, &a, &b, &c, &d, 0)) {
+        if (!scan_procs_ex(&scan, &a, &b, &c, &d, scan_need)) {
+            if (need_net) netproc_update(scan.items, scan.n, now);
             for (size_t k = 0; k < scan.n; k++) {
                 proc_t *p = scan.items + k; uint32_t mask = 0;
                 if (p->state == 'Z' || p->state == 'X') continue;
                 for (int i = 0; i < nrules; i++) if (rules[i].enabled && matches(rules + i, p)) mask |= UINT32_C(1) << i;
                 if (mask || p->pid == active_child()) {
-                    sample_t *s = sample(p, now); if (s) s->members |= mask;
+                    sample_t *s = sample(p, now);
+                    if (s) {
+                        s->members |= mask;
+                        if (need_net) {
+                            s->net_generation = generation;
+                            s->have_net = p->net_rx >= 0 && p->net_tx >= 0;
+                            s->net = s->have_net ? p->net_rx + p->net_tx : 0;
+                        }
+                    }
                 }
             }
         }
@@ -952,6 +1234,7 @@ double guard_tick(double now)
                 if (s->fds >= 0) v = s->fds;
                 break;
             case GM_IO: if (io_value(s, now)) v = s->io; break;
+            case GM_NET: if (s->have_net && s->net_generation == generation) v = s->net; break;
             }
             if (r->percent && r->metric == GM_RSS) threshold = mem.total ? threshold * (double)mem.total * 1024 / 100 : NAN;
             if (isfinite(v) && (!r->info.worst_pid || (r->op == GO_LT || r->op == GO_LE ? v < r->info.value : v > r->info.value))) {
@@ -964,9 +1247,15 @@ double guard_tick(double now)
     for (int i = 0; i < nrules; i++) {
         guard_rule_t *r = rules + i; double v = NAN, threshold = r->threshold;
         if (!r->enabled || r->selector != GS_SYSTEM) continue;
+        if (guard_metric_is_stall(r->metric)) { stall_evaluate(r, i, now); continue; }
         if (r->metric == GM_MEMAVAIL && (mem_fields & HAVE_AVAIL)) v = (double)mem.avail * 1024;
         if (r->metric == GM_SWAP && (mem_fields & (HAVE_SWAP_TOTAL | HAVE_SWAP_FREE)) == (HAVE_SWAP_TOTAL | HAVE_SWAP_FREE) && mem.swap_free <= mem.swap_total) v = (double)(mem.swap_total - mem.swap_free) * 1024;
-        if (r->metric == GM_PSI) v = psi;
+        if (r->metric == GM_PSI || r->metric == GM_PSI_MEM || r->metric == GM_PSI_CPU || r->metric == GM_PSI_IO) {
+            const pressure_t *p = pressure_current(guard_metric_pressure(r->metric));
+
+            if (p && p->have_some && isfinite(p->some10) && p->some10 >= 0)
+                v = p->some10;
+        }
         if (r->percent) {
             double total = r->metric == GM_SWAP ? mem.swap_total : mem.total;
             threshold = total > 0 ? threshold * total * 1024 / 100 : NAN;
@@ -1023,13 +1312,22 @@ double guard_tick(double now)
     return nrules || active_child() ? next_tick : 0;
 }
 
-/* 1.1 contract stubs (stall triggers), replaced by the implementation. */
 int guard_poll_fds(int *fds, int max)
 {
-    (void)fds; (void)max;
-    return 0;
+    int n = 0;
+
+    if (!fds || max <= 0)
+        return 0;
+    for (int i = 0; i < nrules && n < max; i++)
+        if (rules[i].enabled && rules[i].stall_fd >= 0)
+            fds[n++] = rules[i].stall_fd;
+    return n;
 }
 
 void guard_kick(void)
 {
+    /* A PSI trigger descriptor is ready: run the next tick at once. The
+     * stall decisions use the sampled total= counters, so a kick only
+     * shortens the latency; it can never fire before the window is seen. */
+    next_tick = 0;
 }

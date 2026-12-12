@@ -94,6 +94,8 @@ int ui_is_paused(void);
  */
 double ui_guard_due(void);
 int ui_guard_tick(double now);
+/* A guard PSI trigger is ready: tick as soon as the loop comes back. */
+void ui_guard_kick(void);
 
 /*
  * Monotonic time at which the screen changes by itself (a status message

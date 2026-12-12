@@ -90,12 +90,25 @@ static void parser_tests(void)
         "   pid:100   rss > 1024 for 0s -> notify  ", "pid:100 io >= 10/s -> notify",
         "pid:100 cpu >= .5% for 1.5s -> notify", "pid:100 io > 1T/s for 0ms -> notify",
         "system swap > 1K -> stop largest cpu of user:1234", "name:stress$ rss < 1 -> notify",
-        "name:^stress rss > 0 -> notify", "name:foo>bar rss > 0 -> notify", "user:1234 fds > 0 -> notify", "system memavail > 0 -> exec \"true\""
+        "name:^stress rss > 0 -> notify", "name:foo>bar rss > 0 -> notify", "user:1234 fds > 0 -> notify", "system memavail > 0 -> exec \"true\"",
+        "cgroup:/test.slice rss > 1G -> term", "cgroup:test.slice rss > 0 -> notify",
+        "pid:100 net > 1M/s -> notify", "name:stress net > 100K -> notify", "pid:100 net >= 0 -> stop",
+        "system psi.cpu > 10 -> notify", "system psi.mem >= 0 -> notify", "system psi.io > 5 -> exec \"true\"",
+        "system stall.cpu > 150ms -> notify", "system stall.mem > 150ms in 2s -> kill largest rss",
+        "system stall.io.full > 100us in 500ms -> notify", "system stall.io > 0ms in 1.5s -> notify",
+        "system stall.mem.full > 1ms in 10s -> stop largest cpu of user:1234"
     };
     static const char *invalid[] = {
         "", "  ", "garbage", "pid:0 cpu > 0 -> term", "pid:-1 cpu > 0 -> term", "pid:999999999999 cpu > 0 -> term",
         "pid:x cpu > 0 -> term", "name: cpu > 0 -> term", "name:^$ cpu > 0 -> term", "user:___mtop_no_user___ rss > 0 -> term",
-        "cgroup:x rss > 1G -> term", "system cpu > 1 -> notify", "pid:100 psi > 0 -> notify",
+        "cgroup: rss > 1G -> term", "system cpu > 1 -> notify", "pid:100 psi > 0 -> notify",
+        "system net > 1 -> notify", "pid:100 net > 1% -> notify", "pid:100 psi.cpu > 1 -> notify",
+        "system psi.cpu > 1% -> notify", "system stall.cpu < 150ms -> notify",
+        "system stall.cpu >= 150ms -> notify", "system stall.cpu > 150 -> notify",
+        "system stall.cpu > 150s -> notify", "system stall.cpu > 150ms in 100ms -> notify",
+        "system stall.cpu > 150ms in 11s -> notify", "system stall.cpu > 150ms in 1m -> notify",
+        "system stall.cpu > 150ms for 1s -> notify", "system stall.cpu > 150ms in 1s for 2s -> notify",
+        "pid:100 stall.cpu > 150ms -> notify", "system stall.cpu.full > 1ms -> notify",
         "pid:100 unknown > 0 -> term", "pid:100 rss == 1G -> term", "pid:100 rss != 1G -> term",
         "pid:100 rss > -1 -> term", "pid:100 rss > nan -> term", "pid:100 rss > 1e999 -> term",
         "pid:100 rss > 1GB -> term", "pid:100 cpu > 1M -> term", "pid:100 fds > 1% -> term",
@@ -125,6 +138,12 @@ static void parser_tests(void)
     check(guard_check("pid:100 rss = 1 -> notify", err, sizeof err) < 0 && strstr(err, "column 13:"), "exact error column");
     check(!guard_parse("pid:100 io > 1.5M/s for 250ms -> notify", &r, err, sizeof err) && r.threshold == 1572864 && r.info.duration == .25, "binary units and ms");
     check(!guard_parse("pid:100 rss > 1T for 2m -> notify", &r, err, sizeof err) && r.threshold == 1099511627776.0 && r.info.duration == 120, "T and minutes");
+    check(!guard_parse("system stall.mem > 150ms in 2s -> notify", &r, err, sizeof err) &&
+          r.threshold == 150 && r.info.duration == 2 && !strcmp(r.info.unit, "ms"), "stall ms threshold and window");
+    check(!guard_parse("system stall.io > 100us in 500ms -> notify", &r, err, sizeof err) &&
+          r.threshold == .1 && r.info.duration == .5, "stall us threshold converted to ms");
+    check(!guard_parse("system stall.cpu > 150ms -> notify", &r, err, sizeof err) &&
+          !strcmp(r.info.text, "system stall.cpu > 150ms in 1s -> notify"), "stall default window is 1s");
 }
 static void engine_tests(void)
 {
@@ -204,7 +223,17 @@ static void engine_tests(void)
 
     reset(); add("system memavail < 700M -> kill largest rss of user:1234");
     guard_tick(0); check(hits == 1 && lastpid != 1 && lastpid != 102 && lastsig == SIGKILL, "largest target respects protections and user");
-    reset(); add("system psi >= 0 -> notify"); guard_tick(0); check(info(0).state == GUARD_IDLE, "missing fixture PSI stays idle");
+    reset();
+    {
+        char savedp[8192], pp[8192];
+
+        snprintf(savedp, sizeof savedp, "%s/pressure/memory.saved", root);
+        snprintf(pp, sizeof pp, "%s/pressure/memory", root);
+        assert(!rename(pp, savedp));
+        add("system psi >= 0 -> notify"); guard_tick(0);
+        check(info(0).state == GUARD_IDLE, "missing fixture PSI stays idle");
+        assert(!rename(savedp, pp));
+    }
 
     reset(); add("pid:101 rss > 1M -> term"); guard_set_enabled(0, 0); guard_tick(0);
     check(!hits && info(0).state == GUARD_DISABLED, "disabled rules do not act");
@@ -276,6 +305,118 @@ static void extra_engine_tests(void)
     check(access(path, F_OK) < 0 && info(0).fired == 1, "dry exec never starts shell");
     (void)err;
 }
+static int log_has(const char *needle)
+{
+    for (int i = 0; i < guard_log_count(); i++)
+        if (strstr(guard_log_line(i), needle))
+            return 1;
+    return 0;
+}
+
+/* 1.1: cgroup:, per-process net, psi.*, stall triggers and guard_kick(). */
+static void new_metric_tests(void)
+{
+    int fds[4];
+
+    /* cgroup: every process in the path or below it. */
+    reset(); add("cgroup:/test.slice rss > 1M -> term");
+    guard_tick(0);
+    check(hits == 1 && lastpid == 101 && info(0).matched == 1, "cgroup matches at or below the path");
+    reset(); add("cgroup:/other.slice rss > 1M -> notify"); guard_tick(0);
+    check(info(0).fired == 1 && info(0).worst_pid == 102, "cgroup selects another subtree");
+    reset(); add("cgroup:/test rss > 1M -> term"); guard_tick(0);
+    check(!hits && info(0).matched == 0, "cgroup path respects component boundaries");
+    reset(); add("cgroup:worker.scope rss > 1M -> notify"); guard_tick(0);
+    check(info(0).fired == 1, "short cgroup path uses the display form");
+
+    /* net is -1 (unknown) under a fixture root: it never satisfies a rule. */
+    reset(); add("pid:101 net > 0 -> term"); guard_tick(0); guard_tick(1);
+    check(!hits && info(0).state != GUARD_FIRED && !strcmp(info(0).unit, "B/s"),
+          "unknown net never fires");
+
+    /* psi.cpu, psi.mem, psi.io and psi (alias of psi.mem). */
+    reset(); write_file("pressure/cpu",
+                        "some avg10=7.25 avg60=1.00 avg300=0.50 total=1000000\n"
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    add("system psi.cpu > 5 -> notify"); guard_tick(0);
+    check(info(0).fired == 1 && info(0).value == 7.25, "psi.cpu reads the some avg10");
+    reset(); write_file("pressure/memory",
+                        "some avg10=4.50 avg60=2.00 avg300=1.00 total=2000000\n"
+                        "full avg10=1.50 avg60=0.50 avg300=0.25 total=1000000\n");
+    add("system psi.mem > 4 -> notify"); guard_tick(0);
+    check(info(0).fired == 1 && info(0).value == 4.5, "psi.mem reads memory some avg10");
+    reset(); write_file("pressure/memory",
+                        "some avg10=4.50 avg60=2.00 avg300=1.00 total=2000000\n"
+                        "full avg10=1.50 avg60=0.50 avg300=0.25 total=1000000\n");
+    add("system psi > 4 -> notify"); guard_tick(0);
+    check(info(0).fired == 1, "psi is an alias of psi.mem");
+    reset(); write_file("pressure/io",
+                        "some avg10=3.25 avg60=1.50 avg300=0.75 total=3000000\n"
+                        "full avg10=2.00 avg60=1.00 avg300=0.50 total=1500000\n");
+    add("system psi.io > 3 -> notify"); guard_tick(0);
+    check(info(0).fired == 1 && info(0).value == 3.25, "psi.io reads io some avg10");
+
+    /* stall.* fallback: total= sampled every tick, window delta in ms. */
+    reset(); write_file("pressure/memory",
+                        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    add("system stall.mem > 150ms in 1s -> notify");
+    guard_tick(0);
+    check(info(0).state == GUARD_ARMED && info(0).fired == 0, "stall waits for a full window");
+    check(log_has("sampling total="), "fallback writes one info line");
+    check(guard_poll_fds(fds, 4) == 0, "fixture root registers no kernel trigger");
+    write_file("pressure/memory",
+               "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\n"
+               "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    guard_tick(1);
+    check(info(0).fired == 1 && info(0).value > 900 && info(0).value < 1100,
+          "stall fires when the window delta passes the threshold");
+    guard_tick(2);
+    check(info(0).fired == 1 && info(0).state == GUARD_FIRED,
+          "one quiet sample does not re-arm yet");
+    guard_tick(3);
+    check(info(0).fired == 1 && info(0).state == GUARD_ARMED,
+          "stall re-arms after one full quiet window");
+    write_file("pressure/memory",
+               "some avg10=0.00 avg60=0.00 avg300=0.00 total=2000000\n"
+               "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    guard_tick(4);
+    check(info(0).fired == 2, "stall fires again after re-arming");
+
+    /* .full uses the full line; a us threshold is converted. */
+    reset(); write_file("pressure/memory",
+                        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    add("system stall.mem.full > 150ms in 1s -> notify");
+    guard_tick(0);
+    write_file("pressure/memory",
+               "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+               "full avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\n");
+    guard_tick(1);
+    check(info(0).fired == 1, "stall.mem.full reads the full counter");
+    reset(); write_file("pressure/io",
+                        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+                        "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    add("system stall.io > 100us in 500ms -> notify");
+    guard_tick(0);
+    write_file("pressure/io",
+               "some avg10=0.00 avg60=0.00 avg300=0.00 total=100000\n"
+               "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    guard_tick(.5);
+    check(info(0).fired == 1 && info(0).value > 90 && info(0).value < 110,
+          "stall.io us threshold and 500ms window");
+
+    /* guard_kick() runs a tick that is not due yet. */
+    reset(); guard_set_interval(10); add("pid:101 rss > 3M -> notify");
+    guard_tick(10);
+    process(101, 100, "Stress-worker", 0, 1010, 10, 1024);
+    guard_tick(10.5);
+    check(info(0).fired == 0, "the interval suppresses an early tick");
+    guard_kick();
+    guard_tick(10.5);
+    check(info(0).fired == 1, "guard_kick runs the tick at once");
+}
+
 static void json_log_tests(void)
 {
     char buf[16384];
@@ -548,7 +689,7 @@ int main(int argc, char **argv)
     char *dir = mkdtemp(template); assert(dir); snprintf(root, sizeof root, "%s", dir);
     snprintf(cmd, sizeof cmd, "cp -R tests/fixtures/guard/. %s", root); assert(system(cmd) == 0);
     setenv("XDG_RUNTIME_DIR", root, 1);
-    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); spawn_tests(); json_log_tests(); growth_tests(); detach_tests(); remote_keep_tests(); guard_free();
+    proc_root_set(root); guard_init(); parser_tests(); engine_tests(); extra_engine_tests(); new_metric_tests(); spawn_tests(); json_log_tests(); growth_tests(); detach_tests(); remote_keep_tests(); guard_free();
     snprintf(cmd, sizeof cmd, "rm -rf %s", root); assert(system(cmd) == 0);
     printf("guard: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
