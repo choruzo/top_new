@@ -13,7 +13,7 @@ also has a **rule guard** that can notify, stop or kill processes that cross
 a limit, meant for bounded tests ("if my test uses more than 2 GB for 5 s,
 terminate it").
 
-![Default view](docs/screenshots/normal.png)
+![mtop demo: tree, filter, detail, setup, server layout and a guard rule stopping a test](docs/demo.gif)
 
 | | |
 |---|---|

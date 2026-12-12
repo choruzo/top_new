@@ -11,6 +11,11 @@ propio binario, no una copia del de procps.
 
 ## Capturas
 
+![Demostración: árbol, filtro, detalle, configuración, distribución server y una regla que para una prueba](docs/demo.gif)
+
+El GIF se graba con `scripts/demo/record.sh` dentro de un contenedor Debian
+desechable, así que solo muestra procesos de ejemplo.
+
 Vista por defecto: núcleos, memoria por proceso y lista de procesos.
 
 ![Vista por defecto](docs/screenshots/normal.png)

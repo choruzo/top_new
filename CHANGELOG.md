@@ -3,6 +3,13 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+### Añadido
+
+- GIF de demostración en el README, grabado con `scripts/demo/record.sh` en
+  un contenedor desechable.
+
 ## 1.0.1 — 2026-12-12
 
 ### Añadido
