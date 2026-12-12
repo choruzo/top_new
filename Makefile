@@ -109,9 +109,9 @@ $(UNIT_DIR)/test_sigtab: tests/unit/test_sigtab.c src/sigtab.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sigtab.c src/sigtab.c
 
-$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/sysinfo.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c
 
 $(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -149,9 +149,9 @@ test: $(TESTBIN) $(UNIT_BINS) $(UNIT_DIR)/guard_hog
 	@BIN="$(TESTBIN)" GUARD_HOG="$(UNIT_DIR)/guard_hog" sh tests/guard.sh
 	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
 
-build/bench_guard: tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+build/bench_guard: tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/sysinfo.c
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c
 
 bench-guard: build/bench_guard
 	./build/bench_guard

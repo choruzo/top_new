@@ -11,6 +11,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *const guard_metric_names[GM_METRIC_COUNT] = {
+    "cpu", "rss", "mem", "threads", "fds", "io", "net",
+    "memavail", "swap", "psi", "psi.cpu", "psi.mem", "psi.io",
+    "stall.cpu", "stall.mem", "stall.io", "stall.mem.full", "stall.io.full"
+};
+
+int guard_metric_is_stall(int metric)
+{
+    return metric >= GM_STALL_CPU;
+}
+
+int guard_metric_stall_full(int metric)
+{
+    return metric == GM_STALL_MEM_FULL || metric == GM_STALL_IO_FULL;
+}
+
+/* /proc/pressure/<resource> for the metric, NULL when it is not a stall. */
+const char *guard_metric_stall_resource(int metric)
+{
+    switch (metric) {
+    case GM_STALL_CPU: return "cpu";
+    case GM_STALL_MEM: case GM_STALL_MEM_FULL: return "memory";
+    case GM_STALL_IO: case GM_STALL_IO_FULL: return "io";
+    default: return NULL;
+    }
+}
+
+/* Pressure file index used by PSI and stall metrics. */
+int guard_metric_pressure(int metric)
+{
+    switch (metric) {
+    case GM_STALL_CPU: case GM_PSI_CPU: return 0;
+    case GM_PSI: case GM_PSI_MEM:
+    case GM_STALL_MEM: case GM_STALL_MEM_FULL: return 1;
+    case GM_PSI_IO: case GM_STALL_IO: case GM_STALL_IO_FULL: return 2;
+    default: return -1;
+    }
+}
+
 typedef struct { const char *text, *p; char *err; size_t cap; } parser_t;
 static void blank(parser_t *p) { while (isspace((unsigned char)*p->p)) p->p++; }
 static int fail(parser_t *p, const char *msg)
@@ -78,15 +117,14 @@ static int append(char *dst, size_t cap, const char *fmt, ...)
 }
 int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
 {
-    static const char *metrics[] = {"cpu", "rss", "mem", "threads", "fds", "io", "memavail", "swap", "psi"};
     static const char *ops[] = {">", "<", ">=", "<="};
     static const char *actions[] = {"notify", "stop", "cont", "term", "kill", "exec"};
     parser_t p = { text ? text : "", text ? text : "", err, n };
     char sel[GUARD_TEXT_MAX], token[GUARD_TEXT_MAX], suffix[8] = "";
-    const char *start;
+    const char *start, *opstart;
     double original;
-    int i, bad = 0;
-    memset(r, 0, sizeof *r); r->largest = -1; r->enabled = 1;
+    int i, stall, bad = 0;
+    memset(r, 0, sizeof *r); r->largest = -1; r->enabled = 1; r->stall_fd = -1;
     if (n) err[0] = 0;
     if (strlen(p.text) >= GUARD_TEXT_MAX) return fail(&p, "rule is too long (maximum 255 bytes)");
     blank(&p); start = p.p;
@@ -107,41 +145,68 @@ int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
     } else if (!strncmp(sel, "user:", 5)) {
         r->selector = GS_USER;
         if (user_lookup(sel + 5, &r->uid)) return fail(&p, "unknown user or invalid UID");
+    } else if (!strncmp(sel, "cgroup:", 7)) {
+        if (!sel[7]) return fail(&p, "cgroup path must not be empty");
+        r->selector = GS_CGROUP; strcpy(r->name, sel + 7);
     } else if (!strcmp(sel, "system")) r->selector = GS_SYSTEM;
-    else { p.p = start; return fail(&p, "expected pid:, name:, user:, children-of: or system"); }
+    else { p.p = start; return fail(&p, "expected pid:, name:, user:, children-of:, cgroup: or system"); }
     p.p = start + strlen(sel);
     blank(&p); start = p.p;
     if (word(&p, token, sizeof token)) return -1;
-    for (i = 0; i < 9 && strcmp(token, metrics[i]); i++) {}
-    if (i == 9) { p.p = start; return fail(&p, "unknown metric"); }
+    for (i = 0; i < GM_METRIC_COUNT && strcmp(token, guard_metric_names[i]); i++) {}
+    if (i == GM_METRIC_COUNT) { p.p = start; return fail(&p, "unknown metric"); }
     r->metric = i;
+    stall = guard_metric_is_stall(i);
     if ((r->selector == GS_SYSTEM) != (i >= GM_MEMAVAIL)) {
         p.p = start; return fail(&p, "metric does not belong to this selector");
     }
-    blank(&p);
+    blank(&p); opstart = p.p;
     if (*p.p != '>' && *p.p != '<') return fail(&p, "expected >, <, >= or <=");
     r->op = *p.p++ == '>' ? GO_GT : GO_LT;
     if (*p.p == '=') { r->op += 2; p.p++; }
+    if (stall && r->op != GO_GT) {
+        p.p = opstart;
+        return fail(&p, "stall triggers support only '>'");
+    }
     if (number(&p, &r->threshold)) return -1;
     original = r->threshold;
-    if (*p.p == '%') {
+    if (stall) {
+        /* Threshold is stall time inside the window, in ms or us. It is
+         * stored in ms so the UI and the log say "150ms". */
+        if (!strncmp(p.p, "ms", 2)) { strcpy(suffix, "ms"); p.p += 2; }
+        else if (!strncmp(p.p, "us", 2)) { r->threshold /= 1000; strcpy(suffix, "us"); p.p += 2; }
+        else return fail(&p, "stall threshold must end in ms or us");
+        r->info.duration = 1;      /* default window, "in 1s" */
+    } else if (*p.p == '%') {
         if (!(i == GM_CPU || i == GM_MEM || i == GM_RSS || i == GM_MEMAVAIL || i == GM_SWAP))
             return fail(&p, "percent unit is not valid for this metric");
         r->percent = 1; strcpy(suffix, "%"); p.p++;
     } else if (strchr("KMGT", *p.p) && *p.p) {
         int power = *p.p == 'K' ? 1 : *p.p == 'M' ? 2 : *p.p == 'G' ? 3 : 4;
-        if (!(i == GM_RSS || i == GM_MEMAVAIL || i == GM_SWAP || i == GM_IO))
+        if (!(i == GM_RSS || i == GM_MEMAVAIL || i == GM_SWAP || i == GM_IO || i == GM_NET))
             return fail(&p, "byte unit is not valid for this metric");
         suffix[0] = *p.p++; suffix[1] = 0;
         for (int k = 0; k < power; k++) r->threshold *= 1024;
     }
-    if (!strncmp(p.p, "/s", 2)) {
-        if (i != GM_IO) return fail(&p, "/s is only valid for io");
+    if (!stall && !strncmp(p.p, "/s", 2)) {
+        if (i != GM_IO && i != GM_NET) return fail(&p, "/s is only valid for io or net");
         strcat(suffix, "/s"); p.p += 2;
     }
     if (!isfinite(r->threshold)) return fail(&p, "threshold overflow");
     blank(&p);
-    if (!strncmp(p.p, "for", 3) && isspace((unsigned char)p.p[3])) {
+    if (stall) {
+        if (!strncmp(p.p, "for", 3) && isspace((unsigned char)p.p[3]))
+            return fail(&p, "stall triggers use 'in WINDOW', not 'for'");
+        if (!strncmp(p.p, "in", 2) && isspace((unsigned char)p.p[2])) {
+            p.p += 2;
+            if (duration(&p, &r->info.duration)) return -1;
+            if (r->info.duration < .5 - 1e-9 || r->info.duration > 10 + 1e-9)
+                return fail(&p, "stall window must be between 500ms and 10s");
+        }
+        blank(&p);
+        if (!strncmp(p.p, "for", 3) && isspace((unsigned char)p.p[3]))
+            return fail(&p, "stall triggers use 'in WINDOW', not 'for'");
+    } else if (!strncmp(p.p, "for", 3) && isspace((unsigned char)p.p[3])) {
         p.p += 3; if (duration(&p, &r->info.duration)) return -1;
     }
     blank(&p);
@@ -193,11 +258,25 @@ int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
         if (*q == '\n' || *q == '\r' || ((unsigned char)*q < 32 && *q != '\t'))
             return fail(&p, "rule must be a single line");
     r->info.state = GUARD_IDLE;
-    strcpy(r->info.unit, (r->metric == GM_CPU || r->metric == GM_MEM || r->metric == GM_PSI) ? "%" :
-                        r->metric == GM_IO ? "B/s" :
-                        (r->metric == GM_RSS || r->metric == GM_MEMAVAIL || r->metric == GM_SWAP) ? "B" : "");
-    bad |= append(r->info.text, sizeof r->info.text, "%s %s %s %.12g%s for %.12gs -> %s",
-                  sel, metrics[r->metric], ops[r->op], original, suffix, r->info.duration, actions[r->action]);
+    if (r->metric == GM_CPU || r->metric == GM_MEM || r->metric == GM_PSI ||
+        r->metric == GM_PSI_CPU || r->metric == GM_PSI_MEM || r->metric == GM_PSI_IO)
+        strcpy(r->info.unit, "%");
+    else if (r->metric == GM_IO || r->metric == GM_NET)
+        strcpy(r->info.unit, "B/s");
+    else if (r->metric == GM_RSS || r->metric == GM_MEMAVAIL || r->metric == GM_SWAP)
+        strcpy(r->info.unit, "B");
+    else if (stall)
+        strcpy(r->info.unit, "ms");
+    else
+        r->info.unit[0] = 0;
+    if (stall)
+        bad |= append(r->info.text, sizeof r->info.text, "%s %s %s %.12g%s in %.12gs -> %s",
+                      sel, guard_metric_names[r->metric], ops[r->op], original, suffix,
+                      r->info.duration, actions[r->action]);
+    else
+        bad |= append(r->info.text, sizeof r->info.text, "%s %s %s %.12g%s for %.12gs -> %s",
+                      sel, guard_metric_names[r->metric], ops[r->op], original, suffix,
+                      r->info.duration, actions[r->action]);
     if (r->has_escalation) bad |= append(r->info.text, sizeof r->info.text, ", kill after %.12gs", r->escalate);
     if (r->action == GA_EXEC) {
         bad |= append(r->info.text, sizeof r->info.text, " \"");
@@ -208,7 +287,7 @@ int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
         bad |= append(r->info.text, sizeof r->info.text, "\"");
     }
     if (r->largest >= 0) {
-        bad |= append(r->info.text, sizeof r->info.text, " largest %s", metrics[r->largest]);
+        bad |= append(r->info.text, sizeof r->info.text, " largest %s", guard_metric_names[r->largest]);
         if (r->target_user) bad |= append(r->info.text, sizeof r->info.text, " of user:%u", (unsigned)r->target_uid);
     }
     if (bad) return fail(&p, "normalised rule exceeds 255 bytes");

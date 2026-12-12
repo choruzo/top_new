@@ -2134,6 +2134,12 @@ double ui_guard_due(void)
     return g_guard_next > 0.0 ? g_guard_next : 1e-9;
 }
 
+void ui_guard_kick(void)
+{
+    /* Zero means "due now" for ui_guard_due(). */
+    g_guard_next = 0.0;
+}
+
 /* "HH:MM:SS text" -> "text" (the status line has no room for the time). */
 static const char *no_time(const char *line)
 {
