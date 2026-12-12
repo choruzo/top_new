@@ -53,3 +53,17 @@ if wait "$watched" 2>/dev/null; then echo 'FAIL memory workload survived guard' 
 watched=
 grep -E 'term .* rss .* for 0.1s' "$scratch/log" >/dev/null
 printf 'ok   bounded memory workload terminated by rss\n'
+
+# --guard-log must not follow a symlink (and must not inherit the umask).
+: >"$scratch/log-real"
+ln -s log-real "$scratch/log-link"
+set +e
+"$BIN" --guard --rule 'name:___no_match___ rss > 1G -> notify' --ttl 1 \
+    --guard-log "$scratch/log-link" >"$scratch/out" 2>"$scratch/log"
+status=$?
+set -e
+[ "$status" -eq 2 ]
+grep -i 'symbolic link' "$scratch/log" >/dev/null
+[ -L "$scratch/log-link" ]
+[ ! -s "$scratch/log-real" ]
+printf 'ok   guard log refuses to follow a symlink\n'

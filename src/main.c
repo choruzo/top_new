@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
 #include <stdio.h>
@@ -595,12 +596,30 @@ int main(int argc, char **argv)
             return 2;
     }
     if (guard_log_path) {
-        guard_log = strcmp(guard_log_path, "-") == 0
-                        ? stdout : fopen(guard_log_path, "a");
-        if (!guard_log) {
-            fprintf(stderr, "mtop: --guard-log: %s: %s\n", guard_log_path,
-                    strerror(errno));
-            return 2;
+        if (strcmp(guard_log_path, "-") == 0) {
+            guard_log = stdout;
+        } else {
+            int lfd = open(guard_log_path,
+                           O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW |
+                               O_CLOEXEC, 0600);
+
+            if (lfd < 0) {
+                if (errno == ELOOP)
+                    fprintf(stderr,
+                            "mtop: --guard-log: %s: is a symbolic link "
+                            "(refusing to follow it)\n", guard_log_path);
+                else
+                    fprintf(stderr, "mtop: --guard-log: %s: %s\n",
+                            guard_log_path, strerror(errno));
+                return 2;
+            }
+            guard_log = fdopen(lfd, "a");
+            if (!guard_log) {
+                fprintf(stderr, "mtop: --guard-log: %s: %s\n",
+                        guard_log_path, strerror(errno));
+                close(lfd);
+                return 2;
+            }
         }
         guard_set_json_log(guard_log);
     }
