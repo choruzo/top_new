@@ -1096,11 +1096,11 @@ mtop --guard --rule 'system memavail < 300M for 2s -> term largest rss of user:1
 
 | Elemento | Valores |
 |---|---|
-| Selector | `pid:N`, `name:STR`, `user:NOMBRE` o UID, `children-of:N`, `system` |
-| Métrica de proceso | `cpu`, `rss`, `mem`, `threads`, `fds`, `io` |
-| Métrica global (`system`) | `memavail`, `swap` usado, `psi` de memoria (`some avg10`) |
+| Selector | `pid:N`, `name:STR`, `user:NOMBRE` o UID, `children-of:N`, `cgroup:RUTA` (procesos en esa ruta o debajo, como el filtro de cgroup), `system` |
+| Métrica de proceso | `cpu`, `rss`, `mem`, `threads`, `fds`, `io`, `net` (TCP rx + tx, bytes/s; desconocido si no se puede leer) |
+| Métrica global (`system`) | `memavail`, `swap` usado, `psi` de memoria (`some avg10`), `psi.cpu`, `psi.mem` (alias de `psi`), `psi.io` y los disparadores `stall.*` |
 | Operador | `>`, `<`, `>=`, `<=` |
-| Umbral | Número; `K`, `M`, `G`, `T` son potencias de 1024; `io` acepta `/s` |
+| Umbral | Número; `K`, `M`, `G`, `T` son potencias de 1024; `io` y `net` aceptan `/s` |
 | Porcentaje | `cpu` (100 % = un núcleo), `mem` (% RAM); en `rss`/`memavail`, `%` de MemTotal; en `swap`, `%` de SwapTotal |
 | Duración | `5s`, `500ms`, `1m`; sin `for`, se evalúa desde la primera muestra válida |
 | Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"` |
@@ -1111,9 +1111,26 @@ mtop --guard --rule 'system memavail < 300M for 2s -> term largest rss of user:1
 los descendientes actuales y los redescubre en cada tick. Nombre y usuario
 redescubren nuevos procesos como máximo cada segundo, mientras que los
 conocidos se muestrean al intervalo del vigilante (250 ms por defecto,
-configurable entre 0,05 y 60 s). CPU e I/O necesitan una muestra anterior
-propia. Sin acceso a una métrica, la regla no actúa sobre ese proceso.
-El selector de cgroup y los disparadores PSI por eventos quedan aplazados.
+configurable entre 0,05 y 60 s). CPU, I/O y `net` necesitan una muestra anterior
+propia. Sin acceso a una métrica, la regla no actúa sobre ese proceso: `net`
+vale `-1` (por ejemplo, sockets de otro usuario sin raíz, sin netlink o con
+una raíz de pruebas) y nunca cumple la condición.
+
+Los disparadores de atasco son reglas `system` con una sintaxis distinta:
+
+```text
+system stall.mem > 150ms [in 1s] -> kill largest rss
+```
+
+`stall.cpu`, `stall.mem`, `stall.io` y las variantes `.full`
+(`stall.mem.full`, `stall.io.full`) usan tiempo de atasco en `ms` o `us`; la
+ventana tras `in` va de 500 ms a 10 s (1 s por defecto), solo se acepta `>` y
+no se usa `for`. mtop registra un disparador PSI del kernel para reaccionar
+dentro de la ventana; si el kernel lo rechaza (sin PSI, sin disparadores para
+usuarios sin privilegios, una ventana que no sea múltiplo de 2 s o una raíz
+`--proc-root` que no sea procfs), muestrea el contador `total=` en cada tick
+con el mismo umbral y ventana y escribe una línea informativa. La regla se
+rearma tras una ventana completa por debajo del umbral.
 
 La condición debe cumplirse en **todas** las muestras durante la duración
 indicada: una muestra falsa reinicia la espera. Una regla de proceso solo

@@ -224,15 +224,37 @@ selector metric operator threshold [for duration] \-> action
 .fi
 .PP
 Selectors: pid:N; name:STR (case-insensitive substring, optionally anchored
-with ^ and/or $); user:NAME or user:UID; children-of:N; system.
+with ^ and/or $); user:NAME or user:UID; children-of:N; cgroup:PATH (every
+process in PATH or below it, with the same matching as the cgroup view
+filter); system.
 Process metrics: cpu (100% per core), rss (bytes), mem (percent RAM),
-threads, fds, io (read plus written bytes per second).
-System metrics: memavail, swap (used), psi (memory some avg10).
+threads, fds, io (read plus written bytes per second), net (TCP received
+plus sent bytes per second; unknown and never firing when it cannot be read).
+System metrics: memavail, swap (used), psi (memory some avg10), psi.cpu,
+psi.mem (an alias of psi), psi.io.
 Operators: >, <, >=, <=.
 .PP
 Thresholds are numbers with optional %, K, M, G or T suffixes.
 Byte units use powers of 1024. Percentages on rss/memavail refer to total
-RAM and on swap to total swap. io may have a /s suffix.
+RAM and on swap to total swap. io and net may have a /s suffix.
+.PP
+Stall triggers are system rules with their own syntax:
+.PP
+.nf
+system stall.mem > 150ms [in 1s] \-> kill largest rss
+.fi
+.PP
+The metric is stall.cpu, stall.mem, stall.io, stall.mem.full or
+stall.io.full. The threshold is stall time in ms or us, the optional window
+after "in" is 500ms to 10s (1s by default), only ">" is accepted and "for"
+is not used. mtop registers a kernel PSI trigger (writes
+some 150000 1000000 to /proc/pressure/memory and polls it for POLLPRI), so
+the rule reacts within the window instead of at the next sample. When the
+kernel refuses it (no PSI, no unprivileged triggers, a window that is not a
+multiple of 2s, or a non-procfs \-\-proc\-root) the engine samples the
+"total=" counter every tick with the same threshold and window and logs one
+info line; the behaviour is otherwise identical. A stall rule re-arms after
+a full window below the threshold.
 Durations use s, ms or m; the default is 0s (first matching sample).
 The condition must hold on every sample for the whole duration; a sample
 that fails it resets the timer.
