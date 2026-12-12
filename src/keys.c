@@ -19,7 +19,7 @@ static const char S_PROC[]    = "Process actions (all marked ones if any)";
 static const char S_TREE[]    = "Tree view";
 static const char S_GUARD[]   = "Guard rules";
 static const char S_DETAIL[]  = "Process detail";
-static const char S_SYSP[]    = "System panels (disk net temp cgroups graph)";
+static const char S_SYSP[]    = "System panels (disk net temp cgroups graph gpu)";
 static const char S_FORM[]    = "While typing a rule or a ttl";
 static const char S_EDIT[]    = "While typing a filter";
 static const char S_MENU[]    = "In menus";
@@ -29,6 +29,7 @@ static const char S_SLAYOUT[] = "Setup: Layout tab";
 static const char S_SCOLS[]   = "Setup: Columns tab";
 static const char S_SCOLORS[] = "Setup: Colors tab";
 static const char S_SGEN[]    = "Setup: General tab";
+static const char S_SPROF[]   = "Setup: Profiles tab (guard rules never change)";
 static const char S_SLIST[]   = "Setup: choosing a panel, metric or size";
 static const char S_SCOLOR[]  = "Setup: editing the colours of a role";
 
@@ -45,6 +46,7 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_SUSPEND,     { CTRL('z') },                          S_GENERAL, "Ctrl-Z",         "Suspend (type fg in the shell to come back)",      NULL,    NULL,       0 },
     { KCTX_LIST, A_SETUP,       { 'S', KEY_F(2) },                      S_GENERAL, "S F2",           "Setup: layout, columns, colours, options",         "S",     "setup",    6 },
     { KCTX_LIST, A_SAVE,        { 'W' },                                S_GENERAL, "W",              "Save the settings changed here into mtoprc",       NULL,    NULL,       0 },
+    { KCTX_LIST, A_PROFILE,     { 'p' },                                S_GENERAL, "p",              "Switch profile: look only, guard rules stay",      "p",     "profile",  12 },
     { KCTX_LIST, A_GROW,        { KEY_ALT_UP, KEY_ALT_DOWN, KEY_ALT_LEFT, KEY_ALT_RIGHT }, S_GENERAL, "Alt+arrows", "Resize the focused panel (Down Right: bigger)", NULL, NULL,      0 },
 
     { KCTX_LIST, A_PANEL,       { KEY_UP, KEY_DOWN, 'k', 'j' },         S_LIST,    "Up Down k j",    "Move the selection",                               NULL,    NULL,       0 },
@@ -145,9 +147,10 @@ static const keybind_t TABLE[] = {
 
     { KCTX_SETUP, A_S_CLOSE,    { KEY_ESC, 'q', 'S', KEY_F(2) },        S_SETUP,   "Esc q S F2",     "Close the setup screen (changes stay)",            "Esc",   "close",    1 },
     { KCTX_SETUP, A_SAVE,       { 'W' },                                S_SETUP,   "W",              "Save the settings changed into mtoprc",            "W",     "save",     1 },
-    { KCTX_SETUP, A_S_TAB_NEXT, { '\t' },                               S_SETUP,   "Tab Shift-Tab",  "Next / previous tab (also 1 2 3 4)",               "Tab",   "tab",      2 },
+    { KCTX_SETUP, A_S_TAB_NEXT, { '\t' },                               S_SETUP,   "Tab Shift-Tab",  "Next / previous tab (also 1 to 5)",                  "Tab",   "tab",      2 },
     { KCTX_SETUP, A_S_TAB_PREV, { KEY_BTAB },                           S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
-    { KCTX_SETUP, A_S_TAB,      { '1', '2', '3', '4' },                 S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_TAB,      { '1', '2', '3', '4' },                     S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
+    { KCTX_SETUP, A_S_TAB,      { '5' },                                    S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_SETUP, A_S_UP,       { KEY_UP, 'k' },                        S_SETUP,   "Up Down k j",    "Move in the list (PgUp PgDn Home End too)",        NULL,    NULL,       0 },
     { KCTX_SETUP, A_S_DOWN,     { KEY_DOWN, 'j' },                      S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
     { KCTX_SETUP, A_S_PGUP,     { KEY_PGUP },                           S_SETUP,   NULL,             NULL,                                               NULL,    NULL,       0 },
@@ -178,6 +181,11 @@ static const keybind_t TABLE[] = {
     { KCTX_SETUP_GENERAL, A_S_TOGGLE, { ' ', '\r', '\n' },              S_SGEN,    "Space Enter",    "Switch the option on / off",                       "Space", "toggle",   1 },
     { KCTX_SETUP_GENERAL, A_S_MORE, { '+', '=', KEY_RIGHT },            S_SGEN,    "+ - Left Right", "Refresh delay +0.5 s / -0.5 s",                    "+/-",   "delay",    2 },
     { KCTX_SETUP_GENERAL, A_S_LESS, { '-', '_', KEY_LEFT },             S_SGEN,    NULL,             NULL,                                               NULL,    NULL,       0 },
+
+    { KCTX_SETUP_PROFILES, A_S_TOGGLE, { '\r', '\n', ' ' },            S_SPROF,   "Enter Space",    "Switch to the profile ((none): mtoprc alone)",     "Enter", "switch",   1 },
+    { KCTX_SETUP_PROFILES, A_S_P_NEW, { 'n' },                          S_SPROF,   "n",              "Save the current settings as a new profile",       "n",     "new",      2 },
+    { KCTX_SETUP_PROFILES, A_S_P_SAVE, { 'o' },                         S_SPROF,   "o",              "Overwrite the profile with the current settings",  "o",     "overwrite", 3 },
+    { KCTX_SETUP_PROFILES, A_S_REMOVE, { KEY_DEL, 'x' },                S_SPROF,   "Del x",          "Delete the profile (asks first)",                  "Del",   "delete",   3 },
 
     { KCTX_SETUP_LIST, A_S_ACCEPT, { '\r', '\n', ' ' },                  S_SLIST,   "Enter",          "Use it",                                           "Enter", "ok",       1 },
     { KCTX_SETUP_LIST, A_S_CANCEL, { KEY_ESC },                         S_SLIST,   "Esc",            "Back without changing anything",                   "Esc",   "back",     1 },

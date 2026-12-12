@@ -24,6 +24,7 @@ enum {
     KCTX_SETUP_COLUMNS, /*     KCTX_SETUP                  */
     KCTX_SETUP_COLORS,
     KCTX_SETUP_GENERAL,
+    KCTX_SETUP_PROFILES, /* 1.1 */
     KCTX_SETUP_LIST, /* a chooser or the size field inside it */
     KCTX_SETUP_COLOR /* the colour editor of the Colors tab   */
 };
@@ -43,6 +44,7 @@ enum {
     A_GUARD_ADD, A_GUARD_DRY, A_GUARD_DETACH,
     A_DETAIL, A_DETAIL_ENV, A_DETAIL_CLOSE, A_THREADS,
     A_SETUP, A_SAVE, A_GROW,    /* phase 7 */
+    A_PROFILE,                  /* 1.1: the quick profile menu */
     A_RESERVED,                 /* planned key: only a message */
     /* filter line */
     A_F_ACCEPT, A_F_CANCEL, A_F_BACKSPACE, A_F_DELETE, A_F_ERASE,
@@ -61,6 +63,7 @@ enum {
     A_S_BIGGER, A_S_SMALLER, A_S_SIZE, A_S_PRESET, A_S_ENTER,
     A_S_TOGGLE, A_S_MOVE_UP, A_S_MOVE_DOWN, A_S_SORT,
     A_S_LESS, A_S_MORE, A_S_ACCEPT, A_S_CANCEL,
+    A_S_P_NEW, A_S_P_SAVE,      /* 1.1: Profiles tab */
     /* colour editor */
     A_C_ACCEPT, A_C_CANCEL, A_C_UP, A_C_DOWN, A_C_SECTION,
     A_C_LESS, A_C_MORE, A_C_LESS16, A_C_MORE16, A_C_TOGGLE, A_C_HEX,

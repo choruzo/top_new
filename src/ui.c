@@ -30,6 +30,7 @@
 #include "marks.h"
 #include "panel.h"
 #include "procinfo.h"
+#include "profile.h"
 #include "setup.h"
 #include "sysstats.h"
 #include "sigtab.h"
@@ -114,10 +115,13 @@ static struct {
 
 /* "Remove rule N?" waiting for y/N (the text guards against the rules
  * having changed in between) */
+enum { ASK_RULE, ASK_PROFILE_SAVE, ASK_PROFILE_DELETE };
 static struct {
     int active;
+    int kind;                   /* ASK_*                                  */
     int idx;
-    char text[GUARD_TEXT_MAX];
+    int unselect;               /* delete: mtoprc's "profile =" names it  */
+    char text[GUARD_TEXT_MAX];  /* the rule, or the profile name          */
 } g_ask;
 
 /* guard ticks and the launched test (mtop ... -- CMD) */
@@ -135,7 +139,8 @@ static int g_remote_pid;        /* the one picked in the list            */
 
 /* pop-up menus */
 #define MENU_MAX 256
-enum { MENU_USER, MENU_SORT, MENU_SIGNAL, MENU_GUARDS, MENU_GUARD_ACT };
+enum { MENU_USER, MENU_SORT, MENU_SIGNAL, MENU_GUARDS, MENU_GUARD_ACT,
+       MENU_PROFILE };
 
 typedef struct {
     char label[64];
@@ -156,6 +161,10 @@ static struct {
     int rows;
 } g_menu;
 
+/* profile names of the open profile menu (p) */
+static char g_pnames[PROFILE_LIST_MAX][PROFILE_NAME_MAX];
+static void menu_profiles(void);
+
 /* help window */
 static int g_help_scroll, g_help_rows, g_help_total;
 
@@ -172,6 +181,18 @@ static char g_base[SK_COUNT][512];
 /* color.<role> as loaded / last saved: the override spec, "" = none */
 static char g_color_base[ROLE_COUNT][64];
 static int g_drag_node = -1;
+
+/* 1.1: profiles. The configuration last applied (a failed switch goes
+ * back to it), the profile mtop started with (what W compares against
+ * for the "profile" key of mtoprc), and the command-line settings that
+ * describe the terminal (--colors, --ascii, --no-mouse): a switch keeps
+ * them, everything else of the look comes from the profile. */
+static config_t g_applied;
+static char g_base_profile[PROFILE_NAME_MAX];
+#define CLI_KEEP_MAX 4
+static struct { char key[16]; char value[32]; } g_cli_keep[CLI_KEEP_MAX];
+static int g_ncli_keep;
+static double *g_delayp;        /* the loop's delay, during a key        */
 
 static void color_value(int role, char *buf, size_t n)
 {
@@ -418,7 +439,17 @@ static int focusable(int i)
     return p && p->ops->focusable;
 }
 
-int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
+/*
+ * The part of a configuration that is "the look": glyphs, theme and
+ * colours, columns, sort, layout, tree/threads and the view filters
+ * (user, command line, kernel threads), the mouse and the delay shown.
+ * Used at startup (live 0: a fresh layout) and by a profile switch at
+ * run time (live 1: panels of the same kind keep their state, and the
+ * typed / filter stays). Guard rules, watches and the guard ttl are not
+ * part of it, so a switch never adds or removes rules.
+ */
+static int apply_look(const config_t *cfg, int batch, int live,
+                      char *err, size_t errcap)
 {
     char e[256];
     int i;
@@ -444,11 +475,11 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
         snprintf(err, errcap, "sort: %s", e);
         return -1;
     }
-    if (layout_parse(cfg->layout, err, errcap) < 0)
+    if ((live ? layout_load(cfg->layout, err, errcap)
+              : layout_parse(cfg->layout, err, errcap)) < 0)
         return -1;
 
     g_tree = cfg->tree == CONFIG_ON;
-    view_set_text("");
     view_set_cmdline(cfg->cmdline == CONFIG_ON);
     view_set_hide_kthreads(cfg->hide_kthreads == CONFIG_ON);
     view_set_user(0, 0);
@@ -463,6 +494,28 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
     }
     g_threads = cfg->threads == CONFIG_ON;
     term_set_mouse(!batch && term_mouse_wanted(cfg->mouse));
+    g_delay_shown = cfg->delay;
+    return 0;
+}
+
+/* What W compares against: the settings as they are now. */
+static void reset_base(void)
+{
+    int i;
+
+    for (i = 0; i < SK_COUNT; i++)
+        save_value(i, g_base[i], sizeof g_base[i]);
+    for (i = 0; i < ROLE_COUNT; i++)
+        color_value(i, g_color_base[i], sizeof g_color_base[i]);
+}
+
+int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
+{
+    int i;
+
+    view_set_text("");
+    if (apply_look(cfg, batch, 0, err, errcap) < 0)
+        return -1;
 
     /* procs gets the focus at start, else the first focusable panel */
     g_focus = -1;
@@ -474,13 +527,21 @@ int ui_configure(const config_t *cfg, int batch, char *err, size_t errcap)
     for (i = 0; g_focus < 0 && i < layout_npanels(); i++)
         if (focusable(i))
             g_focus = i;
-    g_delay_shown = cfg->delay;
     g_guard_ttl = cfg->guard_ttl > 0 ? cfg->guard_ttl : GUARD_TTL_DEFAULT;
-    for (i = 0; i < SK_COUNT; i++)
-        save_value(i, g_base[i], sizeof g_base[i]);
-    for (i = 0; i < ROLE_COUNT; i++)
-        color_value(i, g_color_base[i], sizeof g_color_base[i]);
+    reset_base();
+    memcpy(&g_applied, cfg, sizeof g_applied);
+    snprintf(g_base_profile, sizeof g_base_profile, "%s", profile_active());
     return 0;
+}
+
+void ui_keep_cli_setting(const char *key, const char *value)
+{
+    if (g_ncli_keep >= CLI_KEEP_MAX || !key || !value)
+        return;
+    snprintf(g_cli_keep[g_ncli_keep].key, sizeof g_cli_keep[0].key, "%s", key);
+    snprintf(g_cli_keep[g_ncli_keep].value, sizeof g_cli_keep[0].value, "%s",
+             value);
+    g_ncli_keep++;
 }
 
 void ui_set_config_file(const char *path)
@@ -1085,6 +1146,13 @@ static void draw_status(void)
         snprintf(side, sizeof side, "PAUSED ");
     else
         snprintf(side, sizeof side, "%.1fs ", g_delay_shown);
+    /* the active profile, discreetly, when there is room for it */
+    if (profile_active()[0] && g_cols >= 60) {
+        char tmp[sizeof side + 24];
+
+        snprintf(tmp, sizeof tmp, "%.16s %s", profile_active(), side);
+        snprintf(side, sizeof side, "%.39s", tmp);
+    }
     right = g_cols - cv_text_width(side);
 
     if (g_confirm.active) {
@@ -1106,8 +1174,16 @@ static void draw_status(void)
     if (g_ask.active) {
         style_t a = theme_style(ROLE_ALERT);
 
-        snprintf(buf, sizeof buf, " Remove rule %d (%.200s)? [y/N] ",
-                 g_ask.idx + 1, g_ask.text);
+        if (g_ask.kind == ASK_PROFILE_SAVE)
+            snprintf(buf, sizeof buf, " Overwrite profile '%.40s' with the "
+                     "current settings? [y/N] ", g_ask.text);
+        else if (g_ask.kind == ASK_PROFILE_DELETE)
+            snprintf(buf, sizeof buf, " Delete profile '%.40s'%s? [y/N] ",
+                     g_ask.text, g_ask.unselect
+                     ? " (and the profile line of mtoprc)" : "");
+        else
+            snprintf(buf, sizeof buf, " Remove rule %d (%.200s)? [y/N] ",
+                     g_ask.idx + 1, g_ask.text);
         cv_fill((rect_t){ 0, y, g_cols, 1 }, ' ', a);
         cv_text(0, y, g_cols, buf, a);
         return;
@@ -1290,6 +1366,15 @@ static int menu_accept(const snapshot_t *s)
     if (g_menu.kind == MENU_GUARD_ACT) {
         remote_act((int)it->value);
         return UI_REQ_NONE;
+    }
+    if (g_menu.kind == MENU_PROFILE) {
+        char name[PROFILE_NAME_MAX];
+
+        if (it->value >= 0 && it->value < PROFILE_LIST_MAX)
+            memcpy(name, g_pnames[it->value], sizeof name);
+        else
+            name[0] = '\0';
+        return ui_profile_switch(s, name, g_delayp);
     }
     if (g_menu.kind == MENU_SIGNAL) {
         int sig = (int)it->value;
@@ -1561,7 +1646,7 @@ static int help_build(void)
     n = help_add(HL_BLANK, NULL, NULL, n);
     n = help_add(HL_HEAD, NULL, "Layout (--layout, layout = in mtoprc)", n);
     n = help_add(HL_ENTRY, "panels", "header cpu mem topmem procs watch guard", n);
-    n = help_add(HL_ENTRY, "", "detail disk net psi temp cgroups graph", n);
+    n = help_add(HL_ENTRY, "", "detail disk net psi temp cgroups graph gpu", n);
     n = help_add(HL_ENTRY, "graph:M", "History of metric M (graph alone: cpu)", n);
     n = help_add(HL_ENTRY, "topmem:watch", "topmem, watch while watching processes", n);
     n = help_add(HL_ENTRY, "guard:auto", "Guard strip only while there are rules", n);
@@ -2026,15 +2111,22 @@ void ui_guard_ask_remove(int i)
     if (guard_info(i, &g) != 0)
         return;
     g_ask.active = 1;
+    g_ask.kind = ASK_RULE;
     g_ask.idx = i;
     snprintf(g_ask.text, sizeof g_ask.text, "%s", g.text);
 }
+
+static void profile_answer(int yes);
 
 static void ask_answer(int yes)
 {
     guard_info_t g;
 
     g_ask.active = 0;
+    if (g_ask.kind != ASK_RULE) {
+        profile_answer(yes);
+        return;
+    }
     if (!yes) {
         ui_message("rule kept");
         return;
@@ -2556,21 +2648,26 @@ static void detail_from_focus(const snapshot_t *s)
 
 /* H: threads on / off. Leaving thread mode, a selected thread becomes its
  * process. A new collection is needed either way. */
-static int toggle_threads(const snapshot_t *s)
+static void sel_threads_to_procs(const snapshot_t *s)
 {
     int i;
 
-    if (g_threads)
-        for (i = 0; i < layout_npanels(); i++) {
-            panel_t *p = layout_panel(i);
-            const proc_t *q;
+    for (i = 0; s && i < layout_npanels(); i++) {
+        panel_t *p = layout_panel(i);
+        const proc_t *q;
 
-            if (p->ops != &PANEL_PROCS || p->sel_pid <= 0)
-                continue;
-            q = snap_find(s, p->sel_pid, 0, 0);
-            if (q && q->tgid > 0)
-                p->sel_pid = q->tgid;
-        }
+        if (p->ops != &PANEL_PROCS || p->sel_pid <= 0)
+            continue;
+        q = snap_find(s, p->sel_pid, 0, 0);
+        if (q && q->tgid > 0)
+            p->sel_pid = q->tgid;
+    }
+}
+
+static int toggle_threads(const snapshot_t *s)
+{
+    if (g_threads)
+        sel_threads_to_procs(s);
     g_threads = !g_threads;
     ui_message(g_threads ? (g_tree ? "one row per thread (under its process)"
                                    : "one row per thread")
@@ -2720,6 +2817,9 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
         break;
     case A_SAVE:
         ui_save_config();
+        break;
+    case A_PROFILE:
+        menu_profiles();
         break;
     case A_GROW:
         {
@@ -2967,6 +3067,7 @@ static int bar_click(const snapshot_t *s, int x, double *delay)
             return UI_REQ_NONE;
         case KCTX_SETUP: case KCTX_SETUP_LAYOUT: case KCTX_SETUP_COLUMNS:
         case KCTX_SETUP_COLORS: case KCTX_SETUP_GENERAL: case KCTX_SETUP_LIST:
+        case KCTX_SETUP_PROFILES:
         case KCTX_SETUP_COLOR:
             if (b->action == A_NONE)
                 return UI_REQ_NONE;
@@ -3037,6 +3138,18 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
         return UI_REQ_NONE;
     if (m->motion || !m->press || (!wheel && m->button != MOUSE_LEFT))
         return UI_REQ_NONE;
+    if (g_confirm.active) {
+        if (!wheel) {
+            g_confirm.active = 0;
+            ui_message("signal cancelled");
+        }
+        return UI_REQ_NONE;
+    }
+    if (g_ask.active) {
+        if (!wheel)
+            ask_answer(0);
+        return UI_REQ_NONE;
+    }
     if (setup_is_open() && g_mode == MODE_LIST && m->y < g_rows - 1) {
         rect_t area = layout_area();
 
@@ -3053,18 +3166,6 @@ static int handle_mouse(const snapshot_t *s, const term_mouse_t *m,
         }
     }
 
-    if (g_confirm.active) {
-        if (!wheel) {
-            g_confirm.active = 0;
-            ui_message("signal cancelled");
-        }
-        return UI_REQ_NONE;
-    }
-    if (g_ask.active) {
-        if (!wheel)
-            ask_answer(0);
-        return UI_REQ_NONE;
-    }
     if (!wheel && m->y == g_rows - 1)
         return bar_click(s, m->x, delay);
 
@@ -3153,6 +3254,7 @@ int ui_handle_key(const snapshot_t *s, int key, double *delay)
 
     if (g_hold && key != 0x03)  /* Ctrl-C still quits */
         return UI_REQ_NONE;
+    g_delayp = delay;
     before = open_dialog();
     req = handle_key(s, key, delay);
     after = open_dialog();
@@ -3323,7 +3425,7 @@ void ui_save_config(void)
     char path[512], err[256], names[160];
     const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
     size_t len = 0;
-    int i, n = 0, ncol = 0;
+    int i, n = 0, ncol = 0, nprof = 0;
 
     names[0] = '\0';
     for (i = 0; i < SK_COUNT; i++) {
@@ -3347,6 +3449,13 @@ void ui_save_config(void)
         n++;
         ncol++;
     }
+    /* the profile chosen here (p) becomes the one mtoprc starts with */
+    if (strcmp(profile_active(), g_base_profile) != 0) {
+        keys[n] = "profile";
+        values[n] = profile_active()[0] ? profile_active() : NULL;
+        n++;
+        nprof = 1;
+    }
     if (ncol && len < sizeof names) {
         if (ncol == 1) {
             const char *k = keys[n - 1];
@@ -3358,6 +3467,9 @@ void ui_save_config(void)
                                     "%s%d colors", len ? " " : "", ncol);
         }
     }
+    if (nprof && len < sizeof names)
+        len += (size_t)snprintf(names + len, sizeof names - len, "%sprofile",
+                                len ? " " : "");
     if (!config_path(file, path, sizeof path, err, sizeof err)) {
         ui_message("cannot save: %s", err);
         return;
@@ -3374,7 +3486,217 @@ void ui_save_config(void)
         memcpy(g_base[i], vals[i], sizeof g_base[i]);
     for (i = 0; i < ROLE_COUNT; i++)
         memcpy(g_color_base[i], cvals[i], sizeof g_color_base[i]);
+    if (nprof)
+        snprintf(g_base_profile, sizeof g_base_profile, "%s",
+                 profile_active());
     ui_message("saved %s to %s", names, path);
+}
+
+/* ------------------------------------------------------------------ */
+/* 1.1: profiles                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Switch to profile name ("" or NULL: none, mtoprc alone) at run time:
+ * defaults, mtoprc, the profile, then the command-line settings kept by
+ * ui_keep_cli_setting(). Only the look changes (apply_look()); guard
+ * rules in the profile are not added and none are removed. On an error
+ * the previous configuration is put back.
+ */
+int ui_profile_switch(const snapshot_t *s, const char *name, double *delay)
+{
+    static config_t c, base;
+    char err[512], e2[512];
+    const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
+    int i, had_threads = g_threads, extra = 0;
+
+    if (!name)
+        name = "";
+    if (profile_load(&c, file, name[0] ? name : NULL, err, sizeof err) < 0) {
+        char *nl = strchr(err, '\n');
+
+        if (nl)
+            *nl = '\0';
+        ui_message("profile: %s", err);
+        return UI_REQ_NONE;
+    }
+    /* rule lines of the profile itself (mtoprc's are counted in c too) */
+    if (name[0] && profile_load(&base, file, NULL, e2, sizeof e2) == 0)
+        extra = c.nrules - base.nrules;
+    for (i = 0; i < g_ncli_keep; i++)
+        config_set(&c, g_cli_keep[i].key, g_cli_keep[i].value, e2, sizeof e2);
+    if (had_threads && c.threads != CONFIG_ON)
+        sel_threads_to_procs(s);
+    if (apply_look(&c, 0, 1, err, sizeof err) < 0) {
+        char *nl = strchr(err, '\n');
+
+        if (nl)
+            *nl = '\0';
+        apply_look(&g_applied, 0, 1, e2, sizeof e2);
+        ui_layout_edited();
+        ui_invalidate();
+        ui_message("profile %s: %s (settings unchanged)",
+                   name[0] ? name : "(none)", err);
+        return UI_REQ_REFRESH | UI_REQ_RESORT;
+    }
+    memcpy(&g_applied, &c, sizeof g_applied);
+    profile_set_active(name);
+    if (delay)
+        *delay = c.delay;
+    reset_base();
+    ui_layout_edited();
+    ui_invalidate();
+    if (!name[0])
+        ui_message("no profile: mtoprc settings (guard rules unchanged)");
+    else if (extra > 0)
+        ui_message("profile %s (guard rules unchanged: its %d rule%s only "
+                   "apply at startup)", name, extra, extra == 1 ? "" : "s");
+    else
+        ui_message("profile %s (guard rules unchanged)", name);
+    return UI_REQ_REFRESH | UI_REQ_RESORT;
+}
+
+/*
+ * Write the current look into profile name: every SAVE_KEYS value and
+ * every colour override, and the colour lines of roles that have none
+ * removed, so the profile reproduces what is on screen. Other lines of
+ * the file (comments, rule lines, user =) are kept.
+ */
+static int profile_write(const char *name)
+{
+    static char vals[SK_COUNT][512], cvals[ROLE_COUNT][64];
+    static char ckeys[ROLE_COUNT][48];
+    const char *keys[SK_COUNT + ROLE_COUNT], *values[SK_COUNT + ROLE_COUNT];
+    char err[256], path[512];
+    int i, n = 0;
+
+    for (i = 0; i < SK_COUNT; i++) {
+        save_value(i, vals[i], sizeof vals[i]);
+        if (!vals[i][0])
+            continue;
+        keys[n] = SAVE_KEYS[i];
+        values[n++] = vals[i];
+    }
+    for (i = 0; i < ROLE_COUNT; i++) {
+        color_value(i, cvals[i], sizeof cvals[i]);
+        snprintf(ckeys[i], sizeof ckeys[i], "color.%s", theme_role_name(i));
+        keys[n] = ckeys[i];
+        values[n++] = cvals[i][0] ? cvals[i] : NULL;
+    }
+    if (profile_save(name, keys, values, n, err, sizeof err) < 0) {
+        ui_message("cannot save profile %s: %s", name, err);
+        return -1;
+    }
+    profile_path(name, path, sizeof path, err, sizeof err);
+    profile_set_active(name);
+    ui_message("saved the current settings as profile %s (%s)", name, path);
+    setup_profiles_changed();
+    return 0;
+}
+
+void ui_profile_ask_save(const char *name)
+{
+    char path[512], err[256];
+
+    if (!profile_name_ok(name)) {
+        ui_message("bad profile name '%s': letters, digits . _ - "
+                   "(not first .), at most %d", name ? name : "",
+                   PROFILE_NAME_MAX - 1);
+        return;
+    }
+    if (!profile_path(name, path, sizeof path, err, sizeof err)) {
+        ui_message("profile: %s", err);
+        return;
+    }
+    if (access(path, F_OK) != 0) {
+        profile_write(name);
+        return;
+    }
+    g_ask.active = 1;
+    g_ask.kind = ASK_PROFILE_SAVE;
+    g_ask.unselect = 0;
+    snprintf(g_ask.text, sizeof g_ask.text, "%s", name);
+}
+
+void ui_profile_ask_delete(const char *name)
+{
+    static config_t c;
+    char err[256];
+    const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
+
+    if (!profile_name_ok(name)) {
+        ui_message("no profile selected");
+        return;
+    }
+    /* mtoprc starting with it would make the next start fail */
+    config_defaults(&c);
+    g_ask.unselect = config_load_ex(&c, file, 1, err, sizeof err) == 0 &&
+                     strcmp(c.profile, name) == 0;
+    g_ask.active = 1;
+    g_ask.kind = ASK_PROFILE_DELETE;
+    snprintf(g_ask.text, sizeof g_ask.text, "%s", name);
+}
+
+static void profile_answer(int yes)
+{
+    char err[256];
+    const char *file = g_cfg_file[0] ? g_cfg_file : NULL;
+    const char *name = g_ask.text;
+
+    if (!yes) {
+        ui_message("profile %s kept as it was", name);
+        return;
+    }
+    if (g_ask.kind == ASK_PROFILE_SAVE) {
+        profile_write(name);
+        return;
+    }
+    if (profile_delete(name, err, sizeof err) < 0) {
+        ui_message("cannot delete profile %s: %s", name, err);
+        setup_profiles_changed();
+        return;
+    }
+    if (g_ask.unselect) {
+        static const char *const k[1] = { "profile" };
+        static const char *const v[1] = { NULL };
+
+        if (config_write_keys(file, k, v, 1, err, sizeof err) < 0)
+            ui_message("profile %s deleted, but mtoprc still selects it: %s",
+                       name, err);
+        else
+            g_base_profile[0] = '\0';
+    }
+    if (strcmp(profile_active(), name) == 0) {
+        profile_set_active("");
+        ui_message("profile %s deleted (its settings stay until you switch)",
+                   name);
+    } else {
+        ui_message("profile %s deleted", name);
+    }
+    setup_profiles_changed();
+}
+
+/* p: the quick profile menu. value -1 = none, else an index in g_pnames. */
+static void menu_profiles(void)
+{
+    int n = profile_list(g_pnames, PROFILE_LIST_MAX), i;
+    const char *act = profile_active();
+
+    g_menu.kind = MENU_PROFILE;
+    g_menu.title = "Profile (guard rules stay)";
+    g_menu.scroll = 0;
+    g_menu.jlen = 0;
+    g_menu.n = 0;
+    g_menu.sel = 0;
+    menu_add("(none)  mtoprc only", -1, !act[0]);
+    for (i = 0; i < n; i++) {
+        menu_add(g_pnames[i], i, strcmp(g_pnames[i], act) == 0);
+        if (strcmp(g_pnames[i], act) == 0)
+            g_menu.sel = g_menu.n - 1;
+    }
+    g_mode = MODE_MENU;
+    if (n == 0)
+        ui_message("no saved profiles yet: S, then the Profiles tab, n");
 }
 
 const char *ui_option_label(int opt)
