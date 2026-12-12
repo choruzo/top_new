@@ -42,6 +42,8 @@ static size_t capacity, occupied;
 static proc_list_t scan;
 static int *queue;
 static size_t queue_cap, queue_n;
+static int *qseen;
+static size_t qseen_cap;
 static int *protected_pids, nprotected, protected_cap, protection_failed, own_pid;
 static guard_kill_fn kill_fn;
 static FILE *json_log;
@@ -359,6 +361,7 @@ void guard_free(void)
 {
     guard_clear(); free(table); table = NULL; capacity = 0;
     free(queue); queue = NULL; queue_cap = queue_n = 0;
+    free(qseen); qseen = NULL; qseen_cap = 0;
     reap_helpers(); free(retired); retired = NULL; nretired = retired_cap = 0;
     proc_list_free(&scan); free(protected_pids); protected_pids = NULL;
     nprotected = protected_cap = protection_failed = own_pid = 0; generation = 0;
@@ -434,19 +437,106 @@ static size_t hash(int pid, unsigned long long st, size_t cap)
     x ^= x >> 30; x *= UINT64_C(0xbf58476d1ce4e5b9); x ^= x >> 27;
     return (size_t)x & (cap - 1);
 }
+/* Hard cap on table slots: dead identities are reclaimed first, and a
+ * machine with more live identities than this logs and keeps monitoring
+ * the ones already sampled instead of growing without bound. */
+#define GUARD_TABLE_MAX 16384
+static int has_pending_kill(const sample_t *s)
+{
+    for (int i = 0; i < nrules; i++)
+        if (s->eval[i].kill_pending)
+            return 1;
+    return 0;
+}
+/* A row can go when its identity is gone, that is certain and no rule
+ * still has an escalation waiting for it. */
+static int reclaimable(const sample_t *s)
+{
+    return s->used && s->gone && !s->uncertain && !has_pending_kill(s);
+}
+static int table_resize(size_t nc, int drop_dead)
+{
+    sample_t *nt = calloc(nc, sizeof *nt);
+    size_t kept = 0;
+    if (!nt) {
+        guard_log("sample table: out of memory");
+        return -1;
+    }
+    for (size_t k = 0; k < capacity; k++)
+        if (table[k].used) {
+            size_t i;
+            if (drop_dead && reclaimable(table + k))
+                continue;
+            i = hash(table[k].p.pid, table[k].p.starttime, nc);
+            while (nt[i].used)
+                i = (i + 1) & (nc - 1);
+            nt[i] = table[k];
+            kept++;
+        }
+    free(table);
+    table = nt;
+    capacity = nc;
+    occupied = kept;
+    return 0;
+}
+static void table_compact(void)
+{
+    size_t dead = 0, live, nc = 128;
+
+    for (size_t k = 0; k < capacity; k++)
+        if (reclaimable(table + k))
+            dead++;
+    if (!dead)
+        return;
+    live = occupied - dead;
+    while (nc < (live + 1) * 2 && nc < GUARD_TABLE_MAX)
+        nc <<= 1;
+    if (nc > GUARD_TABLE_MAX)
+        nc = GUARD_TABLE_MAX;
+    if (nc <= live)           /* cannot happen with slots <= cap, be safe */
+        return;
+    table_resize(nc, 1);
+}
+/* Keep short-lived name/user/system matches from growing the table forever. */
+static void table_maybe_compact(void)
+{
+    size_t dead = 0;
+
+    if (!capacity)
+        return;
+    for (size_t k = 0; k < capacity; k++)
+        if (reclaimable(table + k))
+            dead++;
+    if (!dead)
+        return;
+    if ((dead >= 32 && dead * 4 >= occupied) ||
+        (capacity >= GUARD_TABLE_MAX && (occupied + 1) * 10 > capacity * 7))
+        table_compact();
+}
+size_t guard_table_capacity(void) { return capacity; }
+size_t guard_table_used(void) { return occupied; }
 static sample_t *lookup(const proc_t *p)
 {
     size_t i;
-    if (!capacity || (occupied + 1) * 10 > capacity * 7) {
-        size_t nc = capacity ? capacity * 2 : 128;
-        sample_t *nt = calloc(nc, sizeof *nt);
-        if (!nt) { guard_log("sample table: out of memory; skipping process"); return NULL; }
-        for (size_t k = 0; k < capacity; k++) if (table[k].used) {
-            i = hash(table[k].p.pid, table[k].p.starttime, nc);
-            while (nt[i].used) i = (i + 1) & (nc - 1);
-            nt[i] = table[k];
+
+    if (!capacity) {
+        if (table_resize(128, 0))
+            return NULL;
+    } else if ((occupied + 1) * 10 > capacity * 7) {
+        size_t nc = capacity * 2;
+        if (nc > GUARD_TABLE_MAX)
+            nc = GUARD_TABLE_MAX;
+        if (nc > capacity) {
+            if (table_resize(nc, 0))
+                return NULL;
+        } else {
+            /* At the hard cap: reclaim dead rows, never evict live ones. */
+            table_compact();
+            if ((occupied + 1) * 10 > capacity * 7) {
+                guard_log("sample table: hard limit reached; skipping process");
+                return NULL;
+            }
         }
-        free(table); table = nt; capacity = nc;
     }
     i = hash(p->pid, p->starttime, capacity);
     while (table[i].used && (table[i].p.pid != p->pid || table[i].p.starttime != p->starttime)) i = (i + 1) & (capacity - 1);
@@ -501,10 +591,60 @@ static int matches(const guard_rule_t *r, const proc_t *p)
         return !protected(p) && (!r->target_user || r->target_uid == p->uid);
     return 0;
 }
+/* Membership set for the descendant walk: open addressing keyed by pid,
+ * so push_pid() stays O(1) instead of scanning the queue every time. */
+static size_t queue_hash(int pid, size_t cap)
+{
+    uint64_t x = (uint64_t)(unsigned)pid * UINT64_C(0x9e3779b97f4a7c15);
+    x ^= x >> 30; x *= UINT64_C(0xbf58476d1ce4e5b9); x ^= x >> 27;
+    return (size_t)x & (cap - 1);
+}
+static int queue_seen_reserve(size_t need)
+{
+    size_t nc;
+    int *ns;
+
+    if (qseen_cap && need * 10 <= qseen_cap * 7)
+        return 0;
+    nc = qseen_cap ? qseen_cap : 128;
+    while (need * 10 > nc * 7)
+        nc *= 2;
+    ns = calloc(nc, sizeof *ns);
+    if (!ns)
+        return -1;
+    for (size_t k = 0; k < queue_n; k++) {
+        size_t i = queue_hash(queue[k], nc);
+        while (ns[i])
+            i = (i + 1) & (nc - 1);
+        ns[i] = queue[k];
+    }
+    free(qseen);
+    qseen = ns;
+    qseen_cap = nc;
+    return 0;
+}
+static int queue_seen_add(int pid)
+{
+    size_t i;
+
+    if (queue_seen_reserve(queue_n + 1))
+        return -1;
+    i = queue_hash(pid, qseen_cap);
+    while (qseen[i]) {
+        if (qseen[i] == pid)
+            return 0;
+        i = (i + 1) & (qseen_cap - 1);
+    }
+    qseen[i] = pid;
+    return 1;
+}
 static int push_pid(int pid)
 {
+    int fresh;
+
     if (pid <= 0) return 0;
-    for (size_t i = 0; i < queue_n; i++) if (queue[i] == pid) return 0;
+    fresh = queue_seen_add(pid);
+    if (fresh <= 0) return fresh;
     if (queue_n == queue_cap) {
         size_t nc = queue_cap ? queue_cap * 2 : 64;
         int *nq = realloc(queue, nc * sizeof *nq);
@@ -532,7 +672,9 @@ static void read_children_file(int pid, const char *tid)
 }
 static void descendants(int pid, uint32_t mask, double now)
 {
-    queue_n = 0; if (push_pid(pid)) return;
+    queue_n = 0;
+    if (qseen && qseen_cap) memset(qseen, 0, qseen_cap * sizeof *qseen);
+    if (push_pid(pid)) return;
     for (size_t q = 0; q < queue_n; q++) {
         char rel[64]; _Alignas(8) char buf[8192]; int fd; long n;
         int current = queue[q];
@@ -697,6 +839,7 @@ double guard_tick(double now)
     if (!nrules && !active_child()) { reap_helpers(); return 0; }
     if (!isfinite(now) || (next_tick && now + 1e-9 < next_tick)) return next_tick;
     next_tick = now + interval; generation++; reap_helpers();
+    table_maybe_compact();
     memset(&mem, 0, sizeof mem);
     for (int i = 0; i < nrules; i++) {
         guard_rule_t *r = rules + i;
