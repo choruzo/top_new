@@ -52,7 +52,8 @@ Choose a layout expression or the default, server or laptop preset.
 .BI \-\-columns " list"
 Process column IDs separated by spaces or commas. Quote space-separated lists.
 IDs include pid, user, pri, ni, virt, res, shr, state, cpu, mem, time,
-command, threads, tgid, io_r, io_w, fds, pss, swap and cgroup.
+command, threads, tgid, io_r, io_w, fds, pss, swap, gpu, gpu_mem and
+cgroup.
 .TP
 .BI \-\-sort " column"
 Initial sort column; prefix with \- for descending or + for ascending.
@@ -269,7 +270,7 @@ no space without rules, otherwise up to 40%; that split's size is ignored.
 Elsewhere guard:auto acts as an ordinary guard panel.
 .PP
 A bare graph means graph:cpu. Metrics: cpu, mem, swap, load, net.rx, net.tx,
-disk.rd, disk.wr, psi.cpu, psi.mem, psi.io and temp.
+disk.rd, disk.wr, psi.cpu, psi.mem, psi.io, temp and gpu.
 .SH CONFIGURATION
 Default: $XDG_CONFIG_HOME/mtop/mtoprc, otherwise
 $HOME/.config/mtop/mtoprc. Built-in defaults are overridden by the file,
@@ -316,8 +317,8 @@ Writes use a temporary file, fsync and atomic rename, preserving file mode
 writes JSON Lines with time, load, CPU, memory, tasks and process rows.
 Bytes are integers, percentages have one decimal and unknowns are null.
 Command lines appear only with cmdline enabled. Optional fields such as
-shr, io_r, io_w, fds, pss, swap and cgroup appear only when requested by
-active columns. Batch filters apply to JSON and CSV alike.
+shr, io_r, io_w, fds, pss, swap, gpu, gpu_mem and cgroup appear only
+when requested by active columns. Batch filters apply to JSON and CSV alike.
 .PP
 .B \-\-csv
 uses active column IDs for the first header, then raw values: bytes,

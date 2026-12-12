@@ -329,8 +329,8 @@ memoria, las tareas y un elemento por proceso con los datos que la vista
 recoge. Los bytes son enteros, los porcentajes llevan un decimal y lo
 desconocido es `null`, nunca un cero inventado. La línea de comandos solo
 aparece si el modo `cmdline` está activo. Los campos opcionales (`shr`,
-`io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup`) se incluyen cuando las
-columnas activas piden esos datos; si no, se omiten.
+`io_r`, `io_w`, `fds`, `pss`, `swap`, `gpu`, `gpu_mem`, `cgroup`) se
+incluyen cuando las columnas activas piden esos datos; si no, se omiten.
 
 ```sh
 mtop -d 1 --json | jq -r '.procs[] | select(.cpu > 25) | "\(.pid) \(.cpu)% \(.comm)"'
@@ -632,8 +632,15 @@ separadas por espacios o comas:
 | `io_r` / `io_w` | `IO_R/s` / `IO_W/s` | bytes leídos/escritos por segundo; lee `io`, primera muestra o sin permiso: `-` |
 | `fds` | `FDS` | descriptores abiertos; recorre `fd` solo si se pide |
 | `pss` / `swap` | `PSS` / `SWAP` | memoria proporcional y swap; lee `smaps_rollup` o suma `smaps`, desconocido: `-` |
+| `gpu` | `%GPU` | uso del motor DRM más ocupado del proceso desde la muestra anterior; lee `fdinfo`, desconocido: `-` |
+| `gpu_mem` | `GPUMEM` | memoria DRM residente del proceso (`drm-resident-*`), desconocido: `-` |
 | `cgroup` | `CGROUP` | últimos dos componentes de la ruta del cgroup, con caché por PID y `starttime` |
 | `command` | `COMMAND` | nombre del proceso; ocupa el ancho que sobra |
+
+`gpu` es el motor DRM más ocupado desde la muestra anterior (amdgpu, i915,
+xe, nouveau y nvidia-open lo publican en `fdinfo`) y `gpu_mem` su memoria
+residente. Se refrescan cada par de segundos porque recorrer los
+descriptores no es gratis.
 
 Por defecto: `pid user pri ni virt res state cpu mem time command`. Sin
 `shr` no se abre `statm`, y un frame cuesta unos 4-5 ms en lugar de 7-8.
@@ -668,9 +675,10 @@ conserve.
 Las métricas son `cpu` (CPU total, %), `mem` y `swap` (% usado), `load`
 (carga a 1 minuto), `net.rx` y `net.tx` (bytes/s de todas las interfaces
 salvo `lo`), `disk.rd` y `disk.wr` (bytes/s de todos los discos),
-`psi.cpu`, `psi.mem` y `psi.io` (presión *some* avg10, %) y `temp` (el
-sensor más caliente, °C). Una métrica desconocida es un error de sintaxis
-que señala dónde está y lista las válidas.
+`psi.cpu`, `psi.mem` y `psi.io` (presión *some* avg10, %), `temp` (el
+sensor más caliente, °C) y `gpu` (la GPU con más ocupación, %). Una
+métrica desconocida es un error de sintaxis que señala dónde está y lista
+las válidas.
 
 La expresión entera puede ser también el nombre de una **distribución
 predefinida**: `default` (la integrada), `server` o `laptop`
@@ -1066,6 +1074,12 @@ arrancar. A partir del segundo frame todo son deltas reales.
 
 ## Limitaciones
 
+- Los datos de GPU salen solo de sysfs y `/proc/<pid>/fdinfo`, nunca de una
+  biblioteca del fabricante. El driver propietario de NVIDIA no expone casi
+  nada (solo nombre y driver); las columnas `gpu`/`gpu_mem` por proceso
+  funcionan con amdgpu, i915, xe, nouveau y nvidia-open. i915 y xe no
+  publican un porcentaje de ocupación global, así que el grafo `gpu` queda
+  vacío en ellos aunque las columnas por proceso sí funcionen.
 - Con miles de procesos el coste dominante son las lecturas de
   `/proc/<pid>/{stat,statm,status}` (unos 75 ms por frame con 5000 procesos
   y la columna SHR, 46 ms sin ella); la búsqueda de la foto anterior ya es
