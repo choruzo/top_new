@@ -274,6 +274,14 @@ void snapshot_refresh(snapshot_t *s, int sort_key)
 }
 
 #define SMAPS_PERIOD 5.0
+/*
+ * fdinfo is per descriptor, not per process: one readlink per fd plus one
+ * open+read only for DRM clients. That is much cheaper than smaps but still
+ * not something to do every 100 ms frame, so the per-process GPU numbers
+ * refresh every GPU_PERIOD seconds and the values in between are the last
+ * ones (compute_proc_pct carries them).
+ */
+#define GPU_PERIOD 2.0
 
 void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
 {
@@ -299,6 +307,15 @@ void snapshot_refresh_ex(snapshot_t *s, int sort_key, unsigned need)
             smaps_at = now;
         else
             need &= ~PROC_NEED_SMAPS;
+    }
+    if (need & PROC_NEED_GPU) {
+        static double gpu_at = -1e9;
+        double now = mono();
+
+        if (now - gpu_at >= GPU_PERIOD)
+            gpu_at = now;
+        else
+            need &= ~PROC_NEED_GPU;
     }
 
     scan_procs_ex(&g_list, &s->nrun, &s->nsleep, &s->nstop, &s->nzomb, need);

@@ -6,6 +6,8 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,6 +127,128 @@ static void signal_tests(void)
         g_failures++;
 }
 
+static int near(double a, double b, double eps)
+{
+    return fabs(a - b) <= eps;
+}
+
+static int copy_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "r"), *out;
+    char buf[4096];
+    size_t n;
+    int ok = 1;
+
+    if (!in)
+        return -1;
+    out = fopen(dst, "w");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        if (fwrite(buf, 1, n, out) != n)
+            ok = 0;
+    fclose(in);
+    if (fclose(out) != 0)
+        ok = 0;
+    return ok ? 0 : -1;
+}
+
+static void gpu_tests(void)
+{
+    char tmp[] = "/tmp/mtop-gpu-XXXXXX";
+    char proc[512], cmd[1200], path[600], src[600], dst[600];
+    proc_t p, q, plain, off;
+    proc_list_t list;
+    proc_state_t st;
+
+    if (!mkdtemp(tmp)) {
+        perror("mkdtemp");
+        g_failures++;
+        return;
+    }
+    snprintf(proc, sizeof proc, "%s/proc", tmp);
+    snprintf(cmd, sizeof cmd, "cp -R 'tests/fixtures/gpu/proc' '%s/'", tmp);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "could not copy the gpu fixture\n");
+        g_failures++;
+        return;
+    }
+    proc_root_set(proc);
+
+    /* Frame 1: two fds of the same amdgpu client are one sample. */
+    memset(&p, 0, sizeof p);
+    check(read_one_proc_ex(4242, &p, PROC_NEED_GPU) == 0,
+          "gpu: read the amdgpu client");
+    check(p.gpu < 0.0, "gpu: first sample has no percentage yet");
+    check(p.gpu_mem == 3145728ULL,
+          "gpu: resident vram+gtt, deduplicated by client id");
+
+    memset(&list, 0, sizeof list);
+    list.items = &p;
+    list.n = 1;
+    list.cap = 1;
+    proc_state_init(&st);
+    proc_state_save(&st, &list);
+    st.have_prev = 1;
+    st.items[0].gpu_time = mono() - 2.0;
+
+    /* Frame 2: gfx +500 ms over 2 s with capacity 2 = 12.5%; compute
+     * +400 ms = 20%; the busiest engine wins. */
+    snprintf(src, sizeof src, "tests/fixtures/gpu/frame2/4242/fdinfo/3");
+    snprintf(dst, sizeof dst, "%s/4242/fdinfo/3", proc);
+    check(copy_file(src, dst) == 0, "gpu: install frame 2");
+    snprintf(src, sizeof src, "tests/fixtures/gpu/frame2/4242/fdinfo/4");
+    snprintf(dst, sizeof dst, "%s/4242/fdinfo/4", proc);
+    (void)copy_file(src, dst);
+    memset(&q, 0, sizeof q);
+    check(read_one_proc_ex(4242, &q, PROC_NEED_GPU) == 0,
+          "gpu: read frame 2");
+    list.items = &q;
+    compute_proc_pct(&list, &st, 200, 1000000, 2);
+    check(near(q.gpu, 20.0, 0.05),
+          "gpu: busiest engine percentage with capacity");
+    check(q.gpu_mem == 3145728ULL, "gpu: memory still known on frame 2");
+
+    /* xe reports cycles/total-cycles instead of nanoseconds. */
+    memset(&p, 0, sizeof p);
+    check(read_one_proc_ex(4243, &p, PROC_NEED_GPU) == 0,
+          "gpu: read the xe client");
+    check(p.gpu_mem == 0, "gpu: resident zero is a known zero");
+    list.items = &p;
+    proc_state_save(&st, &list);
+    st.have_prev = 1;
+    st.items[0].gpu_time = mono() - 2.0;
+    snprintf(src, sizeof src, "tests/fixtures/gpu/frame2/4243/fdinfo/6");
+    snprintf(dst, sizeof dst, "%s/4243/fdinfo/6", proc);
+    check(copy_file(src, dst) == 0, "gpu: install xe frame 2");
+    memset(&q, 0, sizeof q);
+    check(read_one_proc_ex(4243, &q, PROC_NEED_GPU) == 0,
+          "gpu: read xe frame 2");
+    list.items = &q;
+    compute_proc_pct(&list, &st, 200, 1000000, 2);
+    check(near(q.gpu, 20.0, 0.05), "gpu: xe cycles/total-cycles percentage");
+
+    /* A DRM-looking fdinfo behind a non-DRM descriptor must not count. */
+    memset(&plain, 0, sizeof plain);
+    check(read_one_proc_ex(4244, &plain, PROC_NEED_GPU) == 0,
+          "gpu: read a non-client");
+    check(plain.gpu < 0.0 && plain.gpu_mem == ULLONG_MAX,
+          "gpu: non-DRM fd is ignored");
+
+    /* Not requested: the fields stay at their unknown sentinels. */
+    memset(&off, 0, sizeof off);
+    check(read_one_proc_ex(4242, &off, 0) == 0, "gpu: read without the flag");
+    check(off.gpu < 0.0 && off.gpu_mem == ULLONG_MAX,
+          "gpu: defaults when PROC_NEED_GPU is not requested");
+
+    proc_state_free(&st);
+    snprintf(path, sizeof path, "rm -rf '%s'", tmp);
+    if (system(path) != 0) { /* best effort */ }
+    proc_root_set("/proc");
+}
+
 int main(void)
 {
     proc_t p;
@@ -160,6 +284,7 @@ int main(void)
     check(proc_count_fds(9999) == -1, "missing fd directory");
 
     signal_tests();
+    gpu_tests();
 
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

@@ -1,0 +1,9 @@
+pos:	0
+drm-driver:	amdgpu
+drm-client-id:	7
+drm-resident-vram:	1024 KiB
+drm-resident-gtt:	2 MiB
+drm-memory-vram:	4096 KiB
+drm-engine-gfx:	1500000000 ns
+drm-engine-compute:	900000000 ns
+drm-engine-capacity-gfx:	2
