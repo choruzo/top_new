@@ -565,12 +565,16 @@ int main(int argc, char **argv)
             return 1;
         }
         if (cfg.profile[0]) {
-            if (profile_load(&cfg, opt_config, cfg.profile, err,
+            /* profile_load() resets cfg first: pass a copy of the name */
+            char pname[sizeof cfg.profile];
+
+            memcpy(pname, cfg.profile, sizeof pname);
+            if (profile_load(&cfg, opt_config, pname, err,
                              sizeof err) != 0) {
                 fprintf(stderr, "mtop: %s\n", err);
                 return 1;
             }
-            profile_set_active(cfg.profile);
+            profile_set_active(pname);
         } else {
             profile_set_active("");
         }
