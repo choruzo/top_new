@@ -1,7 +1,7 @@
 # Contributor: mtop contributors <noreply@github.com>
 # Maintainer: mtop contributors <noreply@github.com>
 pkgname=mtop
-pkgver=1.0
+pkgver=1.0.1
 pkgrel=0
 pkgdesc="Configurable Linux process monitor and bounded process guard"
 url="https://github.com/choruzo/top_new"

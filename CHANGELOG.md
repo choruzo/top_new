@@ -3,7 +3,7 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
-## Sin publicar
+## 1.0.1 — 2026-12-12
 
 ### Añadido
 
@@ -20,6 +20,35 @@ Las versiones corresponden a las etiquetas del repositorio.
   «permission denied (is /proc mounted with hidepid?)» y sigue saliendo con
   código 2.
 - Lecturas fuera de límites al analizar líneas truncadas de `stat`.
+- Seguridad (revisión de código):
+  - Con `--proc-root` las señales y el renice desde la interfaz llegaban al
+    PID real con ese número; ahora se rechazan con «permission denied».
+  - Desbordamiento de pila al editar el filtro o una regla con bytes no
+    UTF-8 sueltos (p. ej. `¿` desde una terminal Latin-1).
+  - Emoji, marcas combinantes y controles bidi en nombres de proceso podían
+    desbordar una fila sobre la siguiente: tabla de anchos de Unicode 16,
+    controles de formato como `?` y sin autowrap en la pantalla alternativa.
+  - `--csv` y `--json` ya no emiten ESC, BEL, DEL ni controles C1 en crudo.
+  - Las señales usan `pidfd` cuando el kernel lo permite, sin ventana entre
+    comprobar la identidad y enviar la señal.
+  - `--guard-log` no sigue enlaces simbólicos y crea el fichero con modo 0600.
+  - Guardar `mtoprc` se niega si el fichero es de otro usuario (`sudo`), y un
+    error al guardar ya no intenta borrar una ruta sin inicializar.
+- Vigilante:
+  - La tabla de procesos vistos se poda: ya no crece sin límite en vigilantes
+    de larga duración; `children-of:` deja de ser cuadrático.
+  - `--guard-list` ya no borra el estado de vigilantes vivos que no puede
+    verificar.
+  - Los vigilantes en segundo plano ya no quedan como zombis.
+- `-p` y la lista de vigilados identifican el proceso por (pid, starttime):
+  tras reutilizar un PID ya no muestran el proceso nuevo.
+- Interfaz:
+  - Con texto tecleado o pegado por adelantado (`xy`, `F9 Enter`) el diálogo
+    de confirmación siempre se dibuja antes de aceptar.
+  - Las secuencias de escape partidas (SSH lento) ya no se convierten en
+    teclas sueltas como `[` (renice) o `M`.
+  - Cursor bien colocado en reglas de más de 63 bytes; cierre de la salida
+    sincronizada al salir; `cv_resize` seguro si falta memoria.
 
 ### Cambiado
 
