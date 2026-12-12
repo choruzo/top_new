@@ -266,6 +266,15 @@ void output_json(FILE *f, const snapshot_t *s)
             fputs(",\"swap\":", f);
             json_bytes(f, p->swap);
         }
+        if (need & PROC_NEED_GPU) {
+            fputs(",\"gpu\":", f);
+            if (p->gpu >= 0.0 && isfinite(p->gpu))
+                fprintf(f, "%.1f", p->gpu);
+            else
+                fputs("null", f);
+            fputs(",\"gpu_mem\":", f);
+            json_bytes(f, p->gpu_mem);
+        }
         if (need & PROC_NEED_CGROUP) {
             const char *cg = cgroup_get(p->pid, p->starttime);
 

@@ -12,6 +12,26 @@
 /* proc_t.flags */
 #define PROC_F_KTHREAD (1u << 0)   /* kernel thread (PF_KTHREAD in stat flags) */
 
+/*
+ * 1.1: one engine of a DRM client, as read from /proc/<pid>/fdinfo/<fd>.
+ * The key is a hash of the drm-client-id and the engine name, so two
+ * clients of the same process (or two GPUs) never mix their counters.
+ * drm-engine-* is cumulative nanoseconds; xe may report drm-cycles-* and
+ * drm-total-cycles-* instead, from which the same percentage is derived.
+ */
+#define PROC_GPU_MAX_ENG 8
+
+typedef struct {
+    unsigned long long key;
+    unsigned long long ns;      /* drm-engine-<name>               */
+    unsigned long long cycles;  /* drm-cycles-<name> (xe)          */
+    unsigned long long total;   /* drm-total-cycles-<name> (xe)    */
+    unsigned capacity;          /* drm-engine-capacity-<name>, 0=1 */
+    unsigned char have_ns;
+    unsigned char have_cycles;
+    unsigned char have_total;
+} gpu_eng_t;
+
 typedef struct {
     int pid;
     int ppid;                             /* parent pid, stat field 4 */
@@ -39,9 +59,14 @@ typedef struct {
                                              since the previous frame
                                              (fdinfo drm-engine-*), -1
                                              unknown / no GPU client   */
-    unsigned long long gpu_mem;           /* NEED_GPU: drm-memory-* /
-                                             drm-total-* resident bytes,
+    unsigned long long gpu_mem;           /* NEED_GPU: resident drm-resident-*
+                                             bytes (drm-memory-* when the
+                                             kernel has no resident lines),
                                              ULLONG_MAX unknown        */
+    unsigned char gpu_scanned;            /* NEED_GPU was read this frame */
+    unsigned char gpu_neng;               /* entries used in gpu_eng      */
+    double gpu_time;                      /* mono() of the gpu_eng read   */
+    gpu_eng_t gpu_eng[PROC_GPU_MAX_ENG];
     double net_rx, net_tx;                /* NEED_NET: TCP bytes/s of
                                              the process's sockets since
                                              the previous frame, -1
@@ -62,6 +87,11 @@ typedef struct {
     unsigned long long ticks;
     unsigned long long pss, swap;   /* last values read, carried between
                                        the spaced-out smaps passes      */
+    /* 1.1: last GPU sample, carried across the spaced-out fdinfo passes */
+    double gpu, gpu_time;
+    unsigned long long gpu_mem;
+    unsigned char gpu_neng;
+    gpu_eng_t gpu_eng[PROC_GPU_MAX_ENG];
 } prev_t;
 
 /* Growable array of proc_t, reused across frames. */
@@ -172,10 +202,12 @@ int proc_scan_denied(void);
  *   dt            total system jiffies since the previous frame (0 = none)
  *   mem_total_kb  MemTotal in kB, for pmem
  *   ncpu          online CPUs, so 100% means one saturated core
+ *   need          PROC_NEED_* the frame asked for: GPU values are only
+ *                 carried from prev_t while the frame still wants them
  */
 void compute_proc_pct(proc_list_t *l, proc_state_t *st,
                       unsigned long long dt, unsigned long long mem_total_kb,
-                      int ncpu);
+                      int ncpu, unsigned need);
 
 /* Copy l into st for the next frame's delta, then mark have_prev. */
 void proc_state_save(proc_state_t *st, const proc_list_t *l);

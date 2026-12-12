@@ -245,12 +245,12 @@ int main(void)
                 q->utime += 10;
                 q->io_read += 4096;
                 q->io_write += 8192;
-                compute_proc_pct(&l, &st, 200, 1000000, 2);
+                compute_proc_pct(&l, &st, 200, 1000000, 2, 0);
                 assert(q->pcpu == 10 && q->io_rrate > 1900 && q->io_rrate < 2100 &&
                        q->io_wrate > 3900 && q->io_wrate < 4200);
                 q->starttime++;
                 q->io_rrate = q->io_wrate = -1;
-                compute_proc_pct(&l, &st, 200, 1000000, 2);
+                compute_proc_pct(&l, &st, 200, 1000000, 2, 0);
                 assert(q->pcpu == 0 && q->io_rrate < 0);
             }
         proc_state_free(&st);

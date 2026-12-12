@@ -389,6 +389,53 @@ static void synthetic_tests(void)
         }
     }
 
+    /* GPU columns: JSON keys and CSV raw values, unknown values are null /
+     * empty instead of a made-up zero. */
+    {
+        char *csv = NULL;
+        FILE *f;
+
+        check(strstr(columns_known(), "gpu gpu_mem") != NULL,
+              "columns_known lists gpu and gpu_mem");
+        check(columns_configure("pid,gpu,gpu_mem,command", err,
+                                sizeof err) == 0,
+              "configure GPU columns");
+        base_snapshot(&s, &p, 45, "gpuproc");
+        p.gpu = 12.3;
+        p.gpu_mem = 1048576;
+        view_build(&s);
+        buf = mem_json(&s, &len);
+        check(buf != NULL && json_valid(buf), "JSON with GPU is valid");
+        if (buf) {
+            check(strstr(buf, "\"gpu\":12.3") != NULL,
+                  "JSON gpu percentage");
+            check(strstr(buf, "\"gpu_mem\":1048576") != NULL,
+                  "JSON gpu_mem bytes");
+        }
+        free(buf);
+
+        f = open_memstream(&csv, &len);
+        if (f) {
+            output_csv(f, &s, 1);
+            fclose(f);
+        }
+        check(csv && strcmp(csv, "pid,gpu,gpu_mem,command\r\n"
+                                "45,12.3,1048576,gpuproc\r\n") == 0,
+              "CSV GPU raw values");
+        free(csv);
+
+        p.gpu = -1.0;
+        p.gpu_mem = ULLONG_MAX;
+        view_build(&s);
+        buf = mem_json(&s, &len);
+        if (buf) {
+            check(strstr(buf, "\"gpu\":null") != NULL &&
+                  strstr(buf, "\"gpu_mem\":null") != NULL,
+                  "JSON unknown GPU values are null");
+        }
+        free(buf);
+    }
+
     /* CSV: RFC 4180 quoting around the command column. */
     {
         char *csv = NULL;

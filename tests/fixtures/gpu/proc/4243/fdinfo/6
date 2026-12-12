@@ -1,0 +1,5 @@
+drm-driver:	xe
+drm-client-id:	8
+drm-cycles-rcs0:	1000
+drm-total-cycles-rcs0:	10000
+drm-resident-vram:	0 KiB

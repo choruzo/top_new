@@ -163,6 +163,28 @@ static int f_swap(const proc_t *p, char *b, size_t n)
         fmt_mem(b, n, p->swap);
     return ROLE_DEFAULT;
 }
+static int f_gpu(const proc_t *p, char *b, size_t n)
+{
+    if (!(p->gpu >= 0.0)) {
+        snprintf(b, n, "-");
+        return ROLE_DIM;
+    }
+    snprintf(b, n, "%.1f", p->gpu);
+    if (p->gpu < 0.05)
+        return ROLE_DIM;
+    return p->gpu >= 25.0 ? theme_level_role(p->gpu) : ROLE_DEFAULT;
+}
+
+static int f_gpu_mem(const proc_t *p, char *b, size_t n)
+{
+    if (p->gpu_mem == ULLONG_MAX) {
+        snprintf(b, n, "-");
+        return ROLE_DIM;
+    }
+    fmt_mem(b, n, p->gpu_mem);
+    return p->gpu_mem == 0 ? ROLE_DIM : mem_role(p->gpu_mem);
+}
+
 static int f_io_r(const proc_t *p, char *b, size_t n)
 {
     if (p->io_rrate < 0)
@@ -214,6 +236,15 @@ static int c_pss(const proc_t *a, const proc_t *b)
 static int c_swap(const proc_t *a, const proc_t *b)
 {
     return CMP(a->swap == ULLONG_MAX ? 0 : a->swap + 1, b->swap == ULLONG_MAX ? 0 : b->swap + 1);
+}
+static int c_gpu(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->gpu, b->gpu);
+}
+static int c_gpu_mem(const proc_t *a, const proc_t *b)
+{
+    return CMP(a->gpu_mem == ULLONG_MAX ? 0 : a->gpu_mem + 1,
+               b->gpu_mem == ULLONG_MAX ? 0 : b->gpu_mem + 1);
 }
 static int c_io_r(const proc_t *a, const proc_t *b)
 {
@@ -288,6 +319,8 @@ static const column_t TABLE[] = {
     {"fds", "FDS", 5, ALIGN_RIGHT, 16, PROC_NEED_FDS, 1, f_fds, c_fds},
     {"pss", "PSS", 8, ALIGN_RIGHT, 17, PROC_NEED_SMAPS, 1, f_pss, c_pss},
     {"swap", "SWAP", 8, ALIGN_RIGHT, 18, PROC_NEED_SMAPS, 1, f_swap, c_swap},
+    {"gpu", "%GPU", 5, ALIGN_RIGHT, 20, PROC_NEED_GPU, 1, f_gpu, c_gpu},
+    {"gpu_mem", "GPUMEM", 8, ALIGN_RIGHT, 21, PROC_NEED_GPU, 1, f_gpu_mem, c_gpu_mem},
     {"cgroup", "CGROUP", 20, ALIGN_LEFT, 19, PROC_NEED_CGROUP, 0, f_cgroup, c_cgroup},
 };
 #define NTABLE ((int)(sizeof TABLE / sizeof TABLE[0]))
@@ -313,7 +346,7 @@ static int find(const char *id, size_t len)
 const char *columns_known(void)
 {
     return "pid user pri ni virt res shr state cpu mem time threads tgid io_r io_w fds pss swap "
-           "cgroup command";
+           "gpu gpu_mem cgroup command";
 }
 
 int columns_configure(const char *spec, char *err, size_t errcap)
@@ -571,6 +604,18 @@ int column_raw_value(const column_t *c, const proc_t *p, char *buf, size_t n)
         if (p->swap == ULLONG_MAX)
             return 0;
         snprintf(buf, n, "%llu", p->swap);
+        return 1;
+    }
+    if (strcmp(id, "gpu") == 0) {
+        if (!(p->gpu >= 0.0))
+            return 0;
+        snprintf(buf, n, "%.1f", p->gpu);
+        return 1;
+    }
+    if (strcmp(id, "gpu_mem") == 0) {
+        if (p->gpu_mem == ULLONG_MAX)
+            return 0;
+        snprintf(buf, n, "%llu", p->gpu_mem);
         return 1;
     }
     if (strcmp(id, "io_r") == 0) {

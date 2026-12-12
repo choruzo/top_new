@@ -20,6 +20,15 @@
 #include "procdata.h"
 #include <limits.h>
 
+/* Layout of the records returned by getdents64(2). */
+struct mtop_dirent64 {
+    unsigned long long d_ino;
+    long long d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
 void proc_list_init(proc_list_t *l)
 {
     l->items = NULL;
@@ -220,6 +229,272 @@ static int permission_error(void)
     return errno == EACCES || errno == EPERM;
 }
 
+/* ------------------------------------------------------------------ */
+/* per-process GPU clients (PROC_NEED_GPU)                             */
+/* ------------------------------------------------------------------ */
+
+#define GPU_FDINFO_MAX 16384
+#define GPU_MAX_CLIENTS 8
+
+static unsigned long long gpu_key(unsigned long long client, const char *name)
+{
+    unsigned long long h = 1469598103934665603ULL;
+
+    while (*name) {
+        h ^= (unsigned char)*name++;
+        h *= 1099511628211ULL;
+    }
+    h ^= client;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+static int gpu_number(const char *s, unsigned long long *out)
+{
+    char *end;
+
+    while (*s == ' ' || *s == '\t')
+        s++;
+    errno = 0;
+    *out = strtoull(s, &end, 10);
+    return end == s || errno == ERANGE ? -1 : 0;
+}
+
+/* fdinfo memory counters carry a unit ("KiB" in current kernels). */
+static int gpu_memory(const char *s, unsigned long long *out)
+{
+    char *end;
+    unsigned long long v;
+
+    while (*s == ' ' || *s == '\t')
+        s++;
+    errno = 0;
+    v = strtoull(s, &end, 10);
+    if (end == s || errno == ERANGE)
+        return -1;
+    while (*end == ' ' || *end == '\t')
+        end++;
+    if (strncmp(end, "KiB", 3) == 0)
+        v *= 1024ULL;
+    else if (strncmp(end, "MiB", 3) == 0)
+        v *= 1024ULL * 1024ULL;
+    else if (strncmp(end, "GiB", 3) == 0)
+        v *= 1024ULL * 1024ULL * 1024ULL;
+    else if (strncmp(end, "kB", 2) == 0 || strncmp(end, "MB", 2) == 0)
+        v *= 1000ULL;
+    else if (strncmp(end, "GB", 2) == 0)
+        v *= 1000ULL * 1000ULL * 1000ULL;
+    *out = v;
+    return 0;
+}
+
+static gpu_eng_t *gpu_engine(proc_t *p, unsigned long long key)
+{
+    int i;
+
+    for (i = 0; i < p->gpu_neng; i++)
+        if (p->gpu_eng[i].key == key)
+            return &p->gpu_eng[i];
+    if (p->gpu_neng >= PROC_GPU_MAX_ENG)
+        return NULL;
+    memset(&p->gpu_eng[p->gpu_neng], 0, sizeof p->gpu_eng[0]);
+    p->gpu_eng[p->gpu_neng].key = key;
+    p->gpu_eng[p->gpu_neng].capacity = 1;
+    return &p->gpu_eng[p->gpu_neng++];
+}
+
+/* Engine name of a "drm-<prefix><name>: value" line, or NULL. */
+static const char *gpu_line_name(const char *line, const char *prefix,
+                                 char *name, size_t cap)
+{
+    const char *s = line + strlen(prefix);
+    const char *colon = strchr(s, ':');
+    size_t n;
+
+    if (!colon)
+        return NULL;
+    n = (size_t)(colon - s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+        n--;
+    if (n == 0 || n >= cap)
+        return NULL;
+    memcpy(name, s, n);
+    name[n] = '\0';
+    return colon + 1;
+}
+
+/*
+ * Parse one DRM fdinfo file. Engines are appended to p; the memory is
+ * returned separately so the caller can decide between the resident and
+ * the total (drm-memory-*) region lines.
+ */
+static void gpu_parse_fdinfo(proc_t *p, unsigned long long client, char *buf,
+                             unsigned long long *mem_res,
+                             unsigned long long *mem_tot,
+                             int *have_res, int *have_tot)
+{
+    char *line, *save = NULL;
+
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        char name[48];
+        const char *val;
+        unsigned long long v;
+        gpu_eng_t *e;
+
+        if (strncmp(line, "drm-engine-capacity-", 20) == 0) {
+            val = gpu_line_name(line, "drm-engine-capacity-", name,
+                                sizeof name);
+            if (val && gpu_number(val, &v) == 0) {
+                e = gpu_engine(p, gpu_key(client, name));
+                if (e)
+                    e->capacity = v ? (unsigned)v : 1;
+            }
+        } else if (strncmp(line, "drm-engine-", 11) == 0) {
+            val = gpu_line_name(line, "drm-engine-", name, sizeof name);
+            if (val && gpu_number(val, &v) == 0) {
+                e = gpu_engine(p, gpu_key(client, name));
+                if (e) {
+                    e->ns = v;
+                    e->have_ns = 1;
+                }
+            }
+        } else if (strncmp(line, "drm-cycles-", 11) == 0) {
+            val = gpu_line_name(line, "drm-cycles-", name, sizeof name);
+            if (val && gpu_number(val, &v) == 0) {
+                e = gpu_engine(p, gpu_key(client, name));
+                if (e) {
+                    e->cycles = v;
+                    e->have_cycles = 1;
+                }
+            }
+        } else if (strncmp(line, "drm-total-cycles-", 17) == 0) {
+            val = gpu_line_name(line, "drm-total-cycles-", name, sizeof name);
+            if (val && gpu_number(val, &v) == 0) {
+                e = gpu_engine(p, gpu_key(client, name));
+                if (e) {
+                    e->total = v;
+                    e->have_total = 1;
+                }
+            }
+        } else if (strncmp(line, "drm-resident-", 13) == 0) {
+            val = strchr(line + 13, ':');
+            if (val && gpu_memory(val + 1, &v) == 0) {
+                *mem_res += v;
+                *have_res = 1;
+            }
+        } else if (strncmp(line, "drm-memory-", 11) == 0) {
+            val = strchr(line + 11, ':');
+            if (val && gpu_memory(val + 1, &v) == 0) {
+                *mem_tot += v;
+                *have_tot = 1;
+            }
+        }
+    }
+}
+
+/*
+ * Walk /proc/<pid>/fd, but open fdinfo only for descriptors that point into
+ * /dev/dri: a process with hundreds of sockets or files pays one readlink
+ * each, not one open+read of fdinfo. Several fds of the same DRM client
+ * repeat the same counters, so they are deduplicated by drm-client-id.
+ * A process that is not a DRM client keeps gpu = -1 and gpu_mem = unknown.
+ */
+static void gpu_scan_proc(int pid, proc_t *p, int rootfd)
+{
+    static _Alignas(8) char dbuf[8192];
+    static char buf[GPU_FDINFO_MAX];
+    char rel[64], target[512];
+    unsigned long long clients[GPU_MAX_CLIENTS];
+    int nclients = 0, fd;
+
+    p->gpu_scanned = 1;
+    p->gpu = -1.0;
+    p->gpu_mem = ULLONG_MAX;
+    p->gpu_time = -1.0;
+    p->gpu_neng = 0;
+
+    snprintf(rel, sizeof rel, "%d/fd", pid);
+    fd = openat(rootfd, rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+
+    for (;;) {
+        long n = syscall(SYS_getdents64, fd, dbuf, sizeof dbuf), off = 0;
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        while (off < n) {
+            const struct mtop_dirent64 *de = (const void *)(dbuf + off);
+            ssize_t tl, got;
+            unsigned long long client, mem_res = 0, mem_tot = 0;
+            int have_res = 0, have_tot = 0, i, dup = 0;
+
+            if (de->d_reclen < offsetof(struct mtop_dirent64, d_name) + 1 ||
+                off + (long)de->d_reclen > n)
+                break;
+            off += de->d_reclen;
+            if (!is_all_digits(de->d_name))
+                continue;
+
+            snprintf(rel, sizeof rel, "%d/fd/%s", pid, de->d_name);
+            tl = readlinkat(rootfd, rel, target, sizeof target - 1);
+            if (tl < 0)
+                continue;
+            target[tl] = '\0';
+            if (!strstr(target, "/dri/"))
+                continue;
+
+            snprintf(rel, sizeof rel, "%d/fdinfo/%s", pid, de->d_name);
+            got = slurp_at(rootfd, rel, buf, sizeof buf);
+            if (got <= 0)
+                continue;
+
+            /*
+             * The client id and driver arrive before the counters.
+             * strtoull() stops at the newline, so the buffer is left intact
+             * for gpu_parse_fdinfo(). Both keys mark a real DRM client.
+             */
+            {
+                char *line = buf, *nl;
+                int have_driver = 0, have_client = 0;
+
+                client = 0;
+                while (line && *line) {
+                    nl = strchr(line, '\n');
+                    if (strncmp(line, "drm-driver:", 11) == 0)
+                        have_driver = 1;
+                    if (strncmp(line, "drm-client-id:", 14) == 0 &&
+                        gpu_number(line + 14, &client) == 0)
+                        have_client = 1;
+                    line = nl ? nl + 1 : NULL;
+                }
+                dup = !have_driver || !have_client;
+            }
+            if (dup)
+                continue;
+            for (i = 0; i < nclients; i++)
+                if (clients[i] == client)
+                    dup = 1;
+            if (dup)
+                continue;
+            if (nclients < GPU_MAX_CLIENTS)
+                clients[nclients++] = client;
+
+            gpu_parse_fdinfo(p, client, buf, &mem_res, &mem_tot,
+                             &have_res, &have_tot);
+            if (have_res || have_tot) {
+                if (p->gpu_mem == ULLONG_MAX)
+                    p->gpu_mem = 0;
+                p->gpu_mem += have_res ? mem_res : mem_tot;
+            }
+        }
+    }
+    close(fd);
+}
+
 /*
  * Read one process. All files are opened relative to the cached proc root
  * descriptor, and each one is a single openat()+read()+close(). statm is only
@@ -251,6 +526,9 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
     p->pss = p->swap = ULLONG_MAX;
     p->io_read = p->io_write = ULLONG_MAX;
     p->io_rrate = p->io_wrate = -1.0;
+    p->gpu = -1.0;
+    p->gpu_mem = ULLONG_MAX;
+    p->gpu_time = -1.0;
 
     memcpy(rel, name, namelen);
     memcpy(rel + namelen, "/stat", sizeof "/stat");
@@ -294,6 +572,8 @@ static int read_proc_at(int pid, const char *name, size_t namelen,
     }
     if (need & PROC_NEED_FDS)
         p->nfds = proc_count_fds(pid);
+    if (need & PROC_NEED_GPU)
+        gpu_scan_proc(pid, p, rootfd);
     if (need & PROC_NEED_CGROUP)
         (void)cgroup_get_full(pid, p->starttime);
 
@@ -358,6 +638,9 @@ int pd_task(int tgid, int tid, proc_t *p, int *processor)
     p->nfds = -1;
     p->pss = p->swap = p->io_read = p->io_write = ULLONG_MAX;
     p->io_rrate = p->io_wrate = -1;
+    p->gpu = -1.0;
+    p->gpu_mem = ULLONG_MAX;
+    p->gpu_time = -1.0;
     if (proc_parse_stat_line(buf, p, &pages))
         return -1;
     p->rss = pages * (unsigned long long)sysconst()->page_size;
@@ -487,15 +770,6 @@ int proc_signal_checked(int pid, unsigned long long starttime, int sig)
     return kill(pid, sig);
 }
 
-/* The layout of the records returned by getdents64(2). */
-struct mtop_dirent64 {
-    unsigned long long d_ino;
-    long long d_off;
-    unsigned short d_reclen;
-    unsigned char d_type;
-    char d_name[];
-};
-
 static int append_proc(proc_list_t *l, const proc_t *p)
 {
     if (l->n == l->cap) {
@@ -543,6 +817,16 @@ static int append_tasks(proc_list_t *l, const proc_t *owner, unsigned need)
             p.nfds = owner->nfds;
             p.pss = owner->pss;
             p.swap = owner->swap;
+            /* fdinfo describes the process, not each thread: show it on
+             * the leader row only, like the process RSS. */
+            if (p.pid == owner->pid) {
+                p.gpu_scanned = owner->gpu_scanned;
+                p.gpu_neng = owner->gpu_neng;
+                p.gpu_time = owner->gpu_time;
+                p.gpu = owner->gpu;
+                p.gpu_mem = owner->gpu_mem;
+                memcpy(p.gpu_eng, owner->gpu_eng, sizeof p.gpu_eng);
+            }
             /* I/O is per task; do not duplicate aggregate process counters. */
             if (need & PROC_NEED_IO) {
                 procinfo_t extra;
@@ -684,7 +968,7 @@ static const prev_t *find_prev(const proc_state_t *st, int pid,
 
 void compute_proc_pct(proc_list_t *l, proc_state_t *st,
                       unsigned long long dt, unsigned long long mem_total_kb,
-                      int ncpu)
+                      int ncpu, unsigned need)
 {
     size_t i;
     double total_kb = (double)mem_total_kb;
@@ -707,6 +991,57 @@ void compute_proc_pct(proc_list_t *l, proc_state_t *st,
         if (pv && p->pss == ULLONG_MAX && p->swap == ULLONG_MAX) {
             p->pss = pv->pss;
             p->swap = pv->swap;
+        }
+        /*
+         * fdinfo is expensive and read every few seconds (see snapshot.c):
+         * between passes the caller leaves gpu_scanned clear, so the raw
+         * counters, the timestamp and the last percentage are carried.
+         */
+        if (p->gpu_scanned) {
+            double best = -1.0;
+
+            if (p->gpu_neng > 0 && pv && pv->gpu_neng > 0 &&
+                now > pv->gpu_time) {
+                double elapsed = now - pv->gpu_time;
+                int k;
+
+                for (k = 0; k < p->gpu_neng; k++) {
+                    const gpu_eng_t *e = &p->gpu_eng[k];
+                    const gpu_eng_t *pe = NULL;
+                    double util = -1.0;
+                    int j;
+
+                    for (j = 0; j < pv->gpu_neng; j++)
+                        if (pv->gpu_eng[j].key == e->key) {
+                            pe = &pv->gpu_eng[j];
+                            break;
+                        }
+                    if (!pe)
+                        continue;
+                    if (e->have_ns && pe->have_ns && e->ns >= pe->ns) {
+                        unsigned cap = e->capacity ? e->capacity : 1;
+
+                        util = (double)(e->ns - pe->ns) /
+                               (elapsed * 1e9) * 100.0 / (double)cap;
+                    } else if (e->have_cycles && pe->have_cycles &&
+                               e->have_total && pe->have_total &&
+                               e->cycles >= pe->cycles &&
+                               e->total > pe->total) {
+                        util = (double)(e->cycles - pe->cycles) * 100.0 /
+                               (double)(e->total - pe->total);
+                    }
+                    if (util > best)
+                        best = util;
+                }
+            }
+            p->gpu = best;
+            p->gpu_time = now;
+        } else if ((need & PROC_NEED_GPU) && pv) {
+            p->gpu = pv->gpu;
+            p->gpu_mem = pv->gpu_mem;
+            p->gpu_neng = pv->gpu_neng;
+            p->gpu_time = pv->gpu_time;
+            memcpy(p->gpu_eng, pv->gpu_eng, sizeof p->gpu_eng);
         }
         p->pcpu = 0.0;
         if (dt > 0) {
@@ -747,6 +1082,12 @@ void proc_state_save(proc_state_t *st, const proc_list_t *l)
         st->items[i].ticks = l->items[i].utime + l->items[i].stime;
         st->items[i].pss = l->items[i].pss;
         st->items[i].swap = l->items[i].swap;
+        st->items[i].gpu = l->items[i].gpu;
+        st->items[i].gpu_mem = l->items[i].gpu_mem;
+        st->items[i].gpu_time = l->items[i].gpu_time;
+        st->items[i].gpu_neng = l->items[i].gpu_neng;
+        memcpy(st->items[i].gpu_eng, l->items[i].gpu_eng,
+               sizeof st->items[i].gpu_eng);
     }
     st->n = l->n;
     if (st->n > 1)

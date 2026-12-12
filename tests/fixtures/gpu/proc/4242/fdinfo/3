@@ -1,0 +1,11 @@
+pos:	0
+flags:	02100002
+drm-driver:	amdgpu
+drm-client-id:	7
+drm-pdev:	0000:05:00.0
+drm-resident-vram:	1024 KiB
+drm-resident-gtt:	2 MiB
+drm-memory-vram:	4096 KiB
+drm-engine-gfx:	1000000000 ns
+drm-engine-compute:	500000000 ns
+drm-engine-capacity-gfx:	2
