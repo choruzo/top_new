@@ -10,6 +10,10 @@ Las versiones corresponden a las etiquetas del repositorio.
 - `install.sh`: instalación desde GitHub con `curl … | sh` o `wget`, con
   comprobación SHA256, `PREFIX`, `MTOP_VERSION` y `UNINSTALL=1`.
 
+### Cambiado
+
+- README en inglés; el español pasa a README.es.md.
+
 ## 1.0 — 2026-12-10
 
 ### Añadido
