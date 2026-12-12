@@ -52,7 +52,22 @@ Choose a layout expression or the default, server or laptop preset.
 .BI \-\-columns " list"
 Process column IDs separated by spaces or commas. Quote space-separated lists.
 IDs include pid, user, pri, ni, virt, res, shr, state, cpu, mem, time,
-command, threads, tgid, io_r, io_w, fds, pss, swap and cgroup.
+command, threads, tgid, io_r, io_w, fds, pss, swap, cgroup, net_rx and
+net_tx.
+.PP
+.B net_rx
+and
+.B net_tx
+(titles RX/s and TX/s) are the TCP bytes per second read and acknowledged
+by the process's sockets since the previous frame. They use a
+NETLINK_SOCK_DIAG dump plus the socket inodes in /proc/<pid>/fd; the fd walk
+runs at most every two seconds, so a socket opened just after a walk may
+appear on the next one. Only TCP is counted (no UDP or QUIC), a socket
+shared by several processes counts for the lowest pid, and other users'
+processes need root (their fd links are unreadable and show as unknown).
+The first sample of a socket only sets the baseline, so a long-lived
+connection does not show its whole history as one spike. Without a real
+procfs root (--proc-root fixture) the values are unknown.
 .TP
 .BI \-\-sort " column"
 Initial sort column; prefix with \- for descending or + for ascending.
@@ -316,8 +331,8 @@ Writes use a temporary file, fsync and atomic rename, preserving file mode
 writes JSON Lines with time, load, CPU, memory, tasks and process rows.
 Bytes are integers, percentages have one decimal and unknowns are null.
 Command lines appear only with cmdline enabled. Optional fields such as
-shr, io_r, io_w, fds, pss, swap and cgroup appear only when requested by
-active columns. Batch filters apply to JSON and CSV alike.
+shr, io_r, io_w, net_rx, net_tx, fds, pss, swap and cgroup appear only when
+requested by active columns. Batch filters apply to JSON and CSV alike.
 .PP
 .B \-\-csv
 uses active column IDs for the first header, then raw values: bytes,

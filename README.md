@@ -97,9 +97,20 @@ terminal. `mtop --help` lists every option; `man mtop` explains them.
 Process columns (`--columns`, separated by spaces or commas): `pid`, `user`,
 `pri`, `ni`, `virt`, `res`, `shr`, `state`, `cpu`, `mem`, `time`,
 `threads`, `tgid`, `io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup`,
-`command`. The default is `pid user pri ni virt res state cpu mem time
-command`; columns that need extra reads (`shr`, `io_*`, `fds`, `pss`,
-`swap`, `cgroup`) cost nothing while hidden. `%CPU` 100 means one busy core.
+`net_rx`, `net_tx`, `command`. The default is `pid user pri ni virt res
+state cpu mem time command`; columns that need extra reads (`shr`, `io_*`,
+`net_*`, `fds`, `pss`, `swap`, `cgroup`) cost nothing while hidden. `%CPU`
+100 means one busy core.
+
+`net_rx` and `net_tx` (`RX/s`, `TX/s`) are TCP bytes per second read and
+acknowledged by the process's sockets since the previous frame. They need a
+NETLINK_SOCK_DIAG dump and the socket inodes under `/proc/<pid>/fd`; that fd
+walk runs at most every two seconds, so a socket opened just after a walk
+shows up on the next one. Only TCP is counted (no UDP or QUIC), a socket
+shared by several processes counts for the lowest PID, and other users'
+processes need root: their fd links are unreadable and the value stays
+unknown. A socket's first sample only sets the baseline, so a long-lived
+connection does not appear as one huge spike.
 
 ## Keys
 
@@ -289,9 +300,9 @@ overridden with `color.<role>`. Roles: `default`, `dim`, `label`, `value`,
 `--json` writes one JSON object per frame on one line (JSON Lines with
 `-n N`): time, load, CPU, memory, tasks and one entry per process. Bytes are
 integers, percentages have one decimal and unknown values are `null`.
-Optional fields (`shr`, `io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup`)
-appear when the active columns ask for them. `-u`, `-p`, `--hide-kthreads`
-and `--cmdline` apply as in batch mode.
+Optional fields (`shr`, `io_r`, `io_w`, `net_rx`, `net_tx`, `fds`, `pss`,
+`swap`, `cgroup`) appear when the active columns ask for them. `-u`, `-p`,
+`--hide-kthreads` and `--cmdline` apply as in batch mode.
 
 ```sh
 mtop -n 1 --json | jq '[.procs[] | {pid, comm, res}] | sort_by(.res) | reverse | .[0:5]'

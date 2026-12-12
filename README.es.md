@@ -329,8 +329,8 @@ memoria, las tareas y un elemento por proceso con los datos que la vista
 recoge. Los bytes son enteros, los porcentajes llevan un decimal y lo
 desconocido es `null`, nunca un cero inventado. La línea de comandos solo
 aparece si el modo `cmdline` está activo. Los campos opcionales (`shr`,
-`io_r`, `io_w`, `fds`, `pss`, `swap`, `cgroup`) se incluyen cuando las
-columnas activas piden esos datos; si no, se omiten.
+`io_r`, `io_w`, `net_rx`, `net_tx`, `fds`, `pss`, `swap`, `cgroup`) se
+incluyen cuando las columnas activas piden esos datos; si no, se omiten.
 
 ```sh
 mtop -d 1 --json | jq -r '.procs[] | select(.cpu > 25) | "\(.pid) \(.cpu)% \(.comm)"'
@@ -630,6 +630,7 @@ separadas por espacios o comas:
 | `threads` | `THR` | número de hilos del proceso |
 | `tgid` | `TGID` | proceso dueño del hilo; coincide con PID en modo proceso |
 | `io_r` / `io_w` | `IO_R/s` / `IO_W/s` | bytes leídos/escritos por segundo; lee `io`, primera muestra o sin permiso: `-` |
+| `net_rx` / `net_tx` | `RX/s` / `TX/s` | bytes TCP por segundo leídos/confirmados por los sockets del proceso; solo TCP, primera muestra de cada socket: línea base |
 | `fds` | `FDS` | descriptores abiertos; recorre `fd` solo si se pide |
 | `pss` / `swap` | `PSS` / `SWAP` | memoria proporcional y swap; lee `smaps_rollup` o suma `smaps`, desconocido: `-` |
 | `cgroup` | `CGROUP` | últimos dos componentes de la ruta del cgroup, con caché por PID y `starttime` |
@@ -641,6 +642,17 @@ Cuando el panel se estrecha se ocultan columnas por prioridad (primero
 `pri`, `ni`, `shr`, `virt`, `time`...); `command` y `pid` se quedan
 siempre. Se puede ordenar por cualquier columna; los números empiezan de
 mayor a menor y el texto en orden alfabético.
+
+`net_rx` y `net_tx` (`RX/s`, `TX/s`) suman los bytes TCP que los sockets
+del proceso han leído y confirmado desde el refresco anterior. Se obtienen
+de un volcado NETLINK_SOCK_DIAG más los inodos de `/proc/<pid>/fd`; ese
+recorrido de descriptores se hace como mucho cada dos segundos, así que un
+socket recién abierto puede aparecer en el siguiente. Solo se cuenta TCP
+(nada de UDP ni QUIC), un socket compartido por varios procesos se apunta
+al PID más bajo y los procesos de otros usuarios necesitan root: sus
+enlaces `fd` no se pueden leer y el valor queda desconocido. La primera
+muestra de un socket solo fija la línea base, para que una conexión larga
+no salga como un pico con toda su historia.
 
 ## Paneles y distribución
 
