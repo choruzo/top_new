@@ -86,7 +86,7 @@ const char *panel_names(void);
 extern const panel_ops_t PANEL_HEADER, PANEL_CPU, PANEL_MEM, PANEL_TOPMEM,
                          PANEL_PROCS, PANEL_WATCH, PANEL_GUARD, PANEL_DETAIL,
                          PANEL_DISK, PANEL_NET, PANEL_PSI, PANEL_TEMP,
-                         PANEL_CGROUPS, PANEL_GRAPH;
+                         PANEL_CGROUPS, PANEL_GRAPH, PANEL_GPU;
 
 /*
  * Graph panel (panel_graph.c): show history metric id (hist_find()) in p,
