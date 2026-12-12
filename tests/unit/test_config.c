@@ -519,7 +519,8 @@ int main(void)
             join(directory, sizeof directory, dir, "not-a-file");
             check(mkdir(directory, 0700) == 0, "make a directory target");
             check(config_write_keys(directory, keys, values, 1, err,
-                                   sizeof err) != 0,
+                                   sizeof err) != 0 &&
+                  strstr(err, "not a regular file") != NULL,
                   "directory target is refused cleanly");
             check(stat(directory, &st) == 0 && S_ISDIR(st.st_mode),
                   "directory target is not unlinked");

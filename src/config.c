@@ -835,8 +835,11 @@ int config_write_keys(const char *path, const char *const keys[],
         return -1;
     if (mkdir_p(dir, err, errcap) != 0)
         return -1;
-    if (read_whole(target, &in, err, errcap) != 0)
-        return -1;
+    /*
+     * Inspect the resolved target before reading it: a device or directory
+     * is refused, and a file owned by another uid is never opened for a
+     * rewrite (this also avoids a misleading read error for it).
+     */
     if (stat(target, &st) == 0) {
         if (!S_ISREG(st.st_mode)) {
             set_err(err, errcap, "%s: not a regular file", target);
@@ -852,6 +855,8 @@ int config_write_keys(const char *path, const char *const keys[],
         set_err(err, errcap, "%s: %s", target, strerror(errno));
         goto done;
     }
+    if (read_whole(target, &in, err, errcap) != 0)
+        return -1;
 
     /* Keep the line ending style of the file for replaced/appended lines. */
     for (pos = 0; pos + 1 < in.len; pos++)
