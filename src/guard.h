@@ -170,7 +170,9 @@ int guard_detach(double ttl, char *err, size_t errcap);
 /* $XDG_RUNTIME_DIR/mtop, else /tmp/mtop-$UID (created 0700). */
 const char *guard_state_dir(void);
 
-/* Detached guards found in the state dir (stale files are removed). */
+/* Detached guards found in the state dir. A state file is removed only when
+ * its identity is provably gone; entries that cannot be verified are hidden
+ * but kept (the binary may have been renamed or the root not be procfs). */
 typedef struct {
     int pid;
     double started;             /* wall-clock seconds since the epoch */

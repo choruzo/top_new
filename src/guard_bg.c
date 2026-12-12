@@ -258,8 +258,22 @@ int guard_detach(double ttl, char *err, size_t cap)
     if (pid != 0) sigprocmask(SIG_SETMASK, &oldmask, NULL);
     if (pid < 0) { error_text(err, cap, "fork"); close(dir); close(pipes[0]); close(pipes[1]); return -1; }
     if (!pid) {
-        int nullfd, result;
+        int nullfd, result, grand;
+
         close(pipes[0]);
+        /*
+         * Double fork: the intermediate child exits at once (the parent
+         * reaps it), so the guard is reparented away from mtop and cannot
+         * stay a zombie until mtop exits. The guard reports its pid over
+         * the pipe, which keeps the returned pid correct.
+         */
+        grand = fork();
+        if (grand < 0) {
+            ready = errno ? errno : EIO;
+            pipe_int(pipes[1], -ready); _exit(1);
+        }
+        if (grand > 0)
+            _exit(0);
         if (setsid() < 0) goto detach_failed;
         nullfd = open("/dev/null", O_RDWR);
         if (nullfd < 0) goto detach_failed;
@@ -288,25 +302,48 @@ int guard_detach(double ttl, char *err, size_t cap)
             }
         }
         if (write_state()) goto detach_failed;
-        ready = 1; pipe_int(pipes[1], ready); close(pipes[1]);
+        ready = getpid();
+        pipe_int(pipes[1], ready); close(pipes[1]);
         result = guard_run_headless(ttl);
         unlinkat(dir, detached_file, 0); close(dir); _exit(result);
 detach_failed:
-        ready = errno ? errno : EIO; ready = -ready;
-        pipe_int(pipes[1], ready); _exit(1);
+        ready = errno ? errno : EIO;
+        pipe_int(pipes[1], -ready); _exit(1);
     }
     close(dir); close(pipes[1]);
     do { n = read(pipes[0], &ready, sizeof ready); } while (n < 0 && errno == EINTR);
     close(pipes[0]);
-    if (n != sizeof ready || ready != 1) {
-        errno = ready < 0 ? -ready : EIO; error_text(err, cap, "detach");
-        waitpid(pid, NULL, WNOHANG); return -1;
+    /* Reap the intermediate child now; the guard itself is no longer ours. */
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    if (n != sizeof ready || ready <= 0) {
+        errno = (n == sizeof ready && ready < 0) ? -ready : EIO;
+        error_text(err, cap, "detach");
+        return -1;
     }
-    guard_clear(); return pid;
+    guard_clear(); return ready;
 }
 
 /* State files are only hints. Both the identity and the executable must
  * still match before a remote process is exposed or signalled. */
+/*
+ * Positive answer only when /proc says the identity is really gone (ENOENT
+ * or a different starttime). A synthetic root or an unreadable entry is
+ * "unknown", not "dead": its state file must survive.
+ */
+static int identity_dead(int pid, unsigned long long starttime)
+{
+    char path[64]; struct stat st; unsigned long long now;
+
+    if (pid <= 1 || !proc_root_is_procfs() || !starttime)
+        return -1;
+    snprintf(path, sizeof path, "/proc/%d", pid);
+    if (stat(path, &st))
+        return errno == ENOENT ? 1 : -1;
+    now = proc_starttime(pid);
+    if (!now)
+        return -1;
+    return now != starttime;
+}
 static int same_executable(int pid, unsigned long long starttime)
 {
     char path[64], executable[MTOP_PATH_MAX]; struct stat ours, theirs, owner;
@@ -357,7 +394,19 @@ static int read_state(int dir, int pid, state_t *out)
         else if (!strncmp(line, "log=", 4)) snprintf(out->remote.last_log, sizeof out->remote.last_log, "%.*s", GUARD_LINE_MAX - 1, line + 4);
     }
     int failed = ferror(f); fclose(f);
-    if (failed || filepid != pid || !same_executable(pid, out->start)) { errno = ESRCH; return -1; }
+    if (failed || filepid != pid) { errno = EINVAL; return -1; }
+    {
+        int dead = identity_dead(pid, out->start);
+
+        if (dead > 0) { errno = ESRCH; return -1; }
+        if (dead < 0 || !same_executable(pid, out->start)) {
+            /* Cannot prove it dead, or it is alive but not our guard:
+             * hide the entry and keep the file for a later, definitive
+             * check (a renamed binary must not lose its state). */
+            errno = EPERM;
+            return -1;
+        }
+    }
     out->remote.pid = pid; return 0;
 }
 int guard_remote_list(guard_remote_t *out, int max)
