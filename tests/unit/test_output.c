@@ -410,6 +410,35 @@ static void synthetic_tests(void)
               "CSV rows are CRLF");
         free(csv);
     }
+
+    /* CSV has no escape for control bytes: C0, DEL and invalid UTF-8
+     * (including a lone C1 byte) become '?', while a valid UTF-8 sequence
+     * that encodes a C1 codepoint is kept, like the JSON escaper does. */
+    {
+        static const char weird[] = "\x1b[41mEVIL\x07\xc2\x9b\x80\x7fZ";
+        static const char want[] =
+            "pid,command\r\n43,?[41mEVIL?\xc2\x9b??Z\r\n";
+        char *csv = NULL;
+        FILE *f;
+
+        check(columns_configure("pid,command", err, sizeof err) == 0,
+              "configure CSV columns for controls");
+        base_snapshot(&s, &p, 43, weird);
+        view_build(&s);
+        f = open_memstream(&csv, &len);
+        check(f != NULL, "open CSV stream for controls");
+        if (f) {
+            output_csv(f, &s, 1);
+            fclose(f);
+        }
+        check(csv && strcmp(csv, want) == 0,
+              "CSV replaces control bytes and keeps valid UTF-8");
+        check(csv && strchr(csv, '\x1b') == NULL &&
+              strchr(csv, '\x07') == NULL && strchr(csv, 0x7f) == NULL &&
+              strchr(csv, (char)0x80) == NULL,
+              "CSV contains no raw C0, DEL or invalid byte");
+        free(csv);
+    }
 }
 
 static void fixture_tests(void)
