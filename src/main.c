@@ -23,6 +23,7 @@
 #include "guard.h"
 #include "output.h"
 #include "procinfo.h"
+#include "profile.h"
 #include "sysstats.h"
 #include "util.h"
 #include "view.h"
@@ -49,6 +50,8 @@ static void usage(FILE *out)
         "  --config FILE    read settings from FILE\n"
         "                   (default $XDG_CONFIG_HOME/mtop/mtoprc, else\n"
         "                    $HOME/.config/mtop/mtoprc)\n"
+        "  --profile NAME   apply the saved profile NAME (\"\" = none)\n"
+        "  --list-profiles  print the saved profile names, one per line\n"
         "  --colors=MODE    color depth: auto, none, 8, 16, 256 or true\n"
         "  --ascii          use an ASCII-only glyph set\n"
         "  --no-mouse       disable mouse support\n"
@@ -404,7 +407,8 @@ int main(int argc, char **argv)
         OPT_ASCII, OPT_NO_MOUSE, OPT_LAYOUT, OPT_COLUMNS, OPT_SORT, OPT_CMDLINE,
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
         OPT_SYS_ROOT, OPT_JSON, OPT_CSV, OPT_GUARD_LOG,
-        OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP
+        OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP,
+        OPT_PROFILE, OPT_LIST_PROFILES
     };
     static const struct option long_opts[] = {
         { "proc-root",  required_argument, NULL, OPT_PROC_ROOT  },
@@ -415,6 +419,8 @@ int main(int argc, char **argv)
         { "bench",      required_argument, NULL, OPT_BENCH      },
         { "bench-draw", required_argument, NULL, OPT_BENCH_DRAW },
         { "config",     required_argument, NULL, OPT_CONFIG     },
+        { "profile",    required_argument, NULL, OPT_PROFILE    },
+        { "list-profiles", no_argument,    NULL, OPT_LIST_PROFILES },
         { "colors",     required_argument, NULL, OPT_COLORS     },
         { "ascii",      no_argument,       NULL, OPT_ASCII      },
         { "no-mouse",   no_argument,       NULL, OPT_NO_MOUSE   },
@@ -445,6 +451,8 @@ int main(int argc, char **argv)
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
     const char *opt_columns = NULL, *opt_sort = NULL, *opt_delay = NULL;
     const char *opt_user = NULL, *opt_watch_name = NULL;
+    const char *opt_profile = NULL;
+    int opt_list_profiles = 0;
     char opt_pids[256] = "";
     int opt_tree = 0, opt_threads = 0;
     const char *opt_rules[CONFIG_RULES_MAX];
@@ -507,6 +515,8 @@ int main(int argc, char **argv)
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
         case OPT_CONFIG: opt_config = optarg; break;
+        case OPT_PROFILE: opt_profile = optarg; break;
+        case OPT_LIST_PROFILES: opt_list_profiles = 1; break;
         case OPT_COLORS: opt_colors = optarg; break;
         case OPT_ASCII: opt_ascii = 1; break;
         case OPT_NO_MOUSE: opt_no_mouse = 1; break;
@@ -521,6 +531,14 @@ int main(int argc, char **argv)
     /* anything left is the command of a watched test (mtop ... -- CMD) */
     if (optind < argc)
         child_argv = &argv[optind];
+    if (opt_list_profiles) {
+        char names[PROFILE_LIST_MAX][PROFILE_NAME_MAX];
+        int n = profile_list(names, PROFILE_LIST_MAX), i;
+
+        for (i = 0; i < n; i++)
+            printf("%s\n", names[i]);
+        return 0;
+    }
     if (proc_root_arg)
         proc_root_set(proc_root_arg);
     if (!sys_root_arg)
@@ -529,14 +547,33 @@ int main(int argc, char **argv)
         sys_root_set(sys_root_arg);
 
     /*
-     * Precedence: defaults < mtoprc < command line. The file is loaded first
-     * (using --config if given) and every command-line setting is applied on
-     * top of it, in a fixed order that does not depend on argv order.
+     * Precedence: defaults < mtoprc < profile < command line. A profile
+     * named on the command line wins, including "" (none); otherwise the
+     * "profile = NAME" key of mtoprc selects it. Every command-line setting
+     * is applied on top, in a fixed order that does not depend on argv order.
      */
     config_defaults(&cfg);
-    if (config_load(&cfg, opt_config, err, sizeof err) != 0) {
-        fprintf(stderr, "mtop: %s\n", err);
-        return 1;
+    if (opt_profile) {
+        if (profile_load(&cfg, opt_config, opt_profile, err, sizeof err) != 0) {
+            fprintf(stderr, "mtop: %s\n", err);
+            return 1;
+        }
+        profile_set_active(opt_profile);
+    } else {
+        if (profile_load(&cfg, opt_config, NULL, err, sizeof err) != 0) {
+            fprintf(stderr, "mtop: %s\n", err);
+            return 1;
+        }
+        if (cfg.profile[0]) {
+            if (profile_load(&cfg, opt_config, cfg.profile, err,
+                             sizeof err) != 0) {
+                fprintf(stderr, "mtop: %s\n", err);
+                return 1;
+            }
+            profile_set_active(cfg.profile);
+        } else {
+            profile_set_active("");
+        }
     }
     if ((opt_colors && apply_opt(&cfg, "--colors", "colors", opt_colors) != 0) ||
         (opt_layout && apply_opt(&cfg, "--layout", "layout", opt_layout) != 0) ||

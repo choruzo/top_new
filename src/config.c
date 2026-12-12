@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 
 #include "config.h"
+#include "profile.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -134,7 +135,7 @@ static int parse_delay(const char *v, double *out)
 static const char *const known_keys[] = {
     "layout", "columns", "sort", "delay", "colors", "ascii", "mouse", "theme",
     "cmdline", "hide_kthreads", "user", "tree", "watch_pids", "watch_name", "rule", "dry_run", "threads", "guard_interval",
-    "guard_ttl"
+    "guard_ttl", "profile"
 };
 
 static int edit_distance(const char *a, const char *b)
@@ -225,6 +226,18 @@ int config_set(config_t *c, const char *key, const char *value,
     }
     if (strcmp(key, "theme") == 0)
         return copy_string(c->theme, sizeof c->theme, value, key, err, errcap);
+
+    if (strcmp(key, "profile") == 0) {
+        if (*value && !profile_name_ok(value)) {
+            set_err(err, errcap,
+                    "bad profile name '%s' (1-%d characters, "
+                    "[A-Za-z0-9._-], not starting with '.')",
+                    value, PROFILE_NAME_MAX - 1);
+            return -1;
+        }
+        return copy_string(c->profile, sizeof c->profile, value, key, err,
+                           errcap);
+    }
 
     if (strcmp(key, "sort") == 0) {
         const char *v = value;
@@ -393,6 +406,12 @@ static void unescape_double(char *s)
 
 int config_load(config_t *c, const char *path, char *err, size_t errcap)
 {
+    return config_load_ex(c, path, 1, err, errcap);
+}
+
+int config_load_ex(config_t *c, const char *path, int allow_profile,
+                   char *err, size_t errcap)
+{
     char defpath[CONFIG_PATH_MAX];
     const char *open_path = path;
     int is_default = 0;
@@ -483,6 +502,14 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
                 unescape_double(value);
         }
 
+        if (strcmp(key, "profile") == 0 && !allow_profile) {
+            set_err(err, errcap,
+                    "%s:%d: 'profile' is not allowed inside a profile",
+                    open_path, lineno);
+            rc = -1;
+            break;
+        }
+
         if (config_set(c, key, value, msg, sizeof msg) != 0) {
             set_err(err, errcap, "%s:%d: %s", open_path, lineno, msg);
             rc = -1;
@@ -500,6 +527,32 @@ int config_load(config_t *c, const char *path, char *err, size_t errcap)
 }
 
 /* ---- phase 7: config_path and atomic config_write_keys -------------- */
+
+const char *config_dir(char *buf, size_t cap, char *err, size_t errcap)
+{
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    int n;
+
+    if (!buf || cap == 0) {
+        set_err(err, errcap, "invalid buffer for the config directory");
+        return NULL;
+    }
+    if (xdg && *xdg)
+        n = snprintf(buf, cap, "%s/mtop", xdg);
+    else if (home && *home)
+        n = snprintf(buf, cap, "%s/.config/mtop", home);
+    else {
+        set_err(err, errcap,
+                "no config location: set XDG_CONFIG_HOME or HOME");
+        return NULL;
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        set_err(err, errcap, "config path is too long");
+        return NULL;
+    }
+    return buf;
+}
 
 const char *config_path(const char *path, char *buf, size_t cap,
                         char *err, size_t errcap)
@@ -519,18 +572,11 @@ const char *config_path(const char *path, char *buf, size_t cap,
         return buf;
     }
     {
-        const char *xdg = getenv("XDG_CONFIG_HOME");
-        const char *home = getenv("HOME");
+        char dir[CONFIG_PATH_MAX];
 
-        if (xdg && *xdg)
-            n = snprintf(buf, cap, "%s/mtop/mtoprc", xdg);
-        else if (home && *home)
-            n = snprintf(buf, cap, "%s/.config/mtop/mtoprc", home);
-        else {
-            set_err(err, errcap,
-                    "no config location: set XDG_CONFIG_HOME or HOME");
+        if (!config_dir(dir, sizeof dir, err, errcap))
             return NULL;
-        }
+        n = snprintf(buf, cap, "%s/mtoprc", dir);
     }
     if (n < 0 || (size_t)n >= cap) {
         set_err(err, errcap, "config path is too long");

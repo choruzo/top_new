@@ -40,7 +40,7 @@ UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
              $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term \
-             $(UNIT_DIR)/test_fuzz
+             $(UNIT_DIR)/test_fuzz $(UNIT_DIR)/test_profile
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -65,9 +65,13 @@ build/debug/%.o: src/%.c
 
 -include $(DEBUG_OBJ:.o=.d)
 
-$(UNIT_DIR)/test_config: tests/unit/test_config.c src/config.c src/config.h
+$(UNIT_DIR)/test_config: tests/unit/test_config.c src/config.c src/profile.c src/config.h
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_config.c src/config.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_config.c src/config.c src/profile.c
+
+$(UNIT_DIR)/test_profile: tests/unit/test_profile.c src/profile.c src/config.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_profile.c src/profile.c src/config.c
 
 $(UNIT_DIR)/test_cores: tests/unit/test_cores.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -120,9 +124,9 @@ $(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c 
 $(UNIT_DIR)/test_output: tests/unit/test_output.c src/output.c src/columns.c src/theme.c src/format.c src/view.c src/watch.c src/term.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_output.c src/output.c src/columns.c src/theme.c src/format.c src/view.c src/watch.c src/term.c $(UNIT_SRC)
-$(UNIT_DIR)/test_term: tests/unit/test_term.c src/term.c src/config.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_term: tests/unit/test_term.c src/term.c src/config.c src/profile.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_term.c src/term.c src/config.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_term.c src/term.c src/config.c src/profile.c
 # The layout needs the panels, and they need most of the program: link
 # every module except main.c.
 LAYOUT_TEST_SRC := $(filter-out src/main.c,$(SRC))

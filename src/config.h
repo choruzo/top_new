@@ -74,6 +74,14 @@ void config_defaults(config_t *c);
 int config_load(config_t *c, const char *path, char *err, size_t errcap);
 
 /*
+ * Like config_load(), but allow_profile says whether a "profile = NAME" key
+ * is accepted. profile_load() uses 0 for the profile file itself, because a
+ * profile must not select another profile.
+ */
+int config_load_ex(config_t *c, const char *path, int allow_profile,
+                   char *err, size_t errcap);
+
+/*
  * Set one key from a string, as a config line or a command-line option would.
  * Returns 0, or -1 with a message in err for an unknown key or a bad value.
  */
@@ -87,6 +95,13 @@ int config_set(config_t *c, const char *key, const char *value,
  */
 const char *config_path(const char *path, char *buf, size_t cap,
                         char *err, size_t errcap);
+
+/*
+ * Directory holding the configuration ($XDG_CONFIG_HOME/mtop, else
+ * $HOME/.config/mtop). Writes into buf; returns buf, or NULL with a message
+ * if no location can be made. The directory is not created.
+ */
+const char *config_dir(char *buf, size_t cap, char *err, size_t errcap);
 
 /*
  * Save settings into the config file at path (NULL = default location; the

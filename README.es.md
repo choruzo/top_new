@@ -165,6 +165,10 @@ Opciones:
 -n   número de frames y salir
 --config FILE
      lee la configuración de FILE en vez de la ruta por defecto
+--profile NAME
+     aplica el perfil guardado NAME (\"" = ninguno)
+--list-profiles
+     imprime los nombres de los perfiles guardados, uno por línea
 --colors=MODE
      profundidad de color: auto, none, 8, 16, 256 o true
 --ascii
@@ -253,9 +257,32 @@ cabe en su campo, es un error.
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
 | `user` | nombre o uid numérico; vacío = todos (máx. 63 caracteres) | vacío |
+| `profile` | perfil que se aplica después de este fichero (vacío = ninguno) | vacío |
 
-La precedencia es: valores integrados < fichero < línea de comandos. Las
-opciones de la línea de comandos (`-d`, `--colors`, `--ascii`,
+### Perfiles
+
+Un perfil es una superposición con nombre en
+`$XDG_CONFIG_HOME/mtop/profiles/NOMBRE.rc` (normalmente
+`~/.config/mtop/profiles/NOMBRE.rc`), con las mismas claves que `mtoprc`.
+La configuración efectiva es: valores integrados, luego `mtoprc`, luego el
+perfil y por último las opciones de la línea de comandos; un perfil solo
+necesita las claves que cambia. Se elige con `--profile NOMBRE` o con
+`profile = NOMBRE` en `mtoprc`; `--profile ""` desactiva el perfil que
+seleccione `mtoprc`.
+
+```sh
+./mtop --profile server
+./mtop --list-profiles
+```
+
+Los nombres usan letras, dígitos, `.`, `_` y `-`, no empiezan por punto y
+tienen como máximo 32 bytes. Un fichero de perfil no puede seleccionar otro
+perfil (sin cadenas). Los perfiles son ficheros de texto: edítalos
+directamente o copia en ellos las claves que quieras cambiar respecto a
+`mtoprc`.
+
+La precedencia es: valores integrados < fichero < perfil < línea de
+comandos. Las opciones de la línea de comandos (`-d`, `--colors`, `--ascii`,
 `--no-mouse`, `--layout`, `--columns`, `--sort`, `-u`, `--cmdline`,
 `--hide-kthreads`) se aplican después del fichero, sin importar el orden en
 que aparezcan.
@@ -1184,7 +1211,8 @@ datos y dibujo:
 | Fichero | Responsabilidad |
 |---|---|
 | `src/util.c/.h` | utilidades comunes: `mono()`, `slurp()`, `is_all_digits()`, la caché de usuarios (`user_of()`, `user_lookup()` para resolver `config_t.user`) y las constantes del sistema (`sysconst_init()` / `sysconst()`: HZ, tamaño de página y número de CPUs). También `proc_path()`, el único sitio que construye rutas de `/proc`. |
-| `src/config.c/.h` | `config_t`, valores por defecto, parser de `mtoprc` (`clave = valor`, comillas y escapes, errores `fichero:línea`), validación de claves, `config_path()` y guardado atómico con `config_write_keys()`. |
+| `src/config.c/.h` | `config_t`, valores por defecto, parser de `mtoprc` (`clave = valor`, comillas y escapes, errores `fichero:línea`), validación de claves, `config_dir()`, `config_path()` y guardado atómico con `config_write_keys()`. |
+| `src/profile.c/.h` | perfiles guardados: validación de nombres, listado ordenado, carga en capas (integrada → `mtoprc` → perfil), guardado y borrado; el perfil activo queda disponible para la interfaz con `profile_active()`. |
 | `src/sysinfo.c/.h` | `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` y `/proc/uptime`, más los deltas globales de CPU. Entrega también las muestras `cpuN` de la misma lectura de `stat`. |
 | `src/proc.c/.h` | `proc_t`, lectura de `/proc/<pid>/{stat,statm,status}`, `ppid`, `flags`/`PROC_F_KTHREAD`, `nthreads` y `starttime` del mismo `stat`, `prev_t`, cálculo de `%CPU` y `%MEM`, comprobación de `starttime` para señales y renice (`proc_signal_checked()`, `proc_renice_checked()`), recuento de descriptores (`proc_count_fds()`) y ordenación (`cmp_proc` con el criterio explícito). |
 | `src/cmdline.c/.h` | línea de comandos completa (`/proc/<pid>/cmdline`) con caché acotada por `(pid, starttime)`, tabla hash abierta, arena compactable y `cmdline_gc()` una vez por frame. |

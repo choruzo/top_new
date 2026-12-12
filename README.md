@@ -272,6 +272,26 @@ dry_run = on
 | `watch_pids`, `watch_name` | PIDs (comma separated) or a name substring to watch |
 | `rule` | a guard rule; repeat the key for more |
 | `guard_interval`, `guard_ttl` | guard sampling seconds (`0.25`); headless/background lifetime in seconds (`3600`) |
+| `profile` | profile to apply after this file (empty: none) |
+
+### Profiles
+
+A profile is a named overlay in `$XDG_CONFIG_HOME/mtop/profiles/NAME.rc`
+(usually `~/.config/mtop/profiles/NAME.rc`), with the same keys as
+`mtoprc`. The effective configuration is built-in defaults, then `mtoprc`,
+then the profile, then command-line options; a profile only needs the keys
+it changes. Select one with `--profile NAME` or `profile = NAME` in
+`mtoprc`; `--profile ""` disables the profile selected by `mtoprc`.
+
+```sh
+mtop --profile server
+mtop --list-profiles
+```
+
+Names use letters, digits, `.`, `_` and `-`, do not start with a dot and
+are at most 32 bytes. A profile file cannot select another profile (no
+chains). Profiles are plain files: edit them directly, or copy the keys
+you want to differ from `mtoprc`.
 
 **Themes and colours.** Themes are defined in 24-bit colour and quantised
 to whatever the terminal offers (256, 16, 8 or none). Any role can be
