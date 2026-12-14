@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include "timeline.h"
+#include "timeline_internal.h"
+#include "diagnosis.h"
 #include "canvas.h"
 #include "format.h"
 #include "glyphs.h"
@@ -17,36 +19,20 @@
 #include <time.h>
 #include <unistd.h>
 
-/* MTOPTM01: a sequence of fixed-size headers followed by count rows.
+/* MTOPTM02 extends MTOPTM01 with three PSI values at the end of each
+ * header. Both formats use a sequence of fixed-size headers followed by count rows.
  * All numbers are little-endian uint64, percentages in tenths, rates in
  * bytes/s. UINT64_MAX is unknown. Never serialize pointers or proc_t. */
-#define MAGIC "MTOPTM01"
+#define MAGIC "MTOPTM02"
 #define LIMIT (64u * 1024 * 1024)
-enum { CPU, RAM, GPU, DISK, RX, TX, METRICS };
-typedef struct {
-    uint64_t epoch_ms, elapsed_ms, count, value[METRICS];
-} header_t;
-typedef struct {
-    uint64_t pid, start, cpu, rss, read, write;
-    char name[32];
-} row_t;
-_Static_assert(sizeof(header_t) == 72 && sizeof(row_t) == 80, "record layout");
-
-typedef struct frame {
-    struct frame *prev, *next;
-    double when;
-    off_t offset;
-    header_t h;
-    row_t *rows;
-    int sorted;
-} frame_t;
-
 /* Live frames own their rows. Replay indexes just the headers and loads
  * one process list at a time, even for multi-hour recordings. */
 static frame_t *first, *last, *cursor;
 static FILE *input, *output;
 static size_t bytes, scroll;
 static int window, sort, failed;
+static int health, follow;
+static diagnosis_t current;
 static double due, origin = -1;
 
 static uint64_t number(double x)
@@ -92,7 +78,8 @@ int timeline_free(void)
     if (output && fclose(output))
         failed = 1;
     input = output = NULL;
-    window = sort = 0;
+    window = sort = health = follow = 0;
+    current = (diagnosis_t){0};
     due = 0;
     origin = -1;
     scroll = 0;
@@ -122,21 +109,24 @@ static int index_file(const char *path)
         return -1;
     }
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
-        fread(magic, 1, 8, input) != 8 || memcmp(magic, MAGIC, 8))
+        fread(magic, 1, 8, input) != 8 ||
+        (memcmp(magic, MAGIC, 8) && memcmp(magic, "MTOPTM01", 8)))
         return -1;
+    size_t size = magic[7] == '1' ? 72 : sizeof(header_t);
     off_t pos = 8;
     while (pos < st.st_size) {
         header_t h;
-        if (bytes + sizeof(frame_t) > LIMIT || fread(&h, sizeof h, 1, input) != 1)
+        memset(&h, 0xff, sizeof h);  /* v1.2 has no pressure data */
+        if (bytes + sizeof(frame_t) > LIMIT || fread(&h, size, 1, input) != 1)
             return -1;
         h = convert(h);
-        pos += sizeof h;
+        pos += size;
         if (pos > st.st_size || h.count > LIMIT / sizeof(row_t) ||
             h.count * sizeof(row_t) > (uint64_t)(st.st_size - pos) ||
             (last && last->h.elapsed_ms > h.elapsed_ms))
             return -1;
-        for (int i = CPU; i <= DISK; i++)
-            if (h.value[i] != UINT64_MAX && h.value[i] > 1000)
+        for (int i = CPU; i < METRICS; i++)
+            if (i != RX && i != TX && h.value[i] != UINT64_MAX && h.value[i] > 1000)
                 return -1;
         frame_t *f = calloc(1, sizeof *f);
         if (!f)
@@ -178,20 +168,21 @@ int timeline_init(int minutes, const char *record, const char *replay)
 unsigned timeline_needs(void)
 {
     return (window || output) && !input ?
-        SYS_NEED_DISK | SYS_NEED_NET | SYS_NEED_GPU | PROC_NEED_IO : 0;
+        SYS_NEED_DISK | SYS_NEED_NET | SYS_NEED_GPU | SYS_NEED_PSI | PROC_NEED_IO : 0;
 }
 
 static void metrics(header_t *h, const snapshot_t *s)
 {
     const sysstats_t *ss = s->sys;
-    static const char *names[] = {"cpu", "mem", "gpu", NULL, "net.rx", "net.tx"};
+    static const char *names[] = {"cpu", "mem", "gpu", NULL, "net.rx", "net.tx",
+                                  "psi.cpu", "psi.mem", "psi.io"};
     double disk = -1;
     for (int i = 0; i < METRICS; i++) {
         double value;
         if (i == DISK)
             continue;
         h->value[i] = hist_sample(s, ss, hist_find(names[i]), &value)
-                      ? number(value * (i < RX ? 10 : 1)) : UINT64_MAX;
+                      ? number(value * (i == RX || i == TX ? 1 : 10)) : UINT64_MAX;
     }
     for (int i = 0; i < ss->ndisks; i++)
         if (ss->disks[i].rd_bps >= 0 && ss->disks[i].util > disk)
@@ -241,8 +232,12 @@ int timeline_push(const snapshot_t *s, double now)
             fflush(output))
             return -1;
     }
+    if (follow)
+        cursor = last;
     while (first && (!window || bytes > LIMIT || now - first->when > window))
         drop();
+    if (last)
+        diagnose(last, &current);
     return 0;
 }
 
@@ -256,8 +251,22 @@ int timeline_active(void)
     return cursor != NULL;
 }
 
+int timeline_alerts(void)
+{
+    return current.count;
+}
+
+int timeline_health(void)
+{
+    if (!timeline_open())
+        return 0;
+    follow = health = 1;
+    return 1;
+}
+
 int timeline_open(void)
 {
+    health = follow = 0;
     cursor = last;
     scroll = 0;
     return timeline_active();
@@ -280,6 +289,7 @@ static void select_frame(frame_t *f)
         free(cursor->rows);
         cursor->rows = NULL;
     }
+    follow = 0;
     cursor = f;
     scroll = 0;
     due = 0;
@@ -313,7 +323,20 @@ void timeline_key(int key)
 {
     frame_t *f = cursor;
     switch (key) {
-    case KEY_ESC: case KEY_F(7): case 'q': case KEY_F(10):
+    case KEY_F(8):
+        if (follow)
+            select_frame(NULL);
+        health = !health;
+        scroll = 0;
+        return;
+    case KEY_F(7):
+        if (health) {
+            follow = health = 0;
+            scroll = 0;
+            return;
+        }
+        /* fall through */
+    case KEY_ESC: case 'q': case KEY_F(10):
         if (input)
             term_request_quit();
         else
@@ -322,7 +345,7 @@ void timeline_key(int key)
     case KEY_LEFT:  if (f->prev) select_frame(f->prev); break;
     case KEY_RIGHT: if (f->next) select_frame(f->next); break;
     case KEY_HOME: select_frame(first); break;
-    case KEY_END: select_frame(last); break;
+    case KEY_END: select_frame(last); follow = health && !input; break;
     case '[': case ']':
         while ((f = key == '[' ? f->prev : f->next))
             if (peak(f)) {
@@ -336,6 +359,14 @@ void timeline_key(int key)
     case KEY_PGDN: scroll += 10; break;
     case 's': sort = (sort + 1) % 4; scroll = 0; break;
     case ' ':
+        if (follow) {
+            follow = 0;
+            break;
+        }
+        if (health && !input && f == last) {
+            follow = 1;
+            break;
+        }
         if (due)
             due = 0;
         else {
@@ -432,7 +463,15 @@ static void chart(int w)
     }
 }
 
-static int load_rows(frame_t *f)
+void timeline_release_rows(frame_t *f)
+{
+    if (input && f != cursor) {
+        free(f->rows);
+        f->rows = NULL;
+    }
+}
+
+int timeline_load_rows(frame_t *f)
 {
     if (f->rows)
         return 0;
@@ -450,6 +489,144 @@ static int load_rows(frame_t *f)
     return 0;
 }
 
+static void report_for(frame_t *f, diagnosis_t *d)
+{
+    if (!input && f == last)
+        *d = current;
+    else
+        diagnose(f, d);
+    if (d->incomplete)
+        failed = 1;
+}
+
+/* Process names in recordings are untrusted. cv_text handles controls in
+ * the UI, but batch output also needs to be safe on a terminal. */
+static void print_line(const char *s)
+{
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        putchar(*p >= 32 && *p < 127 ? *p : '?');
+    putchar('\n');
+}
+
+void timeline_diagnose(void)
+{
+    for (frame_t *f = input ? first : last; f; f = f->next) {
+        char date[48], line[160];
+        diagnosis_t d;
+        timestamp(f, date, sizeof date);
+        report_for(f, &d);
+        summary(f, line, sizeof line);
+        printf("%s.%03u  %d alerts  %s", date, (unsigned)(f->h.epoch_ms % 1000), d.count, line);
+        if (f->h.value[PSI_CPU] == UINT64_MAX && f->h.value[PSI_MEM] == UINT64_MAX &&
+            f->h.value[PSI_IO] == UINT64_MAX)
+            printf("  PSI unavailable");
+        if (d.incomplete)
+            printf("  incomplete data");
+        else if (!d.rss_ready)
+            printf("  collecting trends (%u/40 s)", d.seconds);
+        putchar('\n');
+        for (int i = 0; i < d.count; i++) {
+            printf("  ! ");
+            print_line(d.items[i].text);
+            if (*d.items[i].detail) {
+                printf("    ");
+                print_line(d.items[i].detail);
+            }
+        }
+        timeline_release_rows(f);
+    }
+    fflush(stdout);
+}
+
+/* Right-align the selected sample. Never include a future sample in a
+ * diagnosis, even when navigating a recording backwards. */
+static void health_graph(frame_t *f, int y, int w)
+{
+    char line[128];
+    cv_text(0, y++, w, "RESOURCE             NOW    LIMIT   RECENT SAMPLES  (latest at right)",
+            theme_style(ROLE_COL_HEADER));
+    for (int i = 0; i < METRICS; i++) {
+        unsigned limit = diagnosis_limit[i];
+        if (!limit)
+            continue;
+        char value[16] = "-";
+        uint64_t v = f->h.value[i];
+        if (v != UINT64_MAX)
+            snprintf(value, sizeof value, "%.1f%%", v / 10.);
+        snprintf(line, sizeof line, "%-17s %6s %7u%%", diagnosis_name[i], value, limit / 10);
+        cv_text(0, y, w, line, theme_style(v != UINT64_MAX && v >= limit ?
+                                          ROLE_CPU_HIGH : ROLE_VALUE));
+        int x = w - 1;
+        for (frame_t *p = f; p && x >= 36; p = p->prev, x--) {
+            v = p->h.value[i];
+            int role = v == UINT64_MAX ? ROLE_DIM : v >= limit ? ROLE_CPU_HIGH :
+                       v * 4 >= limit * 3 ? ROLE_CPU_MID : ROLE_CPU_LOW;
+            cv_put(x, y, v == UINT64_MAX ? '?' : glyph_spark(1 + (int)(v * 7 / 1000)),
+                   theme_style(role));
+        }
+        y++;
+    }
+}
+
+static void draw_health(frame_t *f, int w, int h, const char *date)
+{
+    diagnosis_t d;
+    char line[256], psi[3][16];
+    report_for(f, &d);
+    snprintf(line, sizeof line, "SYSTEM HEALTH  %s  %s.%03u  %d alerts%s",
+             follow ? "LIVE" : due ? "PLAY" : "PAUSED", date,
+             (unsigned)(f->h.epoch_ms % 1000), d.count, output ? "  REC" : "");
+    cv_text(0, 0, w, line, theme_style(ROLE_TITLE_FOCUS));
+    summary(f, line, sizeof line);
+    cv_text(0, 1, w, line, theme_style(ROLE_VALUE));
+    for (int i = 0; i < 3; i++) {
+        uint64_t v = f->h.value[PSI_CPU + i];
+        if (v == UINT64_MAX)
+            strcpy(psi[i], "-");
+        else
+            snprintf(psi[i], sizeof psi[i], "%.1f%%", v / 10.);
+    }
+    snprintf(line, sizeof line, "PSI some avg10   CPU %s   Memory %s   I/O %s",
+             psi[0], psi[1], psi[2]);
+    cv_text(0, 2, w, line, theme_style(ROLE_LABEL));
+    if (d.incomplete)
+        strcpy(line, "Analysis incomplete: could not read sample data");
+    else if (!d.rss_ready)
+        snprintf(line, sizeof line, "Collecting RSS and network trends: %u/40 s  (max gap 10 s)", d.seconds);
+    else
+        snprintf(line, sizeof line, "RSS and network trends: 5 checkpoints in %u s", d.seconds);
+    cv_text(0, 3, w, line, theme_style(d.incomplete ? ROLE_ALERT : ROLE_DIM));
+    size_t rows = h > 5 ? (size_t)(h - 5) : 0;
+    size_t count = d.count;
+    for (int i = 0; i < d.count; i++)
+        count += !!*d.items[i].detail;
+    if (scroll + rows > count)
+        scroll = count > rows ? count - rows : 0;
+    if (w >= 48 && rows >= count + 10)
+        health_graph(f, 5 + (int)count, w);
+    if (!count && !d.incomplete && rows)
+        cv_text(0, 4, w, d.seconds < 10 ? "Collecting sustained load data (10 s minimum)"
+                                         : "No sustained anomalies detected in available data",
+                theme_style(ROLE_VALUE));
+    size_t row = 0;
+    for (int i = 0; i < d.count; i++) {
+        finding_t *item = &d.items[i];
+        if (row >= scroll && row - scroll < rows) {
+            snprintf(line, sizeof line, "! %s", item->text);
+            cv_text(0, 4 + (int)(row - scroll), w, line, theme_style(ROLE_CPU_HIGH));
+        }
+        row++;
+        if (*item->detail) {
+            if (row >= scroll && row - scroll < rows)
+                cv_text(2, 4 + (int)(row - scroll), w - 2, item->detail, theme_style(ROLE_DEFAULT));
+            row++;
+        }
+    }
+    snprintf(line, sizeof line, "Esc %s  F7 processes  Left/Right  Space play/pause  Up/Dn scroll  End %s",
+             input ? "quit" : "live", input ? "last" : "live");
+    cv_text(0, h - 1, w, line, theme_style(ROLE_STATUS));
+}
+
 void timeline_draw(void)
 {
     static const char *order[] = {"CPU", "RSS", "READ", "WRITE"};
@@ -457,6 +634,10 @@ void timeline_draw(void)
     frame_t *f = cursor;
     int w = cv_width(), h = cv_height(), y = 2;
     timestamp(f, date, sizeof date);
+    if (health) {
+        draw_health(f, w, h, date);
+        return;
+    }
     snprintf(line, sizeof line, "%s  %s.%03u  %s  %s%.1fs  sort: %s  %llu tasks%s",
              input ? "REPLAY" : "HISTORY", date, (unsigned)(f->h.epoch_ms % 1000),
              due ? "PLAY" : "PAUSED", input ? "+" : "-",
@@ -470,7 +651,7 @@ void timeline_draw(void)
         y = 7;
     }
     cv_text(0, y++, w, "    PID    CPU%     RSS  READ/s WRITE/s  COMMAND", theme_style(ROLE_COL_HEADER));
-    if (load_rows(f)) {
+    if (timeline_load_rows(f)) {
         cv_text(0, y, w, "Recording read error", theme_style(ROLE_ALERT));
         failed = 1;
     } else {
@@ -493,7 +674,7 @@ void timeline_draw(void)
             cv_text(0, y++, w, line, theme_style(ROLE_DEFAULT));
         }
     }
-    snprintf(line, sizeof line, "Esc %s  Left/Right  Space play  [ ] peaks  s sort  Up/Dn scroll  Home/End",
+    snprintf(line, sizeof line, "Esc %s  F8 health  Left/Right  Space play  [ ] peaks  s sort  Up/Dn  Home/End",
              input ? "quit" : "live");
     cv_text(0, h - 1, w, line, theme_style(ROLE_STATUS));
 }

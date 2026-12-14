@@ -1147,6 +1147,12 @@ static void draw_status(void)
         snprintf(side, sizeof side, "PAUSED ");
     else
         snprintf(side, sizeof side, "%s%.1fs ", timeline_recording() ? "REC " : "", g_delay_shown);
+    int alerts = timeline_alerts();
+    if (alerts) {
+        char tmp[64];
+        snprintf(tmp, sizeof tmp, "F8 !%d  %s", alerts, side);
+        snprintf(side, sizeof side, "%.39s", tmp);
+    }
     /* the active profile, discreetly, when there is room for it */
     if (profile_active()[0] && g_cols >= 60) {
         char tmp[sizeof side + 24];
@@ -1212,7 +1218,7 @@ static void draw_status(void)
                   x, y, right - 1);
     if (right > x)
         cv_text(right, y, g_cols - right, side,
-                theme_style(g_paused ? ROLE_ALERT : ROLE_STATUS));
+                theme_style(g_paused || alerts ? ROLE_ALERT : ROLE_STATUS));
 }
 
 /* ------------------------------------------------------------------ */
@@ -2693,6 +2699,10 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
 {
     switch (b->action) {
     case A_QUIT:        term_request_quit(); break;
+    case A_HEALTH:
+        if (!timeline_health())
+            ui_message("Health needs history (use --history 5)");
+        break;
     case A_TIMELINE:
         if (!timeline_open())
             ui_message("History disabled (use --history 5)");

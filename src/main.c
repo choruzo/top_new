@@ -30,7 +30,7 @@
 #include "timeline.h"
 #include "watch.h"
 
-#define VERSION "1.2"
+#define VERSION "1.3-dev"
 
 /*
  * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
@@ -48,6 +48,7 @@ static void usage(FILE *out)
         "  -b   batch mode, plain text (default when stdout is not a tty)\n"
         "  -d   refresh delay in seconds (0.1 to 3600, default 2.0)\n"
         "  -n   stop after N frames (default: run until quit)\n"
+        "  --diagnose       report anomalies per sample (batch, also with --replay)\n"
         "  --history MIN    F7 history in minutes (0 disables, default 5, max 60)\n"
         "  --record FILE    write samples to a new private recording\n"
         "  --replay FILE    browse a recording (batch: print summaries)\n"
@@ -430,9 +431,10 @@ int main(int argc, char **argv)
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
         OPT_SYS_ROOT, OPT_JSON, OPT_CSV, OPT_GUARD_LOG,
         OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP,
-        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY
+        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY, OPT_DIAGNOSE
     };
     static const struct option long_opts[] = {
+        { "diagnose", no_argument, NULL, OPT_DIAGNOSE },
         { "history", required_argument, NULL, OPT_HISTORY },
         { "record", required_argument, NULL, OPT_RECORD },
         { "replay", required_argument, NULL, OPT_REPLAY },
@@ -472,7 +474,7 @@ int main(int argc, char **argv)
     const char *proc_root_arg = NULL, *sys_root_arg = NULL;
     const char *guard_log_path = NULL;
     const char *record = NULL, *replay = NULL;
-    int minutes = 5;
+    int minutes = 5, diagnostic = 0;
     int out_fmt = 0;            /* 0 text, 'j' JSON, 'c' CSV */
     FILE *guard_log = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
@@ -499,6 +501,7 @@ int main(int argc, char **argv)
 
     while ((opt = getopt_long(argc, argv, "bd:n:u:p:HhV", long_opts, NULL)) != -1) {
         switch (opt) {
+        case OPT_DIAGNOSE: diagnostic = batch = 1; break;
         case OPT_HISTORY: {
             char *end;
             long value = strtol(optarg, &end, 10);
@@ -570,6 +573,12 @@ int main(int argc, char **argv)
     /* anything left is the command of a watched test (mtop ... -- CMD) */
     if (optind < argc)
         child_argv = &argv[optind];
+    if (diagnostic && (out_fmt || (!replay && !minutes) || opt_guard || child_argv ||
+                       opt_guard_list || opt_guard_stop || bench_given || bench_draw ||
+                       opt_list_profiles || n_opt_rules || guard_log_path)) {
+        fprintf(stderr, "mtop: --diagnose needs history and cannot run with other output or guard modes\n");
+        return 1;
+    }
     if ((replay && (record || child_argv || n_opt_rules || guard_log_path || out_fmt)) ||
         ((record || replay) && (opt_guard || opt_guard_list || opt_guard_stop ||
                                 bench_given || bench_draw || opt_list_profiles))) {
@@ -696,7 +705,7 @@ int main(int argc, char **argv)
         for (i = 0; i < n_opt_rules; i++)
             if (apply_opt(&cfg, "--rule", "rule", opt_rules[i]) != 0)
                 return 1;
-        if (!replay && setup_guard(&cfg) != 0)
+        if (!replay && !diagnostic && setup_guard(&cfg) != 0)
             return 2;
     }
     if (guard_log_path) {
@@ -727,10 +736,13 @@ int main(int argc, char **argv)
         }
         guard_set_json_log(guard_log);
     }
-    if (timeline_init(batch ? 0 : minutes, record, replay))
+    if (timeline_init(batch && !diagnostic ? 0 : minutes, record, replay))
         return 2;
     if (batch && replay) {
-        timeline_print();
+        if (diagnostic)
+            timeline_diagnose();
+        else
+            timeline_print();
         return timeline_free();
     }
     if (child_argv) {
@@ -773,7 +785,9 @@ int main(int argc, char **argv)
                 while (guard_take_event(line, sizeof line))
                     fprintf(stderr, "mtop: guard: %s\n", line);
             }
-            if (out_fmt == 'j') {
+            if (diagnostic) {
+                timeline_diagnose();
+            } else if (out_fmt == 'j') {
                 output_json(stdout, &snap);
                 fflush(stdout);
             } else if (out_fmt == 'c') {

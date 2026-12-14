@@ -3,6 +3,14 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+- Diagnóstico automático con F8, avisos de carga sostenida y presión PSI,
+  tendencias de memoria residente por proceso y subidas de tráfico.
+- Informes de texto con `--diagnose` en directo y sobre grabaciones.
+- Las nuevas grabaciones MTOPTM02 incluyen PSI. Se mantiene la lectura de
+  MTOPTM01 de la v1.2, donde esas métricas no están disponibles.
+
 ## 1.2 — 2026-12-14
 
 ### Añadido

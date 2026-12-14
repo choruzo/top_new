@@ -24,4 +24,12 @@ test "$(grep -c 'tasks 8' "$dir/out")" = 2
 head -c 100 "$file" > "$dir/truncated"
 reject -b --replay "$dir/truncated"
 reject -b --replay "$dir/out"
-echo 'ok   recording and replay'
+reject --diagnose --history 0
+reject --diagnose --json
+reject --diagnose --rule invalid
+"$bin" --config /dev/null --diagnose --replay "$file" > "$dir/report"
+test "$(grep -c 'collecting trends' "$dir/report")" = 2
+# MTOPTM01 used the same first 72 header bytes, with no PSI or tasks here.
+{ printf MTOPTM01; dd if=/dev/zero bs=72 count=1 2>/dev/null; } > "$dir/legacy"
+"$bin" --config /dev/null --diagnose --replay "$dir/legacy" | grep -q '0 alerts'
+echo 'ok   recording, replay and diagnostics'

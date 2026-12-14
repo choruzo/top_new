@@ -505,7 +505,7 @@ La grabación requiere un archivo nuevo y privado (0600). Incluye **todas
 las tareas recogidas**, independientemente de los filtros de pantalla,
 con PID, instante de inicio, nombre corto, CPU, RSS y tasas de E/S.
 La línea de comandos y las variables de entorno quedan fuera. El archivo
-crece con cada muestra (72 bytes más 80 por tarea, tras 8 bytes de firma).
+crece con cada muestra (96 bytes más 80 por tarea, tras 8 bytes de firma).
 El límite de memoria del historial no limita el archivo. Usa `-n` para
 acotar la grabación. El lector carga el índice de muestras (hasta 64 MiB)
 y la lista de tareas del instante elegido.
@@ -519,6 +519,43 @@ sin leer reglas de tu configuración. Guarda 450 muestras por defecto
 scripts/record-background.sh "$HOME/incidente.mtop" 450
 ./mtop --replay "$HOME/incidente.mtop"
 ```
+
+## Diagnóstico automático
+
+Pulsa **F8** desde la lista para seguir el estado del sistema. Si aparece
+`F8 !2` en la barra inferior hay dos avisos activos. Las flechas ← y →
+permiten investigar muestras anteriores. Pulsa **F7** para ver los procesos
+del mismo instante y **F8** para volver al diagnóstico. Fin reanuda el
+seguimiento en directo. También puedes abrir F8 dentro de una grabación.
+
+Las gráficas terminan en la muestra seleccionada. Cada columna representa
+una muestra. `?` o `-` indican datos ausentes. Los avisos desaparecen cuando
+la evidencia deja de cumplir la regla. Estos son los umbrales iniciales.
+
+| Señal | Condición del aviso |
+|---|---|
+| CPU, RAM, GPU o disco | Al menos 90 % durante 10 s en tres o más muestras consecutivas. Para GPU y disco se usa el dispositivo más ocupado en cada muestra. |
+| Presión de CPU, memoria o E/S | PSI `some avg10` de al menos 20 %, 10 % o 10 %, respectivamente, con la misma duración y mínimo de muestras. Mide el tiempo con tareas esperando ese recurso. |
+| Crecimiento de RSS | El mismo PID e instante de inicio gana al menos 1 MiB en cada uno de cuatro intervalos, con un aumento total de al menos 64 MiB y 25 %. Se muestra el mayor aumento que cumple la regla. |
+| Subida de tráfico RX o TX | Dos muestras consecutivas alcanzan al menos cuatro veces la media anterior y la superan en al menos 1 MiB/s. La subida puede ser una transferencia normal. |
+
+Las tendencias usan la muestra seleccionada y cuatro puntos anteriores a
+unos 10, 20, 30 y 40 segundos. La media de red usa solo esos cuatro puntos
+anteriores, sin solapar las dos muestras evaluadas. Una separación superior
+a diez segundos interrumpe el análisis. Se recomienda `-d 2`. El diagnóstico
+en directo requiere historial habilitado. Un proceso con el mayor consumo
+observado es una pista para investigar. La E/S del proceso suma todos los
+dispositivos y el crecimiento de RSS también puede deberse a una caché.
+
+```sh
+./mtop --diagnose -d 2 -n 25
+./mtop --diagnose --replay sesion.mtop
+```
+
+`--diagnose` imprime un informe por muestra sin ejecutar reglas del vigilante.
+En modo interactivo el vigilante conserva sus reglas mientras consultas F8.
+La v1.3 lee archivos de la v1.2 sin datos PSI. Las grabaciones nuevas incluyen
+PSI y requieren un lector v1.3 o posterior.
 
 ## Teclas
 

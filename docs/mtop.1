@@ -24,6 +24,15 @@ It can notify, signal processes or run commands. It is intended for bounded
 tests, with a default lifetime of one hour in headless or detached mode.
 .SH OPTIONS
 .TP
+.B \-\-diagnose
+Report resource anomalies per sample in batch mode, including with
+\-\-replay. Use \-d 2 \-n 25 for a live trend report. No guard rules
+are run in this mode. In the interactive list press F8 to follow health,
+or press F8 in history to inspect a selected sample. F7 shows processes.
+Sustained load requires at least three samples covering ten seconds.
+Network and resident memory trends need at least forty seconds of history.
+A gap over ten seconds resets the observation window.
+.TP
 .BI "\-\-history " MIN
 Keep up to MIN minutes of interactive history (default 5, maximum 60,
 0 disables). The oldest samples expire first at 64 MiB.
