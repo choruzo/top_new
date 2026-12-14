@@ -32,7 +32,7 @@ enum {
 enum {
     A_NONE,
     /* list */
-    A_QUIT, A_HELP, A_FOCUS_NEXT, A_FOCUS_PREV,
+    A_QUIT, A_TIMELINE, A_HELP, A_FOCUS_NEXT, A_FOCUS_PREV,
     A_PANEL,                    /* handed to the focused panel */
     A_PROC,                     /* process action: the focused panel if it
                                    takes the key, else the process list */

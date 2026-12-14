@@ -64,8 +64,8 @@ chmod +x mtop-linux-x86_64 && ./mtop-linux-x86_64
 ```
 
 **Packages.** Releases also carry `.deb` files (`sudo dpkg -i
-mtop_1.1_amd64.deb`, or `_arm64`) and `.rpm` files (`sudo dnf install
-./mtop-1.1-1.x86_64.rpm`, or the `aarch64` one) from the
+mtop_1.2_amd64.deb`, or `_arm64`) and `.rpm` files (`sudo dnf install
+./mtop-1.2-1.x86_64.rpm`, or the `aarch64` one) from the
 [release page](https://github.com/choruzo/top_new/releases). Recipes for Arch
 Linux and Alpine are in [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
 and [`packaging/alpine/APKBUILD`](packaging/alpine/APKBUILD)
@@ -120,6 +120,42 @@ shared by several processes counts for the lowest PID, and other users'
 processes need root: their fd links are unreadable and the value stays
 unknown. A socket's first sample only sets the baseline, so a long-lived
 connection does not appear as one huge spike.
+
+## Time machine and recording
+
+Press **F7** in the process list to inspect recent samples, including
+processes that have since exited. Sampling starts when mtop opens.
+Use `--history 15` to keep up to 15 minutes (default 5, maximum 60,
+0 disables). The oldest samples expire first at 64 MiB.
+
+Use Left/Right to step, Home/End to jump, Space to play or pause and
+`[` / `]` to visit peaks. Each graph column represents one sample.
+`^` marks the selection and `!` marks a crossing into 90% or higher CPU,
+RAM, busiest GPU or busiest disk usage. Network totals exclude loopback.
+Press `s` to cycle CPU, RSS, read and write sorting. Up/Down and PgUp/PgDn
+scroll the process list. Esc returns to live mode or exits file replay.
+History is read-only. Live sampling continues unless paused with `z`.
+Live guard rules keep running. File replay never activates guard rules.
+
+```sh
+mtop --record session.mtop
+mtop -b -d 2 -n 150 --record test.mtop >/dev/null
+mtop --replay test.mtop
+mtop -b --replay test.mtop  # one summary per sample
+```
+
+Recordings require a new private file (0600). Each sample includes all
+collected tasks regardless of display filters, with PID, start time, short
+name, CPU, RSS and I/O rates. Arguments and environment are omitted.
+Tasks that exit between samples may be missed. Allow 72 bytes per sample
+plus 80 bytes per task per sample and an 8-byte signature. Use `-n` to bound
+disk use. Replay indexes the samples (up to 64 MiB of headers and metadata)
+and loads the selected task list on demand.
+
+From a built checkout, run `scripts/record-background.sh "$HOME/incident.mtop" 450`
+to start a transient systemd user service with a two-second interval, independent
+of your mtoprc rules. It stops after the requested sample count (default 450,
+maximum 1800). Open the result with `./mtop --replay "$HOME/incident.mtop"`.
 
 ## Keys
 

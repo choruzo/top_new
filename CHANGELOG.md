@@ -3,7 +3,14 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
-## Sin publicar
+## 1.2 — 2026-12-14
+
+### Añadido
+
+- Máquina del tiempo con F7, historial limitado por tiempo y memoria,
+  navegación por picos y reproducción de muestras de procesos ya terminados.
+- Grabaciones privadas con `--record`, reproducción interactiva o resumen
+  con `--replay` y captura temporal mediante `scripts/record-background.sh`.
 
 - Paquetes `.rpm` x86_64 y aarch64 equivalentes a los `.deb` (`make rpm`),
   con LICENSE como `%license` y el manual comprimido.

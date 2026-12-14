@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 
 #include "ui.h"
+#include "timeline.h"
 
 #include <errno.h>
 #include <pwd.h>
@@ -1145,7 +1146,7 @@ static void draw_status(void)
     if (g_paused)
         snprintf(side, sizeof side, "PAUSED ");
     else
-        snprintf(side, sizeof side, "%.1fs ", g_delay_shown);
+        snprintf(side, sizeof side, "%s%.1fs ", timeline_recording() ? "REC " : "", g_delay_shown);
     /* the active profile, discreetly, when there is room for it */
     if (profile_active()[0] && g_cols >= 60) {
         char tmp[sizeof side + 24];
@@ -2361,6 +2362,8 @@ void ui_draw(const snapshot_t *s)
     g_nhits = 0;
     if (g_cols < UI_MIN_COLS || g_rows < UI_MIN_ROWS) {
         draw_too_small();
+    } else if (timeline_active()) {
+        timeline_draw();
     } else {
         rect_t area = layout_area();
 
@@ -2690,6 +2693,10 @@ static int list_action(const snapshot_t *s, const keybind_t *b, int key,
 {
     switch (b->action) {
     case A_QUIT:        term_request_quit(); break;
+    case A_TIMELINE:
+        if (!timeline_open())
+            ui_message("History disabled (use --history 5)");
+        break;
     case A_HELP:        g_mode = MODE_HELP; g_help_scroll = 0; break;
     case A_FOCUS_NEXT:  cycle_focus(1); break;
     case A_FOCUS_PREV:  cycle_focus(-1); break;
@@ -3267,6 +3274,10 @@ static int handle_key(const snapshot_t *s, int key, double *delay)
 {
     const keybind_t *b;
 
+    if (timeline_active() && key != 0x03 && key != 0x1A) {
+        timeline_key(key);
+        return UI_REQ_NONE;
+    }
     if (key == KEY_MOUSE)
         return handle_mouse(s, term_mouse(), delay);
 

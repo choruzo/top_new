@@ -23,6 +23,7 @@
 #include "columns.h"
 #include "glyphs.h"
 #include "term.h"
+#include "timeline.h"
 #include "view.h"
 #include "config.h"
 #include "layout.h"
@@ -576,6 +577,75 @@ static void profile_switch(void)
     unsetenv("XDG_CONFIG_HOME");
 }
 
+static void expect_frame(const char *text)
+{
+    term_buf_t out = {0};
+
+    cv_clear();
+    cv_invalidate();
+    timeline_draw();
+    cv_render(&out);
+    CHECK(memmem(out.data, out.len, text, strlen(text)), "history missing %s", text);
+    term_buf_free(&out);
+}
+
+static void time_machine(void)
+{
+    sysstats_t sys = {0};
+    proc_t p = {.pid = 123, .starttime = 10, .comm = "departed"};
+    snapshot_t s = {.sys = &sys, .procs = &p, .nprocs = 1};
+    char dir[] = "/tmp/mtop-history-XXXXXX", path[128];
+    struct stat st;
+
+    if (!mkdtemp(dir)) {
+        CHECK(0, "cannot create recording directory");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/sample", dir);
+    CHECK(cv_resize(100, 18) == 0, "history canvas");
+    CHECK(timeline_init(1, path, NULL) == 0, "create recording");
+    CHECK(timeline_push(&s, 0) == 0, "first sample");
+    strcpy(p.comm, "replacement");
+    p.starttime++;
+    s.cpu_pct[0] = 96;
+    CHECK(timeline_push(&s, 5) == 0, "peak sample");
+    s.nprocs = 0;
+    s.cpu_pct[0] = 10;
+    CHECK(timeline_push(&s, 8) == 0, "empty sample");
+    CHECK(timeline_open(), "history opens");
+    timeline_key(KEY_HOME);
+    expect_frame("departed");
+    timeline_key(']');
+    expect_frame("replacement");
+    expect_frame("96.0%");
+    timeline_key(KEY_HOME);
+    CHECK(timeline_push(&s, 61) == 0, "expiry");
+    expect_frame("replacement");
+    timeline_key(KEY_ESC);
+    CHECK(!timeline_active(), "back to live");
+    CHECK(!timeline_free(), "recording closed");
+    CHECK(!stat(path, &st) && (st.st_mode & 0777) == 0600, "private file");
+    CHECK(!timeline_init(0, NULL, path), "read recording");
+    CHECK(!timeline_needs(), "replay requests no live data");
+    expect_frame("departed");
+    timeline_key(' ');
+    double due = timeline_due();
+    CHECK(due > 0 && !timeline_tick(due - 1) && timeline_tick(due), "playback deadline");
+    expect_frame("replacement");
+    timeline_key(' ');
+    CHECK(!timeline_due(), "playback paused");
+    timeline_key(KEY_END);
+    expect_frame("0 tasks");
+    timeline_key('[');
+    expect_frame("replacement");
+    timeline_key(KEY_HOME);
+    expect_frame("departed");
+    timeline_free();
+    unlink(path);
+    rmdir(dir);
+    cv_free();
+}
+
 int main(void)
 {
     static const char *const exprs[] = {
@@ -660,6 +730,7 @@ int main(void)
     restricted_notes();
     gpu_panel();
     profile_switch();
+    time_machine();
 
     if (failures) {
         fprintf(stderr, "test_layout: %d failures\n", failures);
