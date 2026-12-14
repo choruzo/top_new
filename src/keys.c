@@ -40,6 +40,7 @@ static const keybind_t TABLE[] = {
     { KCTX_LIST, A_FOCUS_NEXT,  { '\t' },                               S_GENERAL, "Tab",            "Focus the next panel",                             "Tab",   "focus",    8 },
     { KCTX_LIST, A_FOCUS_PREV,  { KEY_BTAB },                           S_GENERAL, "Shift-Tab",      "Focus the previous panel",                         NULL,    NULL,       0 },
     { KCTX_LIST, A_TIMELINE,    { KEY_F(7) },                           S_GENERAL, "F7",             "Time machine: browse recent samples",               "F7",    "history",  6 },
+    { KCTX_LIST, A_HEALTH,      { KEY_F(8) },                           S_GENERAL, "F8",             "System health and anomaly detection",               "F8",    "health",   5 },
     { KCTX_LIST, A_PAUSE,       { 'z' },                                S_GENERAL, "z",              "Pause / resume refreshing",                        "z",     "pause",    7 },
     { KCTX_LIST, A_DELAY_UP,    { '+', '=' },                           S_GENERAL, "+",              "Refresh less often (+0.5 s)",                      "+/-",   "delay",    9 },
     { KCTX_LIST, A_DELAY_DOWN,  { '-', '_' },                           S_GENERAL, "-",              "Refresh more often (-0.5 s)",                      NULL,    NULL,       0 },

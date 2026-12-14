@@ -147,7 +147,7 @@ mtop -b --replay test.mtop  # one summary per sample
 Recordings require a new private file (0600). Each sample includes all
 collected tasks regardless of display filters, with PID, start time, short
 name, CPU, RSS and I/O rates. Arguments and environment are omitted.
-Tasks that exit between samples may be missed. Allow 72 bytes per sample
+Tasks that exit between samples may be missed. Allow 96 bytes per sample
 plus 80 bytes per task per sample and an 8-byte signature. Use `-n` to bound
 disk use. Replay indexes the samples (up to 64 MiB of headers and metadata)
 and loads the selected task list on demand.
@@ -156,6 +156,34 @@ From a built checkout, run `scripts/record-background.sh "$HOME/incident.mtop" 4
 to start a transient systemd user service with a two-second interval, independent
 of your mtoprc rules. It stops after the requested sample count (default 450,
 maximum 1800). Open the result with `./mtop --replay "$HOME/incident.mtop"`.
+
+## Automatic diagnostics
+
+Press **F8** in the process list to follow system health. A status indicator
+such as `F8 !2` means two alerts are active. Left/Right inspect earlier
+samples, F7 shows the processes at that instant and End resumes live tracking.
+F8 also works from history and file replay. Graphs end at the selected sample.
+Missing data appears as `?` or `-`.
+
+- CPU, RAM, busiest GPU and busiest disk trigger at 90% or more for at least
+  ten seconds across three or more consecutive samples. Pressure uses the
+  same timing with PSI `some avg10` thresholds of 20% for CPU and 10% for
+  memory and I/O. Top consumers are observations. Task I/O spans devices.
+- RSS growth compares the same PID and start time at five checkpoints about
+  ten seconds apart. Each increase must reach 1 MiB and the total must reach
+  both 64 MiB and 25%. The largest qualifying increase is shown. Cache growth
+  can look like a leak.
+- A network surge requires two consecutive RX or TX rates at least four times
+  the mean of four earlier checkpoints and at least 1 MiB/s above that mean.
+  The two rates must be separate from the baseline. At ten-second intervals
+  the baseline uses samples from 20, 30, 40 and 50 seconds ago.
+
+Live diagnostics require history. Gaps over ten seconds reset evidence.
+Use `./mtop --diagnose -d 2 -n 25` for one text report per sample, or
+`./mtop --diagnose --replay session.mtop` for a recording. This batch mode
+never activates guard rules. Interactive live rules continue while viewing F8.
+Version 1.3 reads 1.2 files without PSI. New recordings include PSI and need
+a 1.3 or later reader.
 
 ## Keys
 

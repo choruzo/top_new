@@ -646,6 +646,100 @@ static void time_machine(void)
     cv_free();
 }
 
+static void traffic_ten_seconds(void)
+{
+    net_stat_t net = {.name = "eth0", .rx_bps = 1024, .tx_bps = 1024};
+    sysstats_t sys = {.nets = &net, .nnets = 1};
+    snapshot_t s = {.sys = &sys};
+
+    CHECK(!timeline_init(1, NULL, NULL), "init ten-second history");
+    for (int i = 0; i < 8; i++) {
+        if (i == 6)
+            net.rx_bps = 3 * 1024 * 1024;
+        CHECK(!timeline_push(&s, 10 * i), "ten-second sample %d", i);
+        CHECK(timeline_alerts() == (i == 7), "ten-second RX surge at sample %d", i);
+    }
+    timeline_free();
+}
+
+static void diagnostics(void)
+{
+    const unsigned long long mib = 1024ULL * 1024;
+    net_stat_t net = {.name = "eth0", .rx_bps = 1024, .tx_bps = -1};
+    disk_stat_t disk = {.util = 95};
+    gpu_stat_t gpu = {.busy = -1};
+    sysstats_t sys = {.nets = &net, .nnets = 1, .disks = &disk, .ndisks = 1,
+                      .gpus = &gpu, .ngpus = 1, .psi_mem = {.have = 1, .some10 = 12}};
+    proc_t p[2] = {{.pid = 42, .starttime = 10, .comm = "worker",
+                    .pcpu = 92, .io_rrate = 2000, .io_wrate = 3000},
+                   {.pid = 7, .starttime = 20, .comm = "reused"}};
+    snapshot_t s = {.sys = &sys, .procs = p, .nprocs = 2,
+                    .cpu_pct = {92}, .mem = {.total = 100, .avail = 30}};
+    char dir[] = "/tmp/mtop-diag-XXXXXX", path[128];
+
+    if (!mkdtemp(dir)) {
+        CHECK(0, "cannot create diagnosis directory");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/sample", dir);
+    CHECK(cv_resize(100, 25) == 0, "diagnosis canvas");
+    CHECK(!timeline_init(1, path, NULL), "init diagnostics");
+    CHECK(timeline_needs() & SYS_NEED_PSI, "pressure data requested");
+    for (int i = 0; i <= 8; i++) {
+        p[0].rss = (100 + i * 10) * mib;
+        p[1].rss = (100 + i * 50) * mib;
+        if (i == 4)
+            p[1].starttime++;
+        if (i >= 7)
+            net.rx_bps = 3 * mib;
+        CHECK(!timeline_push(&s, 5 * i), "diagnostic sample %d", i);
+        if (!i)
+            CHECK(timeline_health(), "follow live health");
+        if (i < 2)
+            CHECK(!timeline_alerts(), "no alert on short spikes");
+        else if (i < 8)
+            CHECK(timeline_alerts() == 3, "CPU, PSI and disk only");
+    }
+    CHECK(timeline_alerts() == 5, "two extra trend alerts");
+    expect_frame("SYSTEM HEALTH");
+    expect_frame("CPU busy 92.0%");
+    expect_frame("Memory pressure 12.0%");
+    expect_frame("Disk busy 95.0%");
+    expect_frame("Top observed: worker");
+    expect_frame("Network RX surge");
+    expect_frame("Steady RSS growth: worker (42)");
+    timeline_key(KEY_HOME);
+    expect_frame("0 alerts");
+    timeline_key(KEY_END);
+    expect_frame("5 alerts");
+    s.cpu_pct[0] = 3;
+    sys.psi_mem.have = 0;
+    disk.util = 3;
+    net.rx_bps = -1;
+    p[0].rss = 100 * mib;
+    CHECK(!timeline_push(&s, 45) && !timeline_alerts(), "recovery and missing data");
+    expect_frame("0 alerts");
+    s.cpu_pct[0] = 98;
+    CHECK(!timeline_push(&s, 60), "new spike after gap");
+    CHECK(!timeline_alerts(), "gap resets evidence");
+    timeline_free();
+    CHECK(!timeline_init(0, NULL, path), "replay diagnostics");
+    timeline_key(KEY_F(8));
+    expect_frame("0 alerts");
+    timeline_key(KEY_END);
+    timeline_key(KEY_LEFT);
+    timeline_key(KEY_LEFT);
+    expect_frame("5 alerts");
+    expect_frame("Memory pressure 12.0%");
+    expect_frame("Steady RSS growth: worker");
+    timeline_key(KEY_F(7));
+    expect_frame("COMMAND");
+    timeline_free();
+    unlink(path);
+    rmdir(dir);
+    cv_free();
+}
+
 int main(void)
 {
     static const char *const exprs[] = {
@@ -731,6 +825,8 @@ int main(void)
     gpu_panel();
     profile_switch();
     time_machine();
+    diagnostics();
+    traffic_ten_seconds();
 
     if (failures) {
         fprintf(stderr, "test_layout: %d failures\n", failures);
