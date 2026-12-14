@@ -464,6 +464,62 @@ portable que forma parte de `make test`; ver [docs/fuzzing.md](docs/fuzzing.md).
 El caso real de `/proc` montado con `hidepid` se prueba sin tocar el host con
 `tests/container/hidepid.sh` (Docker, no forma parte de `make test`).
 
+## Máquina del tiempo y grabación
+
+Pulsa **F7** en la lista de procesos para investigar un pico reciente.
+El historial se inicia al abrir mtop y conserva hasta cinco minutos por
+defecto. Usa `mtop --history 15` para cambiar la ventana (1 a 60 minutos)
+o `--history 0` para desactivarla. Al alcanzar 64 MiB se descartan las
+muestras más antiguas, aunque todavía estén dentro de la ventana.
+
+| Tecla | Acción |
+|---|---|
+| ← / → | Retroceder o avanzar una muestra |
+| Inicio / Fin | Ir a la primera o última muestra disponible |
+| Espacio | Reproducir con los intervalos originales o pausar |
+| `[` / `]` | Saltar al pico anterior o siguiente |
+| `s` | Ordenar por CPU, memoria residente, lectura o escritura |
+| ↑ / ↓, Re Pág / Av Pág | Desplazar la lista de procesos |
+| Esc | Volver al directo o cerrar la reproducción de un archivo |
+
+Cada columna de las gráficas representa una muestra. El cursor `^` indica
+el instante seleccionado y `!` marca el inicio de un tramo al 90 % o más
+de CPU, RAM, GPU o disco. Se toma la GPU y el disco con mayor ocupación.
+La red suma las interfaces salvo `lo`. Los datos desconocidos aparecen
+como `?` en las gráficas y `-` en las cifras. La tabla conserva los procesos
+observados aunque hayan terminado. Un proceso que nace y muere entre dos
+muestras puede pasar inadvertido.
+
+La vista es de solo lectura. El muestreo en directo continúa mientras
+navegas, salvo si lo pausaste con `z`. Las reglas del vigilante en directo
+siguen activas. La reproducción de un archivo no activa reglas.
+
+```sh
+mtop --record sesion.mtop                      # grabar hasta salir
+mtop -b -d 2 -n 150 --record prueba.mtop >/dev/null
+mtop --replay prueba.mtop                      # abrir la primera muestra
+mtop -b --replay prueba.mtop                   # resumen por muestra
+```
+
+La grabación requiere un archivo nuevo y privado (0600). Incluye **todas
+las tareas recogidas**, independientemente de los filtros de pantalla,
+con PID, instante de inicio, nombre corto, CPU, RSS y tasas de E/S.
+La línea de comandos y las variables de entorno quedan fuera. El archivo
+crece con cada muestra (72 bytes más 80 por tarea, tras 8 bytes de firma).
+El límite de memoria del historial no limita el archivo. Usa `-n` para
+acotar la grabación. El lector carga el índice de muestras (hasta 64 MiB)
+y la lista de tareas del instante elegido.
+
+Desde el repositorio compilado, con systemd de usuario, puedes iniciar una
+captura temporal antes de abrir la interfaz. El servicio termina solo,
+sin leer reglas de tu configuración. Guarda 450 muestras por defecto
+(unos 15 minutos), con un máximo de 1800 y un intervalo de dos segundos.
+
+```sh
+scripts/record-background.sh "$HOME/incidente.mtop" 450
+./mtop --replay "$HOME/incidente.mtop"
+```
+
 ## Teclas
 
 El mapa de teclas está en una sola tabla (`src/keys.c`); la ayuda (`?`) y

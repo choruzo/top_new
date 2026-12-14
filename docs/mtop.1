@@ -24,6 +24,23 @@ It can notify, signal processes or run commands. It is intended for bounded
 tests, with a default lifetime of one hour in headless or detached mode.
 .SH OPTIONS
 .TP
+.BI "\-\-history " MIN
+Keep up to MIN minutes of interactive history (default 5, maximum 60,
+0 disables). The oldest samples expire first at 64 MiB.
+F7 opens read-only history. Left and Right step through samples,
+Home and End jump to the edges, Space plays or pauses, s cycles the sort,
+and [ and ] jump to crossings of 90% CPU, RAM, GPU or disk usage.
+Escape returns to live mode. Sampling continues unless paused with z.
+.TP
+.BI "\-\-record " FILE
+Create a private recording without overwriting an existing file.
+Records all sampled tasks regardless of display filters. Includes short
+names, not command lines. Use \-b \-n 150 \-d 2 for a bounded capture.
+.TP
+.BI "\-\-replay " FILE
+Browse a recording without activating guard rules. Escape exits.
+In batch mode print one summary per sample, marking peaks with !.
+.TP
 .B \-b
 Batch output without the alternate screen.
 .TP

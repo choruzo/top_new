@@ -139,6 +139,9 @@ void hist_disable(int id);
 /* SYS_NEED_* the enabled metrics need. */
 unsigned hist_needs(void);
 
+/* Shared by graphs and time machine. Returns 0 for missing samples. */
+int hist_sample(const snapshot_t *s, const sysstats_t *ss, int id, double *value);
+
 /* Append one sample of every enabled metric (call after sysstats_refresh). */
 void hist_push(const snapshot_t *s, const sysstats_t *ss);
 

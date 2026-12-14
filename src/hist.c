@@ -140,7 +140,7 @@ static double mem_used_pct(const meminfo_t *m)
     return 100.0 * used / (double)m->total;
 }
 
-static void hist_push_one(const snapshot_t *s, const sysstats_t *ss, int id)
+int hist_sample(const snapshot_t *s, const sysstats_t *ss, int id, double *value)
 {
     double v = 0.0;
     int valid = 0;
@@ -260,8 +260,8 @@ static void hist_push_one(const snapshot_t *s, const sysstats_t *ss, int id)
         break;
     }
 
-    if (valid)
-        hist_append(id, v);
+    *value = v;
+    return valid;
 }
 
 void hist_push(const snapshot_t *s, const sysstats_t *ss)
@@ -270,9 +270,11 @@ void hist_push(const snapshot_t *s, const sysstats_t *ss)
 
     if (!s || !ss)
         return;
-    for (i = 0; i < NMETRICS; i++)
-        if (g_hist[i].refs > 0)
-            hist_push_one(s, ss, i);
+    for (i = 0; i < NMETRICS; i++) {
+        double value;
+        if (g_hist[i].refs > 0 && hist_sample(s, ss, i, &value))
+            hist_append(i, value);
+    }
 }
 
 int hist_count(int id)
