@@ -175,7 +175,8 @@ Missing data appears as `?` or `-`.
   can look like a leak.
 - A network surge requires two consecutive RX or TX rates at least four times
   the mean of four earlier checkpoints and at least 1 MiB/s above that mean.
-  The two rates must be separate from the baseline.
+  The two rates must be separate from the baseline. At ten-second intervals
+  the baseline uses samples from 20, 30, 40 and 50 seconds ago.
 
 Live diagnostics require history. Gaps over ten seconds reset evidence.
 Use `./mtop --diagnose -d 2 -n 25` for one text report per sample, or

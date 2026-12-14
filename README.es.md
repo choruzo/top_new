@@ -541,7 +541,8 @@ la evidencia deja de cumplir la regla. Estos son los umbrales iniciales.
 
 Las tendencias usan la muestra seleccionada y cuatro puntos anteriores a
 unos 10, 20, 30 y 40 segundos. La media de red usa solo esos cuatro puntos
-anteriores, sin solapar las dos muestras evaluadas. Una separación superior
+anteriores, sin solapar las dos muestras evaluadas. Con muestras cada
+diez segundos usa los puntos de hace 20, 30, 40 y 50 segundos. Una separación superior
 a diez segundos interrumpe el análisis. Se recomienda `-d 2`. El diagnóstico
 en directo requiere historial habilitado. Un proceso con el mayor consumo
 observado es una pista para investigar. La E/S del proceso suma todos los

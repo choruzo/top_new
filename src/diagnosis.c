@@ -99,9 +99,22 @@ static void sustained(frame_t *f, diagnosis_t *d)
  * A relative increase alone is too noisy on nearly idle interfaces. */
 static void traffic(frame_t **points, diagnosis_t *d)
 {
-    /* Keep both test samples out of their own baseline. */
-    if (points[0]->prev == points[1])
-        return;
+    /* At a ten-second cadence the first checkpoint is itself a test
+     * sample. Shift only the network baseline back one checkpoint. */
+    frame_t *older[POINTS];
+    if (points[0]->prev == points[1]) {
+        frame_t *p = points[POINTS - 1];
+        while (points[0]->h.elapsed_ms - p->h.elapsed_ms < POINTS * 10000) {
+            if (!adjacent(p))
+                return;
+            p = p->prev;
+        }
+        older[0] = points[0];
+        for (int j = 1; j < POINTS - 1; j++)
+            older[j] = points[j + 1];
+        older[POINTS - 1] = p;
+        points = older;
+    }
     for (int i = RX; i <= TX; i++) {
         double base = 0;
         int j;

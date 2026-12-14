@@ -646,6 +646,22 @@ static void time_machine(void)
     cv_free();
 }
 
+static void traffic_ten_seconds(void)
+{
+    net_stat_t net = {.name = "eth0", .rx_bps = 1024, .tx_bps = 1024};
+    sysstats_t sys = {.nets = &net, .nnets = 1};
+    snapshot_t s = {.sys = &sys};
+
+    CHECK(!timeline_init(1, NULL, NULL), "init ten-second history");
+    for (int i = 0; i < 8; i++) {
+        if (i == 6)
+            net.rx_bps = 3 * 1024 * 1024;
+        CHECK(!timeline_push(&s, 10 * i), "ten-second sample %d", i);
+        CHECK(timeline_alerts() == (i == 7), "ten-second RX surge at sample %d", i);
+    }
+    timeline_free();
+}
+
 static void diagnostics(void)
 {
     const unsigned long long mib = 1024ULL * 1024;
@@ -810,6 +826,7 @@ int main(void)
     profile_switch();
     time_machine();
     diagnostics();
+    traffic_ten_seconds();
 
     if (failures) {
         fprintf(stderr, "test_layout: %d failures\n", failures);
