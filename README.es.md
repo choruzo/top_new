@@ -1436,6 +1436,7 @@ datos y dibujo:
 | `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, limpia la caché de cmdlines, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
+| `src/ui_*.c`, `src/ui_internal.h` | el resto de la UI, partido por temas: salida batch (`ui_batch`), ayudas de dibujo y barra inferior (`ui_draw`), menús (`ui_menu`), ayuda (`ui_help`), diálogos y ticks del guard (`ui_guard`), detalle del proceso (`ui_detail`), edición de línea y filtro (`ui_edit`), ratón (`ui_mouse`), guardado y perfiles (`ui_save`). `ui_internal.h` declara solo lo que comparten. |
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
 | `src/setup.c/.h` | la pantalla de configuración (`S`, `F2`): pestañas Layout, Columns, Colors y General sobre la distribución en vivo. |
 | `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |
