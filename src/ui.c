@@ -3285,7 +3285,26 @@ static int handle_key(const snapshot_t *s, int key, double *delay)
     const keybind_t *b;
 
     if (timeline_active() && key != 0x03 && key != 0x1A) {
-        timeline_key(key);
+        timeline_request_t req;
+        const proc_t *q;
+
+        switch (timeline_key(key, &req)) {
+        case TIMELINE_PROCESS:
+            q = snap_find(s, req.pid, req.start, 0);
+            if (!q || proc_starttime(req.pid) != req.start) {
+                timeline_locate(req.pid, req.start);
+                break;
+            }
+            timeline_close();
+            ui_detail_open(s, q);
+            break;
+        case TIMELINE_RULE:
+            timeline_close();
+            ui_rule_form(NULL);
+            edit_set(req.rule);
+            form_validate();
+            break;
+        }
         return UI_REQ_NONE;
     }
     if (key == KEY_MOUSE)

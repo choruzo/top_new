@@ -177,7 +177,10 @@ Opciones:
 -d   segundos entre refrescos (0.1 a 3600; por defecto 2.0)
 -n   número de frames y salir
 --diagnose
-     informe de anomalías por muestra (batch; también con --replay)
+     informe de anomalías por muestra (batch; también con --replay);
+     con --json, un objeto JSON por muestra
+--exit-code
+     con --diagnose, termina con código 3 si hubo algún aviso
 --history MIN
      minutos de historial para F7 (0 lo desactiva; por defecto 5, máx. 60)
 --record FILE
@@ -281,6 +284,7 @@ cabe en su campo, es un error.
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
 | `user` | nombre o uid numérico; vacío = todos (máx. 63 caracteres) | vacío |
+| `alert.<nombre>` | umbrales del diagnóstico (ver [Diagnóstico automático](#diagnóstico-automático)) | los de la tabla |
 | `profile` | perfil que se aplica después de este fichero (vacío = ninguno) | vacío |
 
 ### Perfiles
@@ -530,6 +534,26 @@ scripts/record-background.sh "$HOME/incidente.mtop" 450
 ./mtop --replay "$HOME/incidente.mtop"
 ```
 
+### Capturas de incidentes
+
+No hace falta estar grabando cuando ocurre algo: pulsa `w` en F7 o F8 para
+guardar el historial que ya está en memoria, o deja que lo haga una regla.
+
+```sh
+mtop --rule 'system psi.mem > 20 for 10s -> snapshot'
+mtop --guard --ttl 7200 --rule 'name:miservidor rss > 2G -> snapshot'
+```
+
+El archivo lleva el historial anterior al disparo y los 30 segundos
+siguientes. Otro disparo en ese tiempo alarga el mismo archivo, hasta cinco
+minutos. Se guardan en `$XDG_STATE_HOME/mtop/incidents` (normalmente
+`~/.local/state/mtop/incidents`), son privados y se abren con `--replay`. Los
+automáticos se llaman `auto-FECHA-HORA.mtop`; mtop conserva los 20 más
+recientes dentro de 256 MiB y borra los más antiguos. Los guardados con `w`
+(`snap-*`) no se borran nunca. Un vigilante sin interfaz (`--guard`, `D`)
+muestrea todos los procesos cada `-d` segundos mientras alguna de sus reglas
+use `snapshot`. Las capturas necesitan historial: `--history 0` las desactiva.
+
 ## Diagnóstico automático
 
 Pulsa **F8** desde la lista para seguir el estado del sistema. Si aparece
@@ -565,6 +589,41 @@ dispositivos y el crecimiento de RSS también puede deberse a una caché.
 
 `--diagnose` imprime un informe por muestra sin ejecutar reglas del vigilante.
 En modo interactivo el vigilante conserva sus reglas mientras consultas F8.
+**En F8**, ↑ y ↓ eligen un aviso. Enter abre el proceso implicado (o la lista
+de procesos de esa muestra si ya terminó) y `R` escribe una regla del vigilante
+para él, lista para editar. `w`, en F7 o F8, guarda el historial en un archivo.
+
+**Para scripts**, `--diagnose --json` imprime un objeto por muestra y
+`--exit-code` hace que mtop termine con código 3 si hubo algún aviso:
+
+```sh
+mtop --diagnose --json --exit-code -d 2 -n 25 > salud.jsonl || echo "revísalo"
+jq -c 'select(.alerts != []) | {time, rules: [.alerts[].rule]}' salud.jsonl
+```
+
+Cada objeto lleva `time`, `tasks`, `metrics` (`cpu`, `ram`, `gpu`, `disk` y
+`psi_*` en porcentaje, `net_rx` y `net_tx` en bytes/s; lo desconocido es
+`null`), `status` (`collecting` hasta que hay tendencias, `ok` o `incomplete`),
+`trend_seconds` y `alerts`. Un aviso lleva `rule` (`cpu`, `ram`, `gpu`, `disk`,
+`psi_cpu`, `psi_mem`, `psi_io`, `net_rx`, `net_tx` o `rss_growth`), `value`,
+`limit`, `unit`, `seconds`, `pid`, `comm` y `message`. En directo sale una línea
+por refresco, así que un aviso que dura se repite.
+
+**Los umbrales** se cambian en `mtoprc` o en un perfil. Se leen al arrancar.
+
+```ini
+alert.ram = 97%
+alert.gpu = off
+alert.net_rx = 20M
+alert.rss_growth = 256M
+alert.seconds = 30
+```
+
+`cpu`, `ram`, `gpu`, `disk` y `psi_*` admiten de 1 a 100 por ciento. `net_rx` y
+`net_tx` son el aumento mínimo por segundo y `rss_growth` el aumento total
+mínimo. `alert.seconds` (de 5 a 60) es cuánto debe durar una carga.
+Las marcas `!` de F7 siguen en el 90 %.
+
 La v1.3 lee archivos de la v1.2 sin datos PSI. Las grabaciones nuevas incluyen
 PSI y requieren un lector v1.3 o posterior.
 
@@ -1340,7 +1399,7 @@ mtop --guard --rule 'system memavail < 300M for 2s -> term largest rss of user:1
 | Umbral | Número; `K`, `M`, `G`, `T` son potencias de 1024; `io` y `net` aceptan `/s` |
 | Porcentaje | `cpu` (100 % = un núcleo), `mem` (% RAM); en `rss`/`memavail`, `%` de MemTotal; en `swap`, `%` de SwapTotal |
 | Duración | `5s`, `500ms`, `1m`; sin `for`, se evalúa desde la primera muestra válida |
-| Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"` |
+| Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"`, `snapshot` (ver [Capturas de incidentes](#capturas-de-incidentes)) |
 | Destino global | Para señales: `kill`, `term` o `stop` seguido de `largest rss` o `largest cpu`, y opcionalmente `of user:NOMBRE` |
 
 `name:` busca una subcadena de `comm`, sin distinguir mayúsculas; admite

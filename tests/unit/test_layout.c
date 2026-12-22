@@ -580,6 +580,13 @@ static void profile_switch(void)
     unsetenv("XDG_CONFIG_HOME");
 }
 
+static int press(int key)
+{
+    static timeline_request_t req;
+
+    return timeline_key(key, &req);
+}
+
 static void expect_frame(const char *text)
 {
     term_buf_t out = {0};
@@ -616,32 +623,32 @@ static void time_machine(void)
     s.cpu_pct[0] = 10;
     CHECK(timeline_push(&s, 8) == 0, "empty sample");
     CHECK(timeline_open(), "history opens");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("departed");
-    timeline_key(']');
+    press(']');
     expect_frame("replacement");
     expect_frame("96.0%");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     CHECK(timeline_push(&s, 61) == 0, "expiry");
     expect_frame("replacement");
-    timeline_key(KEY_ESC);
+    press(KEY_ESC);
     CHECK(!timeline_active(), "back to live");
     CHECK(!timeline_free(), "recording closed");
     CHECK(!stat(path, &st) && (st.st_mode & 0777) == 0600, "private file");
     CHECK(!timeline_init(0, NULL, path), "read recording");
     CHECK(!timeline_needs(), "replay requests no live data");
     expect_frame("departed");
-    timeline_key(' ');
+    press(' ');
     double due = timeline_due();
     CHECK(due > 0 && !timeline_tick(due - 1) && timeline_tick(due), "playback deadline");
     expect_frame("replacement");
-    timeline_key(' ');
+    press(' ');
     CHECK(!timeline_due(), "playback paused");
-    timeline_key(KEY_END);
+    press(KEY_END);
     expect_frame("0 tasks");
-    timeline_key('[');
+    press('[');
     expect_frame("replacement");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("departed");
     timeline_free();
     unlink(path);
@@ -797,10 +804,46 @@ static void diagnostics(void)
     expect_frame("Top observed: worker");
     expect_frame("Network RX surge");
     expect_frame("Steady RSS growth: worker (42)");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("0 alerts");
-    timeline_key(KEY_END);
+    press(KEY_END);
     expect_frame("5 alerts");
+    {
+        /* alerts: CPU, disk, memory pressure, RX, RSS growth */
+        static const struct { const char *rule; int pid; } want[] = {
+            {"pid:42 cpu > 74% for 10s -> snapshot", 42},
+            {"pid:42 io > 1M/s for 10s -> snapshot", 42},
+            {"system psi.mem > 10 for 10s -> snapshot", 0},
+            {NULL, 0},
+            {"pid:42 rss > 225M for 5s -> snapshot", 42},
+        };
+        timeline_request_t req;
+        char err[256];
+
+        for (int i = 0; i < 5; i++) {
+            memset(&req, 0, sizeof req);
+            int got = timeline_key('R', &req);
+            CHECK(got == (want[i].rule ? TIMELINE_RULE : TIMELINE_NONE), "rule for alert %d", i);
+            if (want[i].rule)
+                CHECK(!strcmp(req.rule, want[i].rule) && !guard_check(req.rule, err, sizeof err),
+                      "alert %d rule: %s", i, req.rule);
+            else
+                expect_frame("No rule can watch this alert");
+            if (want[i].pid)
+                CHECK(timeline_key('\r', &req) == TIMELINE_PROCESS && req.pid == want[i].pid &&
+                      req.start == 10, "alert %d process", i);
+            press(KEY_DOWN);
+        }
+        press(KEY_DOWN);
+        expect_frame("5 alerts");
+        CHECK(cv_resize(100, 7) == 0, "short canvas");
+        expect_frame("Steady RSS growth");      /* the selection stays visible */
+        CHECK(cv_resize(100, 25) == 0, "canvas");
+        timeline_locate(42, 10);
+        expect_frame("COMMAND");
+        CHECK(timeline_health(), "health again");
+        press(KEY_PGUP);
+    }
     s.cpu_pct[0] = 3;
     sys.psi_mem.have = 0;
     disk.util = 3;
@@ -813,15 +856,19 @@ static void diagnostics(void)
     CHECK(!timeline_alerts(), "gap resets evidence");
     timeline_free();
     CHECK(!timeline_init(0, NULL, path), "replay diagnostics");
-    timeline_key(KEY_F(8));
+    press(KEY_F(8));
     expect_frame("0 alerts");
-    timeline_key(KEY_END);
-    timeline_key(KEY_LEFT);
-    timeline_key(KEY_LEFT);
+    press(KEY_END);
+    press(KEY_LEFT);
+    press(KEY_LEFT);
     expect_frame("5 alerts");
     expect_frame("Memory pressure 12.0%");
     expect_frame("Steady RSS growth: worker");
-    timeline_key(KEY_F(7));
+    CHECK(press('R') == TIMELINE_NONE, "no rules in a replay");
+    expect_frame("need a live session");
+    press('w');
+    expect_frame("already a recording");
+    CHECK(press('\r') == TIMELINE_NONE, "replay goes to the list");
     expect_frame("COMMAND");
     timeline_free();
     unlink(path);

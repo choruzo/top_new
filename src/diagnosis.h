@@ -15,6 +15,7 @@ typedef struct {
     unsigned seconds;       /* how long the evidence spans                 */
     uint64_t pid, start;
     char name[32];
+    double usage;           /* of that process: % CPU, bytes/s or RSS      */
 } finding_t;
 
 /* Settings: the resource limits (indexed as header_t.value, tenths of a

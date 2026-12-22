@@ -16,8 +16,9 @@ static int adjacent(const frame_t *f)
     return f->prev && f->h.elapsed_ms - f->prev->h.elapsed_ms <= 10000;
 }
 
-static void culprit(finding_t *item, const row_t *r)
+static void culprit(finding_t *item, const row_t *r, double usage)
 {
+    item->usage = usage;
     item->pid = le64toh(r->pid);
     item->start = le64toh(r->start);
     snprintf(item->name, sizeof item->name, "%s", r->name);
@@ -58,7 +59,7 @@ static void leader(frame_t *f, int metric, finding_t *item)
     snprintf(item->detail, sizeof item->detail, "Top observed: %s (%llu)  %s%s",
              best->name, (unsigned long long)le64toh(best->pid), amount,
              metric == DISK ? "/s I/O across devices" : metric == RAM ? " RSS" : "");
-    culprit(item, best);
+    culprit(item, best, metric == CPU ? max / 10. : max);
 }
 
 const char *const diagnosis_name[METRICS] = {
@@ -293,7 +294,7 @@ static void growth(frame_t **points, diagnosis_t *d)
         item->value = (double)largest;
         item->limit = (double)limit;
         item->seconds = d->seconds;
-        culprit(item, best);
+        culprit(item, best, (double)le64toh(best->rss));
     }
 }
 

@@ -17,7 +17,19 @@ unsigned long timeline_diagnose(int json);
 void timeline_after_fork(void);
 int timeline_recording(void);
 int timeline_active(void);
-void timeline_key(int key);
+
+/* What a key asks from the UI, about a live process or alert. */
+enum { TIMELINE_NONE, TIMELINE_PROCESS, TIMELINE_RULE };
+typedef struct {
+    int pid;
+    unsigned long long start;
+    char rule[128];         /* TIMELINE_RULE: a rule ready to edit */
+} timeline_request_t;
+int timeline_key(int key, timeline_request_t *req);
+/* Back to the live list. */
+void timeline_close(void);
+/* The process is gone: show it in the process list of the sample. */
+void timeline_locate(int pid, unsigned long long start);
 void timeline_draw(void);
 void timeline_print(void);
 double timeline_due(void);

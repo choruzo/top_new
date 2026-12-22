@@ -3,6 +3,22 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+### Añadido
+
+- Capturas de incidentes: `w` en F7 o F8 guarda el historial en memoria, y la
+  acción `snapshot` del vigilante lo hace sola, con los 30 segundos siguientes.
+  También en `--guard` y en los vigilantes en segundo plano.
+- En F8 se elige un aviso con las flechas; `Enter` abre su proceso y `R`
+  prepara una regla del vigilante.
+- `--diagnose --json` y `--exit-code` (código 3 si hubo avisos).
+- Umbrales del diagnóstico configurables con `alert.<nombre>` en `mtoprc`.
+
+### Cambiado
+
+- README en español sin opciones ni claves repetidas.
+
 ## 1.3 — 2026-12-23
 
 ### Añadido
