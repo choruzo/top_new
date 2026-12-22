@@ -216,6 +216,22 @@ grep -F '"psi_cpu":{"unit":"percent","a":null,"b":' "$dir/legacy.json" >/dev/nul
 grep -F '"cpu":{"unit":"percent","a":{"mean":10.0,"p95":10.0,"max":10.0},' \
     "$dir/legacy.json" >/dev/null || fail "legacy CPU stats"
 
+# An unknown I/O rate (the first sample of a process) is not a zero: the
+# same 100 B/s must give the same mean whatever the length.
+for frames in 2 5; do
+    {
+        printf MTOPTM02
+        i=0
+        while [ $i -lt $frames ]; do
+            h2 $((i * 1000)) 1 0 0 0 0 0 0 0 0 0
+            if [ $i = 0 ]; then row 1 0 1 unk unk io; else row 1 0 1 60 40 io; fi
+            i=$((i + 1))
+        done
+    } > "$dir/io$frames"
+done
+"$bin" --compare "$dir/io2" "$dir/io5" --json > "$dir/io.json"
+test "$(grep -o '"io_mean":100.0' "$dir/io.json" | wc -l)" = 2 || fail "unknown I/O counted as zero"
+
 # A broken mtoprc must not matter: compare runs before configuration.
 mkdir -p "$dir/xdg/mtop"
 printf 'delay = not-a-number\n' > "$dir/xdg/mtop/mtoprc"

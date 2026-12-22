@@ -656,6 +656,15 @@ static void time_machine(void)
     cv_free();
 }
 
+static int timeline_count(void)
+{
+    int n = 0;
+
+    for (frame_t *f = timeline_first(); f; f = f->next)
+        n++;
+    return n;
+}
+
 static int count_captures(const char *dir, const char *prefix)
 {
     DIR *d = opendir(dir);
@@ -715,6 +724,26 @@ static void captures(void)
     CHECK(!timeline_push(&s, 50) && capture_active(), "still in the extended tail");
     CHECK(!timeline_push(&s, 52) && !capture_active(), "tail ends");
     CHECK(!stat(path, &st) && st.st_size == 8 + 5 * 176, "history plus tail");
+    /* the byte limit also holds while the tail grows: an old capture that
+     * filled the rest of it has to go, the open one stays */
+    for (i = 0; i < CAPTURE_KEEP + 5; i++) {
+        snprintf(name, sizeof name, "%s/auto-20000101-0000%02d.mtop", dir, i);
+        unlink(name);
+    }
+    snprintf(name, sizeof name, "%s/auto-20010101-000000.mtop", dir);
+    {
+        int fd = open(name, O_CREAT | O_WRONLY, 0600);
+        /* the new file and the previous capture, which is newer */
+        long long used = 8 + 176LL * timeline_count() + st.st_size;
+        struct timespec old[2] = {{900, 0}, {900, 0}};
+
+        CHECK(fd >= 0 && !ftruncate(fd, CAPTURE_KEEP_BYTES - used) &&
+              !futimens(fd, old), "big old capture");
+        close(fd);
+    }
+    CHECK(!capture_save(1, 53, again, sizeof again) && !stat(name, &st), "it just fits");
+    CHECK(!timeline_push(&s, 54) && capture_active() && stat(name, &st) &&
+          !stat(again, &st), "tail growth frees the oldest");
     timeline_free();
     CHECK(!timeline_init(0, NULL, path), "capture can be replayed");
     CHECK(timeline_first()->h.elapsed_ms == 0, "time starts at the first sample");

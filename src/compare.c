@@ -196,6 +196,7 @@ typedef struct {
     int rss_known;
     double io_sum;
     int io_known;
+    size_t io_unknown;  /* frames where it was there but had no rate */
 } file_acc_t;
 
 typedef struct {
@@ -371,6 +372,8 @@ static int read_recording(const char *path, recording_t *out)
                 if (fa->io_known) {
                     ga->io_known = 1;
                     ga->io_sum += fa->io;
+                } else {
+                    ga->io_unknown++;
                 }
             }
         }
@@ -430,7 +433,8 @@ static int read_recording(const char *path, recording_t *out)
             }
             if (ga->io_known) {
                 st->io_known = 1;
-                st->io_mean = ga->io_sum / (double)out->frames;
+                /* absent counts as 0, unknown (a first sample) does not */
+                st->io_mean = ga->io_sum / (double)(out->frames - ga->io_unknown);
             }
             k++;
         }
