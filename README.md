@@ -157,6 +157,18 @@ to start a transient systemd user service with a two-second interval, independen
 of your mtoprc rules. It stops after the requested sample count (default 450,
 maximum 1800). Open the result with `./mtop --replay "$HOME/incident.mtop"`.
 
+## Comparing recordings
+
+`mtop --compare baseline.mtop later.mtop` compares two recordings: A is
+the baseline and B the later capture. It prints the mean, 95th percentile
+and maximum of CPU, RAM, GPU, disk, network rates and PSI, then the ten
+processes with the largest CPU mean change and the ten with the largest
+resident-memory change. Processes are matched by name because PIDs change
+between runs; those only in A are marked `gone` and those only in B `new`.
+Unknown values stay unknown (`-`, or `null` in JSON). Add `--json` for one
+JSON object on one line. The comparison runs before mtoprc is loaded and
+cannot be combined with capture, replay, guard, CSV or benchmark options.
+
 ## Automatic diagnostics
 
 Press **F8** in the process list to follow system health. A status indicator

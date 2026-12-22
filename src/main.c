@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "cmdline.h"
+#include "compare.h"
 #include "config.h"
 #include "snapshot.h"
 #include "term.h"
@@ -52,6 +53,7 @@ static void usage(FILE *out)
         "  --history MIN    F7 history in minutes (0 disables, default 5, max 60)\n"
         "  --record FILE    write samples to a new private recording\n"
         "  --replay FILE    browse a recording (batch: print summaries)\n"
+        "  --compare A B    compare two recordings, A baseline to B (with --json)\n"
         "  --config FILE    read settings from FILE\n"
         "                   (default $XDG_CONFIG_HOME/mtop/mtoprc, else\n"
         "                    $HOME/.config/mtop/mtoprc)\n"
@@ -431,10 +433,12 @@ int main(int argc, char **argv)
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
         OPT_SYS_ROOT, OPT_JSON, OPT_CSV, OPT_GUARD_LOG,
         OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP,
-        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY, OPT_DIAGNOSE
+        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY,
+        OPT_DIAGNOSE, OPT_COMPARE
     };
     static const struct option long_opts[] = {
         { "diagnose", no_argument, NULL, OPT_DIAGNOSE },
+        { "compare", required_argument, NULL, OPT_COMPARE },
         { "history", required_argument, NULL, OPT_HISTORY },
         { "record", required_argument, NULL, OPT_RECORD },
         { "replay", required_argument, NULL, OPT_REPLAY },
@@ -473,7 +477,7 @@ int main(int argc, char **argv)
     };
     const char *proc_root_arg = NULL, *sys_root_arg = NULL;
     const char *guard_log_path = NULL;
-    const char *record = NULL, *replay = NULL;
+    const char *record = NULL, *replay = NULL, *compare_a = NULL;
     int minutes = 5, diagnostic = 0;
     int out_fmt = 0;            /* 0 text, 'j' JSON, 'c' CSV */
     FILE *guard_log = NULL;
@@ -490,6 +494,7 @@ int main(int argc, char **argv)
     long opt_guard_stop = 0;
     char **child_argv = NULL;
     int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
+    int seen_csv = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
     char err[2048];
@@ -514,6 +519,7 @@ int main(int argc, char **argv)
         }
         case OPT_RECORD: record = optarg; break;
         case OPT_REPLAY: replay = optarg; break;
+        case OPT_COMPARE: compare_a = optarg; break;
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
@@ -552,7 +558,7 @@ int main(int argc, char **argv)
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
         case OPT_SYS_ROOT: sys_root_arg = optarg; break;
         case OPT_JSON: out_fmt = 'j'; break;
-        case OPT_CSV: out_fmt = 'c'; break;
+        case OPT_CSV: out_fmt = 'c'; seen_csv = 1; break;
         case OPT_GUARD_LOG: guard_log_path = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
@@ -569,6 +575,34 @@ int main(int argc, char **argv)
         case OPT_HIDE_KTHREADS: opt_hide_kthreads = 1; break;
         default: usage(stderr); return 1;
         }
+    }
+    /* Compare runs before any configuration is loaded, so mtoprc cannot
+     * break or change it. B is the only remaining positional argument. */
+    if (compare_a) {
+        int bad = record || replay || diagnostic || seen_csv ||
+            opt_guard || opt_guard_list || opt_guard_stop || guard_log_path ||
+            n_opt_rules || opt_dry_run || opt_guard_interval || opt_ttl ||
+            bench_given || bench_draw || opt_list_profiles ||
+            max_iter != -1 || opt_delay || opt_user || opt_pids[0] ||
+            opt_watch_name || opt_tree || opt_threads || opt_cmdline ||
+            opt_hide_kthreads || opt_profile || opt_layout || opt_columns ||
+            opt_sort || proc_root_arg || sys_root_arg;
+
+        if (bad) {
+            fprintf(stderr,
+                    "mtop: --compare cannot be combined with recording, replay, "
+                    "guard, CSV, benchmark, sampling or watch options\n");
+            return 1;
+        }
+        if (optind >= argc) {
+            fprintf(stderr, "mtop: --compare needs a second recording (B)\n");
+            return 1;
+        }
+        if (argc - optind > 1) {
+            fprintf(stderr, "mtop: --compare takes exactly two recordings\n");
+            return 1;
+        }
+        return compare_recordings(compare_a, argv[optind], out_fmt == 'j');
     }
     /* anything left is the command of a watched test (mtop ... -- CMD) */
     if (optind < argc)

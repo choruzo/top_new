@@ -153,6 +153,7 @@ $(UNIT_DIR)/guard_hog: tests/guard_hog.c
 test: $(TESTBIN) $(UNIT_BINS) $(UNIT_DIR)/guard_hog
 	@BIN="$(TESTBIN)" sh tests/man.sh
 	@BIN="$(TESTBIN)" sh tests/timeline.sh
+	@BIN="$(TESTBIN)" sh tests/compare.sh
 	@BIN="$(TESTBIN)" sh tests/run.sh
 	@BIN="$(TESTBIN)" GUARD_HOG="$(UNIT_DIR)/guard_hog" sh tests/guard.sh
 	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done

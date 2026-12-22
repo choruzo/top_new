@@ -463,6 +463,11 @@ static void chart(int w)
     }
 }
 
+frame_t *timeline_first(void)
+{
+    return first;
+}
+
 void timeline_release_rows(frame_t *f)
 {
     if (input && f != cursor) {

@@ -3,6 +3,15 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## Sin publicar
+
+### Añadido
+
+- `mtop --compare A.mtop B.mtop [--json]` compara dos grabaciones (A como
+  base y B como captura posterior): media, percentil 95 y máximo de las
+  métricas del sistema, mayores cambios de CPU media y RSS máximo por
+  proceso, procesos nuevos o desaparecidos y salida JSON en una línea.
+
 ## 1.3 — 2026-12-23
 
 ### Añadido

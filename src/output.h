@@ -41,6 +41,14 @@
 void output_json(FILE *f, const snapshot_t *s);
 
 /*
+ * Write one JSON string per RFC 8259: quotes and backslashes escaped,
+ * control characters as \u00XX, invalid UTF-8 replaced by U+FFFD.
+ * NULL is written as null. Shared by --compare so both outputs escape
+ * untrusted names the same way.
+ */
+void output_json_string(FILE *f, const char *s);
+
+/*
  * CSV (RFC 4180) of the active columns (--columns / config), header line
  * with the column ids on the first frame only, raw values without units
  * (bytes as integers, %CPU with one decimal, time in seconds, empty field

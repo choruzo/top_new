@@ -520,6 +520,19 @@ scripts/record-background.sh "$HOME/incidente.mtop" 450
 ./mtop --replay "$HOME/incidente.mtop"
 ```
 
+## Comparación de grabaciones
+
+`mtop --compare base.mtop despues.mtop` compara dos grabaciones: A es la
+base y B la captura posterior. Muestra la media, el percentil 95 y el
+máximo de CPU, RAM, GPU, disco, tasas de red y PSI, y los diez procesos
+con mayor cambio de CPU media y los diez con mayor cambio de memoria
+residente. Los procesos se agrupan por nombre porque los PID cambian
+entre ejecuciones; los que solo están en A aparecen como `gone` y los que
+solo están en B como `new`. Los datos desconocidos siguen siendo
+desconocidos (`-`, o `null` en JSON). Con `--json` escribe un objeto JSON
+en una sola línea. La comparación se ejecuta antes de leer mtoprc y no se
+puede combinar con grabación, reproducción, vigilante, CSV ni benchmark.
+
 ## Diagnóstico automático
 
 Pulsa **F8** desde la lista para seguir el estado del sistema. Si aparece

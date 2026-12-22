@@ -26,4 +26,7 @@ typedef struct frame {
 int timeline_load_rows(frame_t *f);
 void timeline_release_rows(frame_t *f);
 
+/* First indexed frame, for sequential readers such as --compare. */
+frame_t *timeline_first(void);
+
 #endif
