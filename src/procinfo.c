@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "procinfo.h"
 #include "procdata.h"
+#include "container.h"
 #include "util.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -140,42 +141,10 @@ int pd_mem(const char *base, procinfo_t *o)
     return found ? PI_YES : PI_NO;
 }
 
-static void detect_container(const char *s, char *out)
-{
-    static const struct {
-        const char *tag, *kind;
-    } tags[] = {{"docker-", "docker"},
-                {"/docker/", "docker"},
-                {"cri-containerd-", "containerd"},
-                {"/containerd/", "containerd"},
-                {"libpod-", "podman"},
-                {"/libpod/", "podman"},
-                {"/lxc/", "lxc"},
-                {"/lxc.payload.", "lxc"},
-                {"/lxc.payload/", "lxc"},
-                {"/kubepods", "k8s"}};
-    size_t i;
-    out[0] = 0;
-    for (i = 0; i < sizeof tags / sizeof tags[0]; i++) {
-        const char *p = strstr(s, tags[i].tag);
-        size_t n;
-        if (!p)
-            continue;
-        p += strlen(tags[i].tag);
-        if (!strcmp(tags[i].kind, "k8s")) {
-            const char *last = strrchr(s, '/');
-            p = last ? last + 1 : p;
-        }
-        n = strcspn(p, "/.\n:");
-        if (n > 12)
-            n = 12;
-        snprintf(out, 64, "%s %.*s", tags[i].kind, (int)n, p);
-        return;
-    }
-}
 int pd_cgroup(int pid, char *out, size_t cap, char *container)
 {
     char base[32], raw[PI_TEXT_MAX], *s;
+    char kind[CONTAINER_KIND_MAX], id[CONTAINER_ID_MAX + 1];
     int have;
     size_t best = 0;
     int v2 = 0;
@@ -185,7 +154,8 @@ int pd_cgroup(int pid, char *out, size_t cap, char *container)
     container[0] = 0;
     if (have != PI_YES)
         return have;
-    detect_container(raw, container);
+    if (container_parse_cgroup(raw, kind, sizeof kind, id, sizeof id))
+        snprintf(container, 64, "%s %.12s", kind, id);
     /* v2 uses its path; v1 keeps the original lines for the detail view. */
     for (s = raw; s && *s;) {
         char *end = strchr(s, '\n');
@@ -471,6 +441,19 @@ int procinfo_refresh(procinfo_t *p, double now)
     p->nfds = proc_count_fds(p->pid);
     p->have_fds = p->nfds < 0 ? availability() : PI_YES;
     p->have_cgroup = pd_cgroup(p->pid, p->cgroup, sizeof p->cgroup, p->container);
+    if (p->container[0]) {
+        char kind[CONTAINER_KIND_MAX], id[CONTAINER_ID_MAX + 1];
+
+        if (container_parse_cgroup(p->cgroup, kind, sizeof kind, id,
+                                   sizeof id) &&
+            (!strcmp(kind, "docker") || !strcmp(kind, "podman"))) {
+            const char *name = container_name(id);
+
+            if (name && *name)
+                snprintf(p->container, sizeof p->container, "%s %s (%.12s)",
+                         kind, name, id);
+        }
+    }
     threads_refresh(d, elapsed);
     d->now = now;
     d->sampled = 1;

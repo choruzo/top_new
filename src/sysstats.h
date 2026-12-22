@@ -67,6 +67,7 @@ typedef struct {
 
 typedef struct {
     char name[64];              /* short cgroup name (cgroup_get())      */
+    char label[64];             /* "docker web-1", "" = use name         */
     double cpu;                 /* sum of %CPU of its processes           */
     unsigned long long rss;     /* sum of RSS, bytes                      */
     int nprocs;

@@ -16,6 +16,7 @@
 
 #include "cmdline.h"
 #include "config.h"
+#include "container.h"
 #include "snapshot.h"
 #include "term.h"
 #include "setup.h"
@@ -406,6 +407,7 @@ static int run_bench_draw(long frames)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();
@@ -804,6 +806,7 @@ int main(int argc, char **argv)
         snapshot_free(&snap);
         watch_free();
         cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();
@@ -1008,6 +1011,7 @@ int main(int argc, char **argv)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();
