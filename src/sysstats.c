@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "container.h"
 #include "procinfo.h"
 #include "util.h"
 
@@ -1432,6 +1433,24 @@ static void cgroups_refresh(sysstats_t *ss, const snapshot_t *s)
         if (leader) {
             cg->rss += p->rss;
             cg->nprocs++;
+        }
+    }
+
+    /* Container rows show the container name when it is known. */
+    for (i = 0; i < (size_t)ss->ncgroups; i++) {
+        cg_stat_t *cg = &ss->cgroups[i];
+        char kind[CONTAINER_KIND_MAX], id[CONTAINER_ID_MAX + 1];
+
+        if (!container_parse_cgroup(cg->name, kind, sizeof kind, id,
+                                    sizeof id))
+            continue;
+        if (strcmp(kind, "docker") != 0 && strcmp(kind, "podman") != 0)
+            continue;
+        {
+            const char *name = container_name(id);
+
+            if (name && *name)
+                snprintf(cg->label, sizeof cg->label, "%s %s", kind, name);
         }
     }
 

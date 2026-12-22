@@ -321,6 +321,13 @@ mtop --layout 'vsplit(auto, header, vsplit(50%, hsplit(55%, gpu, vsplit(50%, gra
      --columns 'pid user gpu gpu_mem cpu mem res command' --sort -gpu_mem
 ```
 
+The `cgroups` panel shows one row per cgroup with summed process count, CPU
+and RSS. Container cgroups show the container's name instead of its hash id
+(`docker web-1`, `podman db`); Docker names need access to
+`/var/run/docker.sock`, and Podman reads its `containers.json` files. With
+`--proc-root` / `MTOP_PROC_ROOT` pointing at another root, no host container
+source is read.
+
 Three presets are built in: `default`, `server` and `laptop`
 (`mtop --layout laptop`, or `layout = laptop` in `mtoprc`). Some examples:
 

@@ -25,7 +25,7 @@ DEBUG_OBJ := $(patsubst src/%.c,build/debug/%.o,$(SRC))
 # Unit tests are small C programs with their own main(), linked against the
 # modules under test. `make test BIN=./mtop-debug` builds them with the same
 # sanitizer flags and in a separate directory so the two builds never clash.
-UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/snapshot.c src/cmdline.c src/netproc.c
+UNIT_SRC := src/util.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/snapshot.c src/cmdline.c src/netproc.c src/container.c
 ifeq ($(TESTBIN),mtop-debug)
 UNIT_CFLAGS := $(CFLAGS) $(DEBUG_CFLAGS) -Isrc
 UNIT_DIR := build/unit-debug
@@ -40,7 +40,8 @@ UNIT_BINS := $(UNIT_DIR)/test_config $(UNIT_DIR)/test_cores \
              $(UNIT_DIR)/test_watch $(UNIT_DIR)/test_sigtab $(UNIT_DIR)/test_guard \
              $(UNIT_DIR)/test_sysstats $(UNIT_DIR)/test_output \
              $(UNIT_DIR)/test_layout $(UNIT_DIR)/test_term $(UNIT_DIR)/test_theme \
-             $(UNIT_DIR)/test_fuzz $(UNIT_DIR)/test_profile $(UNIT_DIR)/test_netproc
+             $(UNIT_DIR)/test_fuzz $(UNIT_DIR)/test_profile $(UNIT_DIR)/test_netproc \
+             $(UNIT_DIR)/test_container
 UNIT_HDRS := $(wildcard src/*.h)
 
 all: $(PROG)
@@ -77,9 +78,9 @@ $(UNIT_DIR)/test_cores: tests/unit/test_cores.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_cores.c $(UNIT_SRC)
 
-$(UNIT_DIR)/test_proc: tests/unit/test_proc.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_proc: tests/unit/test_proc.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_proc.c src/proc.c src/procinfo.c src/cgroup.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_proc.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c
 
 $(UNIT_DIR)/test_cmdline: tests/unit/test_cmdline.c src/cmdline.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -89,17 +90,17 @@ $(UNIT_DIR)/test_util: tests/unit/test_util.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_util.c src/util.c
 
-$(UNIT_DIR)/test_robust: tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_robust: tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_robust.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c
 
-$(UNIT_DIR)/test_view: tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_view: tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_view.c src/view.c src/watch.c src/cmdline.c src/procinfo.c src/cgroup.c src/proc.c src/util.c src/container.c
 
-$(UNIT_DIR)/test_snapshot: tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_snapshot: tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_snapshot.c src/snapshot.c src/sysinfo.c src/proc.c src/procinfo.c src/cgroup.c src/cmdline.c src/netproc.c src/util.c src/container.c
 
 $(UNIT_DIR)/test_tree: tests/unit/test_tree.c src/tree.c src/view.c src/watch.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -113,13 +114,13 @@ $(UNIT_DIR)/test_sigtab: tests/unit/test_sigtab.c src/sigtab.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sigtab.c src/sigtab.c
 
-$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_guard: tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c src/container.c
 
-$(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_sysstats: tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_sysstats.c src/sysstats.c src/hist.c src/cgroup.c src/procinfo.c src/proc.c src/util.c src/sysinfo.c src/container.c
 
 $(UNIT_DIR)/test_output: tests/unit/test_output.c src/output.c src/columns.c src/theme.c src/format.c src/view.c src/watch.c src/term.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
@@ -158,9 +159,9 @@ test: $(TESTBIN) $(UNIT_BINS) $(UNIT_DIR)/guard_hog
 	@BIN="$(TESTBIN)" GUARD_HOG="$(UNIT_DIR)/guard_hog" sh tests/guard.sh
 	@set -e; for t in $(UNIT_BINS); do echo "== $$t"; ./$$t; done
 
-build/bench_guard: tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c $(UNIT_HDRS)
+build/bench_guard: tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c src/container.c $(UNIT_HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/bench_guard.c src/guard.c src/guard_rule.c src/guard_bg.c src/sigtab.c src/proc.c src/procinfo.c src/cgroup.c src/netproc.c src/util.c src/sysinfo.c src/container.c
 
 bench-guard: build/bench_guard
 	./build/bench_guard
@@ -196,13 +197,17 @@ rpm:
 
 .PHONY: all clean install uninstall debug test static dist deb rpm bench-guard fuzz
 
-$(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c $(UNIT_HDRS)
+$(UNIT_DIR)/test_procinfo: tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
-	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_procinfo.c src/proc.c src/procinfo.c src/cgroup.c src/util.c src/container.c
 
 $(UNIT_DIR)/test_netproc: tests/unit/test_netproc.c src/netproc.c src/util.c $(UNIT_HDRS)
 	@mkdir -p $(UNIT_DIR)
 	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_netproc.c src/netproc.c src/util.c
+
+$(UNIT_DIR)/test_container: tests/unit/test_container.c src/container.c src/util.c $(UNIT_HDRS)
+	@mkdir -p $(UNIT_DIR)
+	$(CC) $(UNIT_CFLAGS) -o $@ tests/unit/test_container.c src/container.c src/util.c
 
 build/bench_data: tests/bench_data.c $(UNIT_SRC) $(UNIT_HDRS)
 	@mkdir -p build

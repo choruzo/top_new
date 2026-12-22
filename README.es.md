@@ -1102,7 +1102,9 @@ sin datos se explica (`no disks`, `no interfaces`, `no sensors`,
 - `cgroups` tiene fila seleccionada (sigue a su cgroup aunque cambie el
   orden). `Enter` o doble clic filtra la lista de procesos por ese cgroup y
   los que cuelgan de él; repetirlo sobre el mismo cgroup, o `Esc` en la
-  lista, lo quita.
+  lista, lo quita. Cuando el cgroup es de un contenedor de Docker o Podman,
+  la fila muestra su nombre (`docker web-1`, `podman db`) en vez del id
+  hash; los nombres de Docker necesitan acceso a `/var/run/docker.sock`.
 - `gpu` (1.1) lee `/sys/class/drm`: por tarjeta, nombre y driver, barra de
   ocupación, VRAM usada/total con barra, reloj actual/máximo y, si el
   driver los da, temperatura y potencia. Un driver sin cifra de ocupación

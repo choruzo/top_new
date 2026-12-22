@@ -18,6 +18,11 @@ Las versiones corresponden a las etiquetas del repositorio.
   base y B como captura posterior): media, percentil 95 y máximo de las
   métricas del sistema, mayores cambios de CPU media y RSS máximo por
   proceso, procesos nuevos o desaparecidos y salida JSON en una línea.
+- Panel `cgroups` y fila «Container» del detalle: los cgroups de
+  contenedores muestran el nombre de Docker o Podman en vez del id hash
+  (`docker web-1`, `podman db`). Los nombres de Docker necesitan acceso al
+  socket `/var/run/docker.sock`; con `--proc-root`/`MTOP_PROC_ROOT` no se
+  lee ninguna fuente del host.
 
 ### Cambiado
 

@@ -60,7 +60,8 @@ typedef struct {
     int have_cwd;     char cwd[PI_TEXT_MAX];
     int have_exe;     char exe[PI_TEXT_MAX];     /* " (deleted)" kept  */
     int have_cgroup;  char cgroup[PI_TEXT_MAX];  /* v2 path, or v1 lines */
-    char container[64];         /* "docker 3f2a9c1b", "podman ...",
+    char container[128];        /* "docker web-1 (0123456789ab)",
+                                   "docker 3f2a9c1b", "podman ...",
                                    "lxc NAME", "k8s ...", "" if none */
 
     /* /proc/<pid>/io */
