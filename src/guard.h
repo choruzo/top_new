@@ -27,8 +27,10 @@
  *   action     notify | stop | cont | term | kill | term, kill after Ns
  *              | exec "command"      (run through /bin/sh -c, with MTOP_PID,
  *                                     MTOP_RULE and MTOP_VALUE in the env)
- *              With the system selector an action other than notify/exec
- *              needs a target: "kill largest rss [of user:NAME]" /
+ *              | snapshot            (1.4: save the recent history and the
+ *                                     next 30 s, see capture.h)
+ *              With the system selector an action other than notify, exec
+ *              or snapshot needs a target: "kill largest rss [of user:NAME]" /
  *              "term largest cpu ...".
  *
  * Stall triggers (1.1), system selector only:
@@ -162,6 +164,18 @@ void guard_set_json_log(FILE *f);
 /* Test hook: replace kill() (after the starttime check). NULL restores. */
 typedef int (*guard_kill_fn)(int pid, unsigned long long starttime, int sig);
 void guard_set_kill_fn(guard_kill_fn fn);
+
+/* 1.4: what "snapshot" does. The engine knows nothing about the history:
+ * main() registers a function that returns 0 with the path of the file, or
+ * -1 with a message, in buf. */
+typedef int (*guard_snapshot_fn)(char *buf, size_t n);
+void guard_set_snapshot_fn(guard_snapshot_fn fn);
+int guard_wants_snapshot(void);     /* some rule uses it */
+
+/* Called by the headless and detached loops before each tick to collect
+ * history. Returns when (mono seconds) it wants to run again, 0 = never. */
+typedef double (*guard_sampler_fn)(double now);
+void guard_set_sampler(guard_sampler_fn fn);
 
 /* ---- launched test: mtop --rule ... -- ./cmd args ---------------------- */
 

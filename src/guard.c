@@ -773,9 +773,17 @@ static int send_checked(const proc_t *p, int sig)
     if (!proc_root_is_procfs()) { errno = EPERM; return -1; }
     return proc_signal_checked(p->pid, p->starttime, sig);
 }
+static guard_snapshot_fn snapshot_fn;
+void guard_set_snapshot_fn(guard_snapshot_fn fn) { snapshot_fn = fn; }
+int guard_wants_snapshot(void)
+{
+    for (int i = 0; i < nrules; i++)
+        if (rules[i].action == GA_SNAPSHOT) return 1;
+    return 0;
+}
 static const char *action_name(int a)
 {
-    static const char *names[] = {"notify", "stop", "cont", "term", "kill", "exec"};
+    static const char *names[] = {"notify", "stop", "cont", "term", "kill", "exec", "snapshot"};
     return names[a];
 }
 static void quantity(char *buf, size_t cap, double value, const char *unit)
@@ -789,9 +797,9 @@ static void quantity(char *buf, size_t cap, double value, const char *unit)
 }
 static int action(guard_rule_t *r, const proc_t *p, double value)
 {
-    static const int signals[] = {0, SIGSTOP, SIGCONT, SIGTERM, SIGKILL, 0};
+    static const int signals[] = {0, SIGSTOP, SIGCONT, SIGTERM, SIGKILL, 0, 0};
     char context[100]; int pid = p ? p->pid : 0;
-    if (r->action != GA_NOTIFY && r->action != GA_EXEC && (!p || protected(p))) return 0;
+    if (r->action != GA_NOTIFY && r->action != GA_EXEC && r->action != GA_SNAPSHOT && (!p || protected(p))) return 0;
     if (r->action == GA_EXEC && r->exec_pid) return 0;
     snprintf(context, sizeof context, "%s %d (%s)", action_name(r->action), pid, p ? p->comm : "system");
     if (!dry_run && r->action == GA_EXEC) {
@@ -810,6 +818,15 @@ static int action(guard_rule_t *r, const proc_t *p, double value)
             execl("/bin/sh", "sh", "-c", r->command, (char *)NULL); _exit(127);
         }
         setpgid(child, child); r->exec_pid = child;
+    } else if (!dry_run && r->action == GA_SNAPSHOT) {
+        char path[4096] = "not available here";
+        if (!snapshot_fn || snapshot_fn(path, sizeof path)) {
+            /* counts as handled: a full disk must not be retried every tick */
+            guard_log_event("error", "snapshot", r, p, 0, 0, r->info.unit, "snapshot failed: %s", path);
+            return 1;
+        }
+        const char *file = strrchr(path, '/');
+        guard_log("snapshot file: %s", file ? file + 1 : path);
     } else if (!dry_run && signals[r->action] && send_checked(p, signals[r->action])) {
         guard_log_event("error", action_name(r->action), r, p, 1, value, r->info.unit, "%s failed: %s", context, strerror(errno)); return 0;
     }

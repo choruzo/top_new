@@ -224,6 +224,33 @@ int config_set(config_t *c, const char *key, const char *value,
                  "%s", value);
         return 0;
     }
+    /* alert.<name> = <value>: stored as text, validated by the diagnosis */
+    if (strncmp(key, "alert.", 6) == 0) {
+        const char *name = key + 6;
+        int i;
+
+        if (!*name || strlen(name) >= sizeof c->alerts[0].name) {
+            set_err(err, errcap, "bad alert key '%s'", key);
+            return -1;
+        }
+        if (strlen(value) >= sizeof c->alerts[0].value) {
+            set_err(err, errcap, "value too long for %s", key);
+            return -1;
+        }
+        for (i = 0; i < c->nalerts; i++)
+            if (strcmp(c->alerts[i].name, name) == 0)
+                break;
+        if (i == CONFIG_ALERTS_MAX) {
+            set_err(err, errcap, "too many alert settings (at most %d)",
+                    CONFIG_ALERTS_MAX);
+            return -1;
+        }
+        if (i == c->nalerts)
+            c->nalerts++;
+        strcpy(c->alerts[i].name, name);
+        strcpy(c->alerts[i].value, value);
+        return 0;
+    }
     if (strcmp(key, "theme") == 0)
         return copy_string(c->theme, sizeof c->theme, value, key, err, errcap);
 

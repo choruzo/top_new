@@ -12,6 +12,7 @@
  */
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <stdio.h>
@@ -20,10 +21,12 @@
 #include <unistd.h>
 
 #include "canvas.h"
+#include "capture.h"
 #include "columns.h"
 #include "glyphs.h"
 #include "term.h"
 #include "timeline.h"
+#include "timeline_internal.h"
 #include "view.h"
 #include "config.h"
 #include "layout.h"
@@ -646,6 +649,92 @@ static void time_machine(void)
     cv_free();
 }
 
+static int count_captures(const char *dir, const char *prefix)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int n = 0;
+
+    while (d && (e = readdir(d)))
+        n += !strncmp(e->d_name, prefix, strlen(prefix));
+    if (d)
+        closedir(d);
+    return n;
+}
+
+static void captures(void)
+{
+    sysstats_t sys = {0};
+    proc_t p = {.pid = 123, .starttime = 10, .comm = "victim"};
+    snapshot_t s = {.sys = &sys, .procs = &p, .nprocs = 1};
+    char root[] = "/tmp/mtop-capture-XXXXXX", dir[128], path[4096], again[4096], name[4400];
+    struct stat st;
+    size_t cut;
+    int i;
+
+    if (!mkdtemp(root)) {
+        CHECK(0, "cannot create capture directory");
+        return;
+    }
+    setenv("XDG_STATE_HOME", root, 1);
+    snprintf(dir, sizeof dir, "%s/mtop/incidents", root);
+    CHECK(!timeline_init(1, NULL, NULL), "init capture history");
+    CHECK(capture_save(1, 0, path, sizeof path) < 0, "nothing to capture yet");
+    for (i = 10; i < 13; i++)
+        CHECK(!timeline_push(&s, i), "history sample");
+    CHECK(!capture_save(0, 12, path, sizeof path) && !capture_active(), "manual capture");
+    CHECK(!stat(path, &st) && (st.st_mode & 0777) == 0600 && st.st_size == 8 + 3 * 176,
+          "manual capture has the three samples");
+    /* old automatic captures are rotated; similar names are not ours */
+    for (i = 0; i < CAPTURE_KEEP + 5; i++) {
+        struct timespec old[2] = {{1000 + i, 0}, {1000 + i, 0}};
+        int fd;
+
+        snprintf(name, sizeof name, "%s/auto-20000101-0000%02d.mtop", dir, i);
+        fd = open(name, O_CREAT | O_WRONLY, 0600);
+        CHECK(fd >= 0 && !futimens(fd, old), "old capture");
+        close(fd);
+    }
+    snprintf(name, sizeof name, "%s/auto-notes.mtop", dir);
+    close(open(name, O_CREAT | O_WRONLY, 0600));
+    CHECK(!capture_save(1, 12, path, sizeof path) && capture_active(), "automatic capture");
+    CHECK(count_captures(dir, "auto-2") == CAPTURE_KEEP, "rotation keeps the newest");
+    CHECK(count_captures(dir, "snap-") == 1 && !stat(name, &st), "other files are kept");
+    snprintf(name, sizeof name, "%s/auto-20000101-000005.mtop", dir);
+    CHECK(stat(name, &st), "the oldest went first");
+    CHECK(!timeline_push(&s, 20), "tail sample");
+    CHECK(!capture_save(1, 21, again, sizeof again) && !strcmp(path, again),
+          "a second trigger extends the same file");
+    CHECK(!timeline_push(&s, 50) && capture_active(), "still in the extended tail");
+    CHECK(!timeline_push(&s, 52) && !capture_active(), "tail ends");
+    CHECK(!stat(path, &st) && st.st_size == 8 + 5 * 176, "history plus tail");
+    timeline_free();
+    CHECK(!timeline_init(0, NULL, path), "capture can be replayed");
+    CHECK(timeline_first()->h.elapsed_ms == 0, "time starts at the first sample");
+    timeline_free();
+    /* a parent directory that cannot be created is an error, not a crash */
+    CHECK(!timeline_init(1, NULL, NULL) && !timeline_push(&s, 1), "new history");
+    setenv("XDG_STATE_HOME", path, 1);
+    CHECK(capture_save(0, 1, again, sizeof again) < 0 && *again, "bad directory");
+    timeline_free();
+    unsetenv("XDG_STATE_HOME");
+    cut = strlen(dir);
+    {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+
+        while (d && (e = readdir(d)))
+            if (e->d_name[0] != '.')
+                unlinkat(dirfd(d), e->d_name, 0);
+        if (d)
+            closedir(d);
+    }
+    rmdir(dir);
+    dir[cut - strlen("/incidents")] = 0;
+    rmdir(dir);
+    rmdir(root);
+}
+
 static void traffic_ten_seconds(void)
 {
     net_stat_t net = {.name = "eth0", .rx_bps = 1024, .tx_bps = 1024};
@@ -825,6 +914,7 @@ int main(void)
     gpu_panel();
     profile_switch();
     time_machine();
+    captures();
     diagnostics();
     traffic_ten_seconds();
 

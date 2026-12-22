@@ -4,8 +4,10 @@
 #include "timeline_internal.h"
 #include "diagnosis.h"
 #include "canvas.h"
+#include "capture.h"
 #include "format.h"
 #include "glyphs.h"
+#include "output.h"
 #include "sysstats.h"
 #include "util.h"
 
@@ -23,7 +25,6 @@
  * header. Both formats use a sequence of fixed-size headers followed by count rows.
  * All numbers are little-endian uint64, percentages in tenths, rates in
  * bytes/s. UINT64_MAX is unknown. Never serialize pointers or proc_t. */
-#define MAGIC "MTOPTM02"
 #define LIMIT (64u * 1024 * 1024)
 /* Live frames own their rows. Replay indexes just the headers and loads
  * one process list at a time, even for multi-hour recordings. */
@@ -69,8 +70,23 @@ static void drop(void)
     free(f);
 }
 
+frame_t *timeline_first(void)
+{
+    return first;
+}
+
+void timeline_after_fork(void)
+{
+    /* both are flushed after every sample, so closing writes nothing */
+    if (output)
+        fclose(output);
+    output = NULL;
+    capture_close();
+}
+
 int timeline_free(void)
 {
+    capture_close();
     while (first)
         drop();
     if (input)
@@ -110,7 +126,7 @@ static int index_file(const char *path)
     }
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
         fread(magic, 1, 8, input) != 8 ||
-        (memcmp(magic, MAGIC, 8) && memcmp(magic, "MTOPTM01", 8)))
+        (memcmp(magic, TIMELINE_MAGIC, 8) && memcmp(magic, "MTOPTM01", 8)))
         return -1;
     size_t size = magic[7] == '1' ? 72 : sizeof(header_t);
     off_t pos = 8;
@@ -154,7 +170,7 @@ int timeline_init(int minutes, const char *record, const char *replay)
     if (record) {
         int fd = open(record, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0 || !(output = fdopen(fd, "wb")) ||
-            fwrite(MAGIC, 1, 8, output) != 8) {
+            fwrite(TIMELINE_MAGIC, 1, 8, output) != 8) {
             perror(record);
             if (fd >= 0 && !output)
                 close(fd);
@@ -163,6 +179,15 @@ int timeline_init(int minutes, const char *record, const char *replay)
         }
     }
     return 0;
+}
+
+int timeline_write(FILE *out, const frame_t *f, uint64_t base)
+{
+    header_t h = f->h;
+    h.elapsed_ms -= base;
+    h = convert(h);
+    return fwrite(&h, sizeof h, 1, out) == 1 &&
+           fwrite(f->rows, sizeof(row_t), f->h.count, out) == f->h.count ? 0 : -1;
 }
 
 unsigned timeline_needs(void)
@@ -225,13 +250,9 @@ int timeline_push(const snapshot_t *s, double now)
         snprintf(r->name, sizeof r->name, "%.31s", p->comm);
     }
     append(f);
-    if (output) {
-        header_t h = convert(f->h);
-        if (fwrite(&h, sizeof h, 1, output) != 1 ||
-            fwrite(f->rows, sizeof(row_t), s->nprocs, output) != s->nprocs ||
-            fflush(output))
-            return -1;
-    }
+    if (output && (timeline_write(output, f, 0) || fflush(output)))
+        return -1;
+    capture_push(f, now);
     if (follow)
         cursor = last;
     while (first && (!window || bytes > LIMIT || now - first->when > window))
@@ -508,13 +529,66 @@ static void print_line(const char *s)
     putchar('\n');
 }
 
-void timeline_diagnose(void)
+static void json_value(const char *name, uint64_t v, unsigned scale)
 {
+    printf("\"%s\":", name);
+    if (v == UINT64_MAX)
+        printf("null");
+    else if (scale == 1)
+        printf("%llu", (unsigned long long)v);
+    else
+        printf("%.1f", v / (double)scale);
+}
+
+/* One object per line; README describes the fields. */
+static void report_json(const frame_t *f, const diagnosis_t *d)
+{
+    static const char *const names[METRICS] = {
+        "cpu", "ram", "gpu", "disk", "net_rx", "net_tx", "psi_cpu", "psi_mem", "psi_io"
+    };
+    printf("{\"time\":%llu.%03u,\"tasks\":%llu,\"metrics\":{",
+           (unsigned long long)(f->h.epoch_ms / 1000), (unsigned)(f->h.epoch_ms % 1000),
+           (unsigned long long)f->h.count);
+    for (int i = 0; i < METRICS; i++) {
+        if (i)
+            putchar(',');
+        json_value(names[i], f->h.value[i], i == RX || i == TX ? 1 : 10);
+    }
+    printf("},\"status\":\"%s\",\"trend_seconds\":%u,\"alerts\":[",
+           d->incomplete ? "incomplete" : d->rss_ready ? "ok" : "collecting", d->seconds);
+    for (int i = 0; i < d->count; i++) {
+        const finding_t *item = d->items + i;
+        printf("%s{\"rule\":\"%s\",\"value\":%.1f,\"limit\":%.1f,\"unit\":\"%s\","
+               "\"seconds\":%u,\"pid\":", i ? "," : "", item->rule, item->value,
+               item->limit, item->unit, item->seconds);
+        if (item->pid)
+            printf("%llu", (unsigned long long)item->pid);
+        else
+            printf("null");
+        printf(",\"comm\":");
+        output_json_string(stdout, item->pid ? item->name : NULL);
+        printf(",\"message\":");
+        output_json_string(stdout, item->text);
+        putchar('}');
+    }
+    printf("]}\n");
+}
+
+unsigned long timeline_diagnose(int json)
+{
+    unsigned long alerts = 0;
+
     for (frame_t *f = input ? first : last; f; f = f->next) {
         char date[48], line[160];
         diagnosis_t d;
-        timestamp(f, date, sizeof date);
         report_for(f, &d);
+        alerts += (unsigned long)d.count;
+        if (json) {
+            report_json(f, &d);
+            timeline_release_rows(f);
+            continue;
+        }
+        timestamp(f, date, sizeof date);
         summary(f, line, sizeof line);
         printf("%s.%03u  %d alerts  %s", date, (unsigned)(f->h.epoch_ms % 1000), d.count, line);
         if (f->h.value[PSI_CPU] == UINT64_MAX && f->h.value[PSI_MEM] == UINT64_MAX &&
@@ -536,6 +610,7 @@ void timeline_diagnose(void)
         timeline_release_rows(f);
     }
     fflush(stdout);
+    return alerts;
 }
 
 /* Right-align the selected sample. Never include a future sample in a
@@ -546,14 +621,16 @@ static void health_graph(frame_t *f, int y, int w)
     cv_text(0, y++, w, "RESOURCE             NOW    LIMIT   RECENT SAMPLES  (latest at right)",
             theme_style(ROLE_COL_HEADER));
     for (int i = 0; i < METRICS; i++) {
-        unsigned limit = diagnosis_limit[i];
-        if (!limit)
+        uint64_t limit = diagnosis_limit[i] ? diagnosis_limit[i] : UINT64_MAX / 4;
+        if (!diagnosis_name[i])
             continue;
-        char value[16] = "-";
+        char value[16] = "-", max[16] = "off";
         uint64_t v = f->h.value[i];
         if (v != UINT64_MAX)
             snprintf(value, sizeof value, "%.1f%%", v / 10.);
-        snprintf(line, sizeof line, "%-17s %6s %7u%%", diagnosis_name[i], value, limit / 10);
+        if (diagnosis_limit[i])
+            snprintf(max, sizeof max, "%g%%", limit / 10.);
+        snprintf(line, sizeof line, "%-17s %6s %8s", diagnosis_name[i], value, max);
         cv_text(0, y, w, line, theme_style(v != UINT64_MAX && v >= limit ?
                                           ROLE_CPU_HIGH : ROLE_VALUE));
         int x = w - 1;

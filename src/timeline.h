@@ -10,7 +10,11 @@ int timeline_push(const snapshot_t *s, double now);
 int timeline_open(void);
 int timeline_health(void);
 int timeline_alerts(void);
-void timeline_diagnose(void);
+/* Print a report per sample, as text or as JSON lines. Returns the number
+ * of alerts printed. */
+unsigned long timeline_diagnose(int json);
+/* A forked guard keeps the history but not the parent's open files. */
+void timeline_after_fork(void);
 int timeline_recording(void);
 int timeline_active(void);
 void timeline_key(int key);

@@ -40,6 +40,9 @@
  */
 void output_json(FILE *f, const snapshot_t *s);
 
+/* A JSON string with the escaping described above ("null" for NULL). */
+void output_json_string(FILE *f, const char *s);
+
 /*
  * CSV (RFC 4180) of the active columns (--columns / config), header line
  * with the column ids on the first frame only, raw values without units

@@ -25,6 +25,7 @@ enum {
 #define CONFIG_RULES_MAX 32
 #define CONFIG_RULE_LEN  256
 #define CONFIG_COLORS_MAX 48
+#define CONFIG_ALERTS_MAX 16
 
 /* Tri-state for options that default to auto-detection. */
 enum { CONFIG_AUTO = -1, CONFIG_OFF = 0, CONFIG_ON = 1 };
@@ -58,6 +59,9 @@ typedef struct {
      * "#rrggbb [on #rrggbb] [bold] [dim] [reverse]" or "default". */
     struct { char role[32]; char spec[64]; } colors_over[CONFIG_COLORS_MAX];
     int ncolors_over;
+    /* 1.4: "alert.<name> = <value>" lines, interpreted by diagnosis.c */
+    struct { char name[16]; char value[24]; } alerts[CONFIG_ALERTS_MAX];
+    int nalerts;
     /* 1.1: "profile = NAME" in mtoprc (see profile.h); "" = none */
     char profile[33];
 } config_t;
