@@ -40,7 +40,12 @@
  */
 void output_json(FILE *f, const snapshot_t *s);
 
-/* A JSON string with the escaping described above ("null" for NULL). */
+/*
+ * Write one JSON string per RFC 8259: quotes and backslashes escaped,
+ * control characters as \u00XX, invalid UTF-8 replaced by U+FFFD.
+ * NULL is written as null. Shared by --compare so both outputs escape
+ * untrusted names the same way.
+ */
 void output_json_string(FILE *f, const char *s);
 
 /*

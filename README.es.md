@@ -187,6 +187,8 @@ Opciones:
      graba las muestras en un archivo nuevo y privado
 --replay FILE
      abre una grabación (en batch, imprime resúmenes)
+--compare A B
+     compara dos grabaciones, de A (base) a B (también con --json)
 --config FILE
      lee la configuración de FILE en vez de la ruta por defecto
 --profile NAME
@@ -553,6 +555,19 @@ recientes dentro de 256 MiB y borra los más antiguos. Los guardados con `w`
 (`snap-*`) no se borran nunca. Un vigilante sin interfaz (`--guard`, `D`)
 muestrea todos los procesos cada `-d` segundos mientras alguna de sus reglas
 use `snapshot`. Las capturas necesitan historial: `--history 0` las desactiva.
+
+## Comparación de grabaciones
+
+`mtop --compare base.mtop despues.mtop` compara dos grabaciones: A es la
+base y B la captura posterior. Muestra la media, el percentil 95 y el
+máximo de CPU, RAM, GPU, disco, tasas de red y PSI, y los diez procesos
+con mayor cambio de CPU media y los diez con mayor cambio de memoria
+residente. Los procesos se agrupan por nombre porque los PID cambian
+entre ejecuciones; los que solo están en A aparecen como `gone` y los que
+solo están en B como `new`. Los datos desconocidos siguen siendo
+desconocidos (`-`, o `null` en JSON). Con `--json` escribe un objeto JSON
+en una sola línea. La comparación se ejecuta antes de leer mtoprc y no se
+puede combinar con grabación, reproducción, vigilante, CSV ni benchmark.
 
 ## Diagnóstico automático
 

@@ -55,6 +55,15 @@ names, not command lines. Use \-b \-n 150 \-d 2 for a bounded capture.
 Browse a recording without activating guard rules. Escape exits.
 In batch mode print one summary per sample, marking peaks with !.
 .TP
+.BI "\-\-compare " A
+Compare recording A (baseline) with recording B, which must be the only
+remaining argument. Print system metric means, 95th percentiles and
+maxima, then the largest process CPU mean and RSS changes. Processes are
+grouped by name; those only in A are marked gone and those only in B new.
+Use \-\-json for one JSON object. Runs before mtoprc is loaded and cannot
+be combined with capture, replay, guard, CSV, benchmark or sampling
+options.
+.TP
 .B \-b
 Batch output without the alternate screen.
 .TP

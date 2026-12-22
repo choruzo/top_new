@@ -14,6 +14,10 @@ Las versiones corresponden a las etiquetas del repositorio.
   prepara una regla del vigilante.
 - `--diagnose --json` y `--exit-code` (código 3 si hubo avisos).
 - Umbrales del diagnóstico configurables con `alert.<nombre>` en `mtoprc`.
+- `mtop --compare A.mtop B.mtop [--json]` compara dos grabaciones (A como
+  base y B como captura posterior): media, percentil 95 y máximo de las
+  métricas del sistema, mayores cambios de CPU media y RSS máximo por
+  proceso, procesos nuevos o desaparecidos y salida JSON en una línea.
 
 ### Cambiado
 
