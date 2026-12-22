@@ -632,7 +632,13 @@ int timeline_key(int key, timeline_request_t *req)
         else {
             char path[4096];
             int rc = capture_save(0, mono(), path, sizeof path);
-            snprintf(note, sizeof note, rc ? "Not saved: %.200s" : "Saved %.240s", path);
+            char *file = rc ? NULL : strrchr(path, '/');
+            if (file) {
+                /* the name first: a long directory may be cut */
+                *file++ = 0;
+                snprintf(note, sizeof note, "Saved %.60s in %.180s", file, path);
+            } else
+                snprintf(note, sizeof note, "Not saved: %.200s", path);
         }
         break;
     case KEY_UP: if (scroll) scroll--; break;
