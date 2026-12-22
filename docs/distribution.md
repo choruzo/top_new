@@ -84,9 +84,9 @@ los scripts `brp_*` de la arquitectura del host. Un binario dinámico
 Comprobación e instalación en contenedores desechables:
 
 ```sh
-rpm -qpi build/dist/mtop-1.2-1.x86_64.rpm
-rpm -qpl build/dist/mtop-1.2-1.x86_64.rpm
-rpm -qpR build/dist/mtop-1.2-1.x86_64.rpm
+rpm -qpi build/dist/mtop-1.3-1.x86_64.rpm
+rpm -qpl build/dist/mtop-1.3-1.x86_64.rpm
+rpm -qpR build/dist/mtop-1.3-1.x86_64.rpm
 docker run --rm -v "$PWD/build/dist:/packages:ro" fedora:41 sh -ec '
   dnf install -y /packages/mtop-*.x86_64.rpm
   mtop -V

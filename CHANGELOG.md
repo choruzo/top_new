@@ -3,7 +3,9 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
-## Sin publicar
+## 1.3 — 2026-12-23
+
+### Añadido
 
 - Diagnóstico automático con F8, avisos de carga sostenida y presión PSI,
   tendencias de memoria residente por proceso y subidas de tráfico.
