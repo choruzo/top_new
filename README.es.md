@@ -150,8 +150,7 @@ cd packaging/alpine && abuild checksum && abuild -r
 ```
 
 `packaging/arch/PKGBUILD` y `packaging/alpine/APKBUILD` descargan el tarball
-de la etiqueta de versión. Las recetas apuntan a v1.0; hasta publicarla,
-se puede usar un tarball local para probarlas. El checksum `SKIP` de Arch debe
+de la etiqueta de versión. El checksum `SKIP` de Arch debe
 sustituirse por el de la publicación; `abuild checksum` genera el de Alpine
 antes de construir. Guarda esos checksums al distribuir las recetas.
 
@@ -177,48 +176,59 @@ Opciones:
      defecto si la salida no es un terminal.
 -d   segundos entre refrescos (0.1 a 3600; por defecto 2.0)
 -n   número de frames y salir
+--diagnose
+     informe de anomalías por muestra (batch; también con --replay)
+--history MIN
+     minutos de historial para F7 (0 lo desactiva; por defecto 5, máx. 60)
+--record FILE
+     graba las muestras en un archivo nuevo y privado
+--replay FILE
+     abre una grabación (en batch, imprime resúmenes)
 --config FILE
      lee la configuración de FILE en vez de la ruta por defecto
 --profile NAME
-     aplica el perfil guardado NAME (\"" = ninguno)
+     aplica el perfil guardado NAME ("" = ninguno)
 --list-profiles
      imprime los nombres de los perfiles guardados, uno por línea
 --colors=MODE
      profundidad de color: auto, none, 8, 16, 256 o true
 --ascii
-     usa el juego de glifos ASCII
+     líneas y barras en ASCII en lugar de UTF-8
 --no-mouse
      desactiva el ratón
 --layout EXPR
-     expresión de distribución de paneles o una predefinida
-     (default, server, laptop)
+     distribución de paneles o una predefinida (default, server, laptop;
+     ver "Paneles y distribución")
 --columns LIST
-     ids de columna separados por espacios
+     columnas de la lista de procesos, en orden (ver "Columnas")
 --sort COL
-     columna de orden; el prefijo - ordena descendente y + ascendente
+     columna de orden (por defecto cpu); el prefijo - ordena descendente
+     y + ascendente
 -u USER
      solo los procesos de USER (nombre o uid numérico)
+-p, --pid PID[,PID...]
+     vigila estos procesos (en batch, lista solo esos)
+--watch-name STR
+     vigila también los procesos cuyo nombre contiene STR
 --cmdline
      muestra la línea de comandos completa en lugar del nombre
 --hide-kthreads
      oculta los hilos del kernel
+--tree
+     empieza en la vista de árbol
 -H, --threads
      una fila por hilo en lugar de una por proceso (también en batch;
      threads = on en la configuración; la tecla H lo alterna)
+--json
+     un objeto JSON por frame (ver "Salida para scripts")
+--csv
+     CSV de las columnas activas (implica -b)
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
---layout EXPR
-     distribución de paneles o una predefinida (default, server, laptop;
-     ver "Paneles y distribución")
---columns LISTA
-     columnas de la lista de procesos, en orden (ver "Columnas")
---sort COLUMNA
-     columna de orden inicial (por defecto cpu)
---colors none|8|16|256|true
-     fuerza el nivel de color en lugar de detectarlo
---ascii
-     líneas y barras en ASCII en lugar de UTF-8
+--sys-root DIR
+     lee los datos de sysfs de DIR en vez de /sys; la variable
+     MTOP_SYS_ROOT hace lo mismo
 --bench N
      hace N refrescos sin dibujar con SHR y otros N sin leer statm;
      muestra ms por frame (media y máximo) y el RSS máximo
@@ -228,6 +238,9 @@ Opciones:
 -h   ayuda
 -V   versión
 ```
+
+Las opciones del vigilante (`--rule`, `--guard`...) se explican en su sección
+([Vigilante](#vigilante)).
 
 Ejemplos:
 
@@ -262,11 +275,8 @@ cabe en su campo, es un error.
 | `colors` | `auto`, `none`, `8`, `16`, `256` o `true` | `auto` |
 | `ascii` | `auto`, `on`, `off`, `yes`, `no`, `true` o `false` | `auto` |
 | `mouse` | igual que `ascii` | `auto` |
-| `theme` | nombre del tema de color | integrado |
-| `color.<papel>` | redefinición de un papel: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` | la del tema |
-
 | `theme` | tema de color: `dark`, `light` o `high-contrast` | `dark` |
-| `color.<papel>` | cambia un color del tema (ver [Colores y glifos](#colores-y-glifos)) | el del tema |
+| `color.<papel>` | cambia un color del tema: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` (ver [Colores y glifos](#colores-y-glifos)) | el del tema |
 | `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
