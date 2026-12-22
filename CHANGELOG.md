@@ -27,6 +27,7 @@ Las versiones corresponden a las etiquetas del repositorio.
 ### Cambiado
 
 - README en español sin opciones ni claves repetidas.
+- `src/ui.c` dividido en módulos (`ui_*.c`), sin cambios de comportamiento.
 
 ## 1.3 — 2026-12-23
 
