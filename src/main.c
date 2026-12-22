@@ -30,7 +30,7 @@
 #include "timeline.h"
 #include "watch.h"
 
-#define VERSION "1.3-dev"
+#define VERSION "1.3"
 
 /*
  * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
