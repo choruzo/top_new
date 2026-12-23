@@ -65,7 +65,7 @@ chmod +x mtop-linux-x86_64 && ./mtop-linux-x86_64
 
 **Packages.** Releases also carry `.deb` files (`sudo dpkg -i
 mtop_1.3_amd64.deb`, or `_arm64`) and `.rpm` files (`sudo dnf install
-./mtop-1.3-1.x86_64.rpm`, or the `aarch64` one) from the
+./mtop-1.4-1.x86_64.rpm`, or the `aarch64` one) from the
 [release page](https://github.com/choruzo/top_new/releases). Recipes for Arch
 Linux and Alpine are in [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
 and [`packaging/alpine/APKBUILD`](packaging/alpine/APKBUILD)
