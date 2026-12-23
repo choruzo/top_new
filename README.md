@@ -65,7 +65,7 @@ chmod +x mtop-linux-x86_64 && ./mtop-linux-x86_64
 
 **Packages.** Releases also carry `.deb` files (`sudo dpkg -i
 mtop_1.3_amd64.deb`, or `_arm64`) and `.rpm` files (`sudo dnf install
-./mtop-1.3-1.x86_64.rpm`, or the `aarch64` one) from the
+./mtop-1.4-1.x86_64.rpm`, or the `aarch64` one) from the
 [release page](https://github.com/choruzo/top_new/releases). Recipes for Arch
 Linux and Alpine are in [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
 and [`packaging/alpine/APKBUILD`](packaging/alpine/APKBUILD)
@@ -157,6 +157,38 @@ to start a transient systemd user service with a two-second interval, independen
 of your mtoprc rules. It stops after the requested sample count (default 450,
 maximum 1800). Open the result with `./mtop --replay "$HOME/incident.mtop"`.
 
+### Incident captures
+
+You do not need to be recording when something happens: press `w` in F7 or F8
+to save the history in memory, or let a guard rule do it.
+
+```sh
+mtop --rule 'system psi.mem > 20 for 10s -> snapshot'
+mtop --guard --ttl 7200 --rule 'name:myserver rss > 2G -> snapshot'
+```
+
+The file has the history from before the trigger and the 30 seconds after it.
+Another trigger in that time extends the same file, up to five minutes. Files
+go to `$XDG_STATE_HOME/mtop/incidents` (usually
+`~/.local/state/mtop/incidents`), private, and open with `--replay`. Automatic
+ones are named `auto-DATE-TIME.mtop`; mtop keeps the 20 most recent within
+256 MiB and deletes the oldest. Files saved with `w` (`snap-*`) are never
+deleted. A guard without a UI (`--guard`, `D`) samples every process at the
+`-d` interval while one of its rules uses `snapshot`. Captures need history,
+so `--history 0` disables them.
+
+## Comparing recordings
+
+`mtop --compare baseline.mtop later.mtop` compares two recordings: A is
+the baseline and B the later capture. It prints the mean, 95th percentile
+and maximum of CPU, RAM, GPU, disk, network rates and PSI, then the ten
+processes with the largest CPU mean change and the ten with the largest
+resident-memory change. Processes are matched by name because PIDs change
+between runs; those only in A are marked `gone` and those only in B `new`.
+Unknown values stay unknown (`-`, or `null` in JSON). Add `--json` for one
+JSON object on one line. The comparison runs before mtoprc is loaded and
+cannot be combined with capture, replay, guard, CSV or benchmark options.
+
 ## Automatic diagnostics
 
 Press **F8** in the process list to follow system health. A status indicator
@@ -182,6 +214,42 @@ Live diagnostics require history. Gaps over ten seconds reset evidence.
 Use `./mtop --diagnose -d 2 -n 25` for one text report per sample, or
 `./mtop --diagnose --replay session.mtop` for a recording. This batch mode
 never activates guard rules. Interactive live rules continue while viewing F8.
+
+**In F8**, Up/Down choose an alert. Enter opens the process behind it (or the
+process list of that sample when it has exited) and `R` writes a guard rule for
+it, ready to edit. `w`, in F7 or F8, saves the history to a file.
+
+**For scripts**, `--diagnose --json` prints one object per sample and
+`--exit-code` makes mtop finish with status 3 if anything was reported:
+
+```sh
+mtop --diagnose --json --exit-code -d 2 -n 25 > health.jsonl || echo "look at it"
+jq -c 'select(.alerts != []) | {time, rules: [.alerts[].rule]}' health.jsonl
+```
+
+Each object has `time`, `tasks`, `metrics` (`cpu`, `ram`, `gpu`, `disk` and
+`psi_*` in percent, `net_rx` and `net_tx` in bytes/s; unknown is `null`),
+`status` (`collecting` until trends are available, `ok`, or `incomplete`),
+`trend_seconds` and `alerts`. An alert has `rule` (`cpu`, `ram`, `gpu`, `disk`,
+`psi_cpu`, `psi_mem`, `psi_io`, `net_rx`, `net_tx` or `rss_growth`), `value`,
+`limit`, `unit`, `seconds`, `pid`, `comm` and `message`. In live mode there is
+one line per refresh, so an alert that lasts is repeated.
+
+**Limits** can be changed in `mtoprc` or in a profile. They are read at start.
+
+```ini
+alert.ram = 97%
+alert.gpu = off
+alert.net_rx = 20M
+alert.rss_growth = 256M
+alert.seconds = 30
+```
+
+`cpu`, `ram`, `gpu`, `disk` and `psi_*` take 1 to 100 percent. `net_rx` and
+`net_tx` are the smallest increase per second, `rss_growth` the smallest total
+increase. `alert.seconds` (5 to 60) is how long a load must last.
+The `!` marks in F7 stay at 90%.
+
 Version 1.3 reads 1.2 files without PSI. New recordings include PSI and need
 a 1.3 or later reader.
 
@@ -253,6 +321,13 @@ mtop --layout 'vsplit(auto, header, vsplit(50%, hsplit(55%, gpu, vsplit(50%, gra
      --columns 'pid user gpu gpu_mem cpu mem res command' --sort -gpu_mem
 ```
 
+The `cgroups` panel shows one row per cgroup with summed process count, CPU
+and RSS. Container cgroups show the container's name instead of its hash id
+(`docker web-1`, `podman db`); Docker names need access to
+`/var/run/docker.sock`, and Podman reads its `containers.json` files. With
+`--proc-root` / `MTOP_PROC_ROOT` pointing at another root, no host container
+source is read.
+
 Three presets are built in: `default`, `server` and `laptop`
 (`mtop --layout laptop`, or `layout = laptop` in `mtoprc`). Some examples:
 
@@ -292,7 +367,7 @@ condition has held for a while:
 | op | `>` `<` `>=` `<=` |
 | threshold | a number; `K` `M` `G` `T` are powers of 1024; `%` for `cpu`, `mem`, and for `rss`/`memavail`/`swap` as a share of RAM or swap; `io` and `net` accept `/s` |
 | duration | `500ms`, `5s`, `1m`; without `for` it fires on the first sample |
-| action | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "command"` |
+| action | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "command"`, `snapshot` (see [Incident captures](#incident-captures)) |
 
 Stall triggers are `system` rules with a different tail:
 
@@ -391,6 +466,7 @@ dry_run = on
 | `watch_pids`, `watch_name` | PIDs (comma separated) or a name substring to watch |
 | `rule` | a guard rule; repeat the key for more |
 | `guard_interval`, `guard_ttl` | guard sampling seconds (`0.25`); headless/background lifetime in seconds (`3600`) |
+| `alert.<name>` | diagnosis limits, see [Automatic diagnostics](#automatic-diagnostics) |
 | `profile` | profile to apply after this file (empty: none) |
 
 ### Profiles

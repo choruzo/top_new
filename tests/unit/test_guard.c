@@ -78,6 +78,7 @@ static guard_info_t info(int i) { guard_info_t r; memset(&r, 0, sizeof r); check
 static void parser_tests(void)
 {
     static const char *valid[] = {
+        "pid:100 rss > 1G for 5s -> snapshot", "system psi.mem > 20 for 10s -> snapshot",
         "pid:100 cpu > 50% -> notify", "pid:100 cpu>=0 for 500ms -> term",
         "pid:100 rss > 1K -> stop", "pid:100 rss > 1M -> cont", "pid:100 rss >= 1G -> kill",
         "pid:100 rss < 1T -> notify", "pid:100 rss > 25% -> notify", "pid:100 mem <= 2% for 1m -> notify",
@@ -117,7 +118,8 @@ static void parser_tests(void)
         "system psi > 0 -> cont largest rss", "system psi > 0 -> term largest mem",
         "system psi > 0 -> kill largest rss of pid:3", "pid:100 rss > 1 -> term, kill after -1s",
         "pid:100 rss > 1 -> exec true", "pid:100 rss > 1 -> exec \"\"", "pid:100 rss > 1 -> exec \"oops",
-        "pid:100 rss > 1 -> notify garbage", "system psi > 1% -> notify", "pid:100 rss > 1 -> notify\n"
+        "pid:100 rss > 1 -> notify garbage", "system psi > 1% -> notify", "pid:100 rss > 1 -> notify\n",
+        "pid:100 rss > 1 -> snapshot now", "system psi > 1 -> snapshot largest rss"
     };
     char err[256]; guard_rule_t r;
     check(guard_check(NULL, err, sizeof err) < 0 && strstr(err, "column 1:"), "NULL rule rejected");

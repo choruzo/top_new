@@ -3,6 +3,32 @@
 Los cambios destacados siguen el formato de Keep a Changelog.
 Las versiones corresponden a las etiquetas del repositorio.
 
+## 1.4 — 2026-12-23
+
+### Añadido
+
+- Capturas de incidentes: `w` en F7 o F8 guarda el historial en memoria, y la
+  acción `snapshot` del vigilante lo hace sola, con los 30 segundos siguientes.
+  También en `--guard` y en los vigilantes en segundo plano.
+- En F8 se elige un aviso con las flechas; `Enter` abre su proceso y `R`
+  prepara una regla del vigilante.
+- `--diagnose --json` y `--exit-code` (código 3 si hubo avisos).
+- Umbrales del diagnóstico configurables con `alert.<nombre>` en `mtoprc`.
+- `mtop --compare A.mtop B.mtop [--json]` compara dos grabaciones (A como
+  base y B como captura posterior): media, percentil 95 y máximo de las
+  métricas del sistema, mayores cambios de CPU media y RSS máximo por
+  proceso, procesos nuevos o desaparecidos y salida JSON en una línea.
+- Panel `cgroups` y fila «Container» del detalle: los cgroups de
+  contenedores muestran el nombre de Docker o Podman en vez del id hash
+  (`docker web-1`, `podman db`). Los nombres de Docker necesitan acceso al
+  socket `/var/run/docker.sock`; con `--proc-root`/`MTOP_PROC_ROOT` no se
+  lee ninguna fuente del host.
+
+### Cambiado
+
+- README en español sin opciones ni claves repetidas.
+- `src/ui.c` dividido en módulos (`ui_*.c`), sin cambios de comportamiento.
+
 ## 1.3 — 2026-12-23
 
 ### Añadido

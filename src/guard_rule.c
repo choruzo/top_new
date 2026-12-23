@@ -118,7 +118,7 @@ static int append(char *dst, size_t cap, const char *fmt, ...)
 int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
 {
     static const char *ops[] = {">", "<", ">=", "<="};
-    static const char *actions[] = {"notify", "stop", "cont", "term", "kill", "exec"};
+    static const char *actions[] = {"notify", "stop", "cont", "term", "kill", "exec", "snapshot"};
     parser_t p = { text ? text : "", text ? text : "", err, n };
     char sel[GUARD_TEXT_MAX], token[GUARD_TEXT_MAX], suffix[8] = "";
     const char *start, *opstart;
@@ -216,8 +216,8 @@ int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
     if (word(&p, token, sizeof token)) return -1;
     if (!strcmp(token, "term,")) { r->action = GA_TERM; }
     else {
-        for (i = 0; i < 6 && strcmp(token, actions[i]); i++) {}
-        if (i == 6) { p.p = start; return fail(&p, "unknown action"); }
+        for (i = 0; i <= GA_SNAPSHOT && strcmp(token, actions[i]); i++) {}
+        if (i > GA_SNAPSHOT) { p.p = start; return fail(&p, "unknown action"); }
         r->action = i;
     }
     if (!strcmp(token, "term,")) {
@@ -235,7 +235,7 @@ int guard_parse(const char *text, guard_rule_t *r, char *err, size_t n)
         if (*p.p != '"') return fail(&p, "unterminated exec command");
         p.p++; r->command[used] = 0;
         if (!used) return fail(&p, "exec command must not be empty");
-    } else if (r->selector == GS_SYSTEM && r->action != GA_NOTIFY) {
+    } else if (r->selector == GS_SYSTEM && r->action != GA_NOTIFY && r->action != GA_SNAPSHOT) {
         if (r->action != GA_KILL && r->action != GA_TERM && r->action != GA_STOP)
             return fail(&p, "system action must be kill, term or stop largest rss|cpu");
         if (keyword(&p, "largest")) return -1;

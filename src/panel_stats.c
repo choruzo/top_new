@@ -839,7 +839,9 @@ static void cg_draw(panel_t *p, const snapshot_t *s, rect_t r, int focused)
         int y = p->list_y + i;
         char buf[24];
 
-        cv_text(r.x, y, nw - 1, c->name, theme_style(ROLE_DEFAULT));
+        const char *label = c->label[0] ? c->label : c->name;
+
+        cv_text(r.x, y, nw - 1, label, theme_style(ROLE_DEFAULT));
         if (wide) {
             snprintf(buf, sizeof buf, "%d", c->nprocs);
             rtext(r.x + nw, y, 6, buf, theme_style(ROLE_VALUE));

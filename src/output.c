@@ -75,7 +75,7 @@ static int utf8_seq_len(const unsigned char *p)
 }
 
 /* Write a JSON string: control chars as \u00XX, invalid UTF-8 as U+FFFD. */
-static void json_string(FILE *f, const char *s)
+void output_json_string(FILE *f, const char *s)
 {
     const unsigned char *p = (const unsigned char *)s;
 
@@ -218,13 +218,13 @@ void output_json(FILE *f, const snapshot_t *s)
             fputc(',', f);
         fprintf(f,
                 "{\"pid\":%d,\"ppid\":%d,\"user\":", p->pid, p->ppid);
-        json_string(f, user_of(p->uid));
+        output_json_string(f, user_of(p->uid));
         fprintf(f,
                 ",\"uid\":%lu,\"state\":", (unsigned long)p->uid);
         {
             char st[2] = { p->state ? p->state : '?', '\0' };
 
-            json_string(f, st);
+            output_json_string(f, st);
         }
         fprintf(f,
                 ",\"pri\":%ld,\"nice\":%ld,\"threads\":%d,"
@@ -242,10 +242,10 @@ void output_json(FILE *f, const snapshot_t *s)
         fprintf(f, ",\"time\":%.2f,\"start\":%.2f,\"comm\":",
                 ticks_seconds(p->utime + p->stime),
                 ticks_seconds(p->starttime));
-        json_string(f, p->comm);
+        output_json_string(f, p->comm);
         fputs(",\"cmdline\":", f);
         cl = view_cmdline() ? cmdline_get(p->pid, p->starttime) : NULL;
-        json_string(f, cl);
+        output_json_string(f, cl);
 
         if (need & PROC_NEED_IO) {
             fputs(",\"io_r\":", f);
@@ -285,7 +285,7 @@ void output_json(FILE *f, const snapshot_t *s)
             const char *cg = cgroup_get(p->pid, p->starttime);
 
             fputs(",\"cgroup\":", f);
-            json_string(f, (cg && *cg) ? cg : NULL);
+            output_json_string(f, (cg && *cg) ? cg : NULL);
         }
         fputc('}', f);
     }

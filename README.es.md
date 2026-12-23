@@ -150,8 +150,7 @@ cd packaging/alpine && abuild checksum && abuild -r
 ```
 
 `packaging/arch/PKGBUILD` y `packaging/alpine/APKBUILD` descargan el tarball
-de la etiqueta de versión. Las recetas apuntan a v1.0; hasta publicarla,
-se puede usar un tarball local para probarlas. El checksum `SKIP` de Arch debe
+de la etiqueta de versión. El checksum `SKIP` de Arch debe
 sustituirse por el de la publicación; `abuild checksum` genera el de Alpine
 antes de construir. Guarda esos checksums al distribuir las recetas.
 
@@ -177,48 +176,64 @@ Opciones:
      defecto si la salida no es un terminal.
 -d   segundos entre refrescos (0.1 a 3600; por defecto 2.0)
 -n   número de frames y salir
+--diagnose
+     informe de anomalías por muestra (batch; también con --replay);
+     con --json, un objeto JSON por muestra
+--exit-code
+     con --diagnose, termina con código 3 si hubo algún aviso
+--history MIN
+     minutos de historial para F7 (0 lo desactiva; por defecto 5, máx. 60)
+--record FILE
+     graba las muestras en un archivo nuevo y privado
+--replay FILE
+     abre una grabación (en batch, imprime resúmenes)
+--compare A B
+     compara dos grabaciones, de A (base) a B (también con --json)
 --config FILE
      lee la configuración de FILE en vez de la ruta por defecto
 --profile NAME
-     aplica el perfil guardado NAME (\"" = ninguno)
+     aplica el perfil guardado NAME ("" = ninguno)
 --list-profiles
      imprime los nombres de los perfiles guardados, uno por línea
 --colors=MODE
      profundidad de color: auto, none, 8, 16, 256 o true
 --ascii
-     usa el juego de glifos ASCII
+     líneas y barras en ASCII en lugar de UTF-8
 --no-mouse
      desactiva el ratón
 --layout EXPR
-     expresión de distribución de paneles o una predefinida
-     (default, server, laptop)
+     distribución de paneles o una predefinida (default, server, laptop;
+     ver "Paneles y distribución")
 --columns LIST
-     ids de columna separados por espacios
+     columnas de la lista de procesos, en orden (ver "Columnas")
 --sort COL
-     columna de orden; el prefijo - ordena descendente y + ascendente
+     columna de orden (por defecto cpu); el prefijo - ordena descendente
+     y + ascendente
 -u USER
      solo los procesos de USER (nombre o uid numérico)
+-p, --pid PID[,PID...]
+     vigila estos procesos (en batch, lista solo esos)
+--watch-name STR
+     vigila también los procesos cuyo nombre contiene STR
 --cmdline
      muestra la línea de comandos completa en lugar del nombre
 --hide-kthreads
      oculta los hilos del kernel
+--tree
+     empieza en la vista de árbol
 -H, --threads
      una fila por hilo en lugar de una por proceso (también en batch;
      threads = on en la configuración; la tecla H lo alterna)
+--json
+     un objeto JSON por frame (ver "Salida para scripts")
+--csv
+     CSV de las columnas activas (implica -b)
 --proc-root DIR
      lee todos los datos de procesos de DIR en vez de /proc; la variable
      MTOP_PROC_ROOT hace lo mismo
---layout EXPR
-     distribución de paneles o una predefinida (default, server, laptop;
-     ver "Paneles y distribución")
---columns LISTA
-     columnas de la lista de procesos, en orden (ver "Columnas")
---sort COLUMNA
-     columna de orden inicial (por defecto cpu)
---colors none|8|16|256|true
-     fuerza el nivel de color en lugar de detectarlo
---ascii
-     líneas y barras en ASCII en lugar de UTF-8
+--sys-root DIR
+     lee los datos de sysfs de DIR en vez de /sys; la variable
+     MTOP_SYS_ROOT hace lo mismo
 --bench N
      hace N refrescos sin dibujar con SHR y otros N sin leer statm;
      muestra ms por frame (media y máximo) y el RSS máximo
@@ -228,6 +243,9 @@ Opciones:
 -h   ayuda
 -V   versión
 ```
+
+Las opciones del vigilante (`--rule`, `--guard`...) se explican en su sección
+([Vigilante](#vigilante)).
 
 Ejemplos:
 
@@ -262,15 +280,13 @@ cabe en su campo, es un error.
 | `colors` | `auto`, `none`, `8`, `16`, `256` o `true` | `auto` |
 | `ascii` | `auto`, `on`, `off`, `yes`, `no`, `true` o `false` | `auto` |
 | `mouse` | igual que `ascii` | `auto` |
-| `theme` | nombre del tema de color | integrado |
-| `color.<papel>` | redefinición de un papel: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` | la del tema |
-
 | `theme` | tema de color: `dark`, `light` o `high-contrast` | `dark` |
-| `color.<papel>` | cambia un color del tema (ver [Colores y glifos](#colores-y-glifos)) | el del tema |
+| `color.<papel>` | cambia un color del tema: `#rrggbb [on #rrggbb] [bold\|dim\|reverse]` o `default` (ver [Colores y glifos](#colores-y-glifos)) | el del tema |
 | `cmdline` | `on` u `off`: línea de comandos completa en vez de `comm` | `off` |
 | `hide_kthreads` | `on` u `off`: oculta los hilos del kernel | `off` |
 | `threads` | `on` u `off`: una fila por hilo (como `-H`) | `off` |
 | `user` | nombre o uid numérico; vacío = todos (máx. 63 caracteres) | vacío |
+| `alert.<nombre>` | umbrales del diagnóstico (ver [Diagnóstico automático](#diagnóstico-automático)) | los de la tabla |
 | `profile` | perfil que se aplica después de este fichero (vacío = ninguno) | vacío |
 
 ### Perfiles
@@ -520,6 +536,39 @@ scripts/record-background.sh "$HOME/incidente.mtop" 450
 ./mtop --replay "$HOME/incidente.mtop"
 ```
 
+### Capturas de incidentes
+
+No hace falta estar grabando cuando ocurre algo: pulsa `w` en F7 o F8 para
+guardar el historial que ya está en memoria, o deja que lo haga una regla.
+
+```sh
+mtop --rule 'system psi.mem > 20 for 10s -> snapshot'
+mtop --guard --ttl 7200 --rule 'name:miservidor rss > 2G -> snapshot'
+```
+
+El archivo lleva el historial anterior al disparo y los 30 segundos
+siguientes. Otro disparo en ese tiempo alarga el mismo archivo, hasta cinco
+minutos. Se guardan en `$XDG_STATE_HOME/mtop/incidents` (normalmente
+`~/.local/state/mtop/incidents`), son privados y se abren con `--replay`. Los
+automáticos se llaman `auto-FECHA-HORA.mtop`; mtop conserva los 20 más
+recientes dentro de 256 MiB y borra los más antiguos. Los guardados con `w`
+(`snap-*`) no se borran nunca. Un vigilante sin interfaz (`--guard`, `D`)
+muestrea todos los procesos cada `-d` segundos mientras alguna de sus reglas
+use `snapshot`. Las capturas necesitan historial: `--history 0` las desactiva.
+
+## Comparación de grabaciones
+
+`mtop --compare base.mtop despues.mtop` compara dos grabaciones: A es la
+base y B la captura posterior. Muestra la media, el percentil 95 y el
+máximo de CPU, RAM, GPU, disco, tasas de red y PSI, y los diez procesos
+con mayor cambio de CPU media y los diez con mayor cambio de memoria
+residente. Los procesos se agrupan por nombre porque los PID cambian
+entre ejecuciones; los que solo están en A aparecen como `gone` y los que
+solo están en B como `new`. Los datos desconocidos siguen siendo
+desconocidos (`-`, o `null` en JSON). Con `--json` escribe un objeto JSON
+en una sola línea. La comparación se ejecuta antes de leer mtoprc y no se
+puede combinar con grabación, reproducción, vigilante, CSV ni benchmark.
+
 ## Diagnóstico automático
 
 Pulsa **F8** desde la lista para seguir el estado del sistema. Si aparece
@@ -555,6 +604,41 @@ dispositivos y el crecimiento de RSS también puede deberse a una caché.
 
 `--diagnose` imprime un informe por muestra sin ejecutar reglas del vigilante.
 En modo interactivo el vigilante conserva sus reglas mientras consultas F8.
+**En F8**, ↑ y ↓ eligen un aviso. Enter abre el proceso implicado (o la lista
+de procesos de esa muestra si ya terminó) y `R` escribe una regla del vigilante
+para él, lista para editar. `w`, en F7 o F8, guarda el historial en un archivo.
+
+**Para scripts**, `--diagnose --json` imprime un objeto por muestra y
+`--exit-code` hace que mtop termine con código 3 si hubo algún aviso:
+
+```sh
+mtop --diagnose --json --exit-code -d 2 -n 25 > salud.jsonl || echo "revísalo"
+jq -c 'select(.alerts != []) | {time, rules: [.alerts[].rule]}' salud.jsonl
+```
+
+Cada objeto lleva `time`, `tasks`, `metrics` (`cpu`, `ram`, `gpu`, `disk` y
+`psi_*` en porcentaje, `net_rx` y `net_tx` en bytes/s; lo desconocido es
+`null`), `status` (`collecting` hasta que hay tendencias, `ok` o `incomplete`),
+`trend_seconds` y `alerts`. Un aviso lleva `rule` (`cpu`, `ram`, `gpu`, `disk`,
+`psi_cpu`, `psi_mem`, `psi_io`, `net_rx`, `net_tx` o `rss_growth`), `value`,
+`limit`, `unit`, `seconds`, `pid`, `comm` y `message`. En directo sale una línea
+por refresco, así que un aviso que dura se repite.
+
+**Los umbrales** se cambian en `mtoprc` o en un perfil. Se leen al arrancar.
+
+```ini
+alert.ram = 97%
+alert.gpu = off
+alert.net_rx = 20M
+alert.rss_growth = 256M
+alert.seconds = 30
+```
+
+`cpu`, `ram`, `gpu`, `disk` y `psi_*` admiten de 1 a 100 por ciento. `net_rx` y
+`net_tx` son el aumento mínimo por segundo y `rss_growth` el aumento total
+mínimo. `alert.seconds` (de 5 a 60) es cuánto debe durar una carga.
+Las marcas `!` de F7 siguen en el 90 %.
+
 La v1.3 lee archivos de la v1.2 sin datos PSI. Las grabaciones nuevas incluyen
 PSI y requieren un lector v1.3 o posterior.
 
@@ -1018,7 +1102,9 @@ sin datos se explica (`no disks`, `no interfaces`, `no sensors`,
 - `cgroups` tiene fila seleccionada (sigue a su cgroup aunque cambie el
   orden). `Enter` o doble clic filtra la lista de procesos por ese cgroup y
   los que cuelgan de él; repetirlo sobre el mismo cgroup, o `Esc` en la
-  lista, lo quita.
+  lista, lo quita. Cuando el cgroup es de un contenedor de Docker o Podman,
+  la fila muestra su nombre (`docker web-1`, `podman db`) en vez del id
+  hash; los nombres de Docker necesitan acceso a `/var/run/docker.sock`.
 - `gpu` (1.1) lee `/sys/class/drm`: por tarjeta, nombre y driver, barra de
   ocupación, VRAM usada/total con barra, reloj actual/máximo y, si el
   driver los da, temperatura y potencia. Un driver sin cifra de ocupación
@@ -1330,7 +1416,7 @@ mtop --guard --rule 'system memavail < 300M for 2s -> term largest rss of user:1
 | Umbral | Número; `K`, `M`, `G`, `T` son potencias de 1024; `io` y `net` aceptan `/s` |
 | Porcentaje | `cpu` (100 % = un núcleo), `mem` (% RAM); en `rss`/`memavail`, `%` de MemTotal; en `swap`, `%` de SwapTotal |
 | Duración | `5s`, `500ms`, `1m`; sin `for`, se evalúa desde la primera muestra válida |
-| Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"` |
+| Acción | `notify`, `stop`, `cont`, `term`, `kill`, `term, kill after 3s`, `exec "comando"`, `snapshot` (ver [Capturas de incidentes](#capturas-de-incidentes)) |
 | Destino global | Para señales: `kill`, `term` o `stop` seguido de `largest rss` o `largest cpu`, y opcionalmente `of user:NOMBRE` |
 
 `name:` busca una subcadena de `comm`, sin distinguir mayúsculas; admite
@@ -1436,6 +1522,7 @@ datos y dibujo:
 | `src/snapshot.c/.h` | `snapshot_t`, la foto de un frame, y `snapshot_refresh()`: junta todo lo anterior, limpia la caché de cmdlines, calcula el delta por núcleo y ordena. El estado previo vive aquí, nunca en la UI. |
 | `src/term.c/.h` | terminal: modo crudo, pantalla alternativa, restauración, tamaño (`TIOCGWINSZ`), decodificación de teclas y ratón con búfer de entrada, activación del ratón y manejadores de señal. |
 | `src/ui.c/.h` | orquesta el dibujo: configuración, foco, barra inferior, línea de filtro, menús, ayuda, despacho de teclas y ratón, salida batch y el búfer del frame. Solo lee el snapshot. |
+| `src/ui_*.c`, `src/ui_internal.h` | el resto de la UI, partido por temas: salida batch (`ui_batch`), ayudas de dibujo y barra inferior (`ui_draw`), menús (`ui_menu`), ayuda (`ui_help`), diálogos y ticks del guard (`ui_guard`), detalle del proceso (`ui_detail`), edición de línea y filtro (`ui_edit`), ratón (`ui_mouse`), guardado y perfiles (`ui_save`). `ui_internal.h` declara solo lo que comparten. |
 | `src/keys.c/.h` | la tabla única del mapa de teclas (contexto, teclas, acción, ayuda y etiqueta en la barra). |
 | `src/setup.c/.h` | la pantalla de configuración (`S`, `F2`): pestañas Layout, Columns, Colors y General sobre la distribución en vivo. |
 | `src/marks.c/.h` | procesos marcados con `espacio`, por `(pid, starttime)`, en una tabla fija; se purgan tras cada recolección. |

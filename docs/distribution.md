@@ -84,9 +84,9 @@ los scripts `brp_*` de la arquitectura del host. Un binario dinámico
 Comprobación e instalación en contenedores desechables:
 
 ```sh
-rpm -qpi build/dist/mtop-1.3-1.x86_64.rpm
-rpm -qpl build/dist/mtop-1.3-1.x86_64.rpm
-rpm -qpR build/dist/mtop-1.3-1.x86_64.rpm
+rpm -qpi build/dist/mtop-1.4-1.x86_64.rpm
+rpm -qpl build/dist/mtop-1.4-1.x86_64.rpm
+rpm -qpR build/dist/mtop-1.4-1.x86_64.rpm
 docker run --rm -v "$PWD/build/dist:/packages:ro" fedora:41 sh -ec '
   dnf install -y /packages/mtop-*.x86_64.rpm
   mtop -V
@@ -103,15 +103,16 @@ docker run --rm -v "$PWD/build/dist:/packages:ro" opensuse/leap:15.6 sh -ec '
 
 ## Arch Linux y Alpine
 
-Las recetas apuntan a la etiqueta v1.0 del archivo de GitHub, que se extrae
-en `top_new-1.0/`. El tarball de `make dist` se extrae en `mtop-<versión>/`.
-Para verificar las recetas con fuentes locales antes de publicar v1.0,
-prepara un archivo con el nombre y la raíz que espera el archivo de GitHub:
+Las recetas apuntan a la etiqueta `v$pkgver` del archivo de GitHub, que se
+extrae en `top_new-<versión>/`. El tarball de `make dist` se extrae en
+`mtop-<versión>/`. Para verificar las recetas con fuentes locales antes de
+publicar una versión, prepara un archivo con el nombre y la raíz que espera el archivo de GitHub:
 
 ```sh
+version=$(sh scripts/version.sh)
 mkdir -p build/package-check
-git ls-files -z | tar --null -T - --transform 's,^,top_new-1.0/,' \
-  -czf build/package-check/mtop-1.0.tar.gz
+git ls-files -z | tar --null -T - --transform "s,^,top_new-$version/," \
+  -czf "build/package-check/mtop-$version.tar.gz"
 ```
 
 En una copia temporal de la receta, cambia **solo** source a

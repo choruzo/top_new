@@ -16,6 +16,14 @@ static int adjacent(const frame_t *f)
     return f->prev && f->h.elapsed_ms - f->prev->h.elapsed_ms <= 10000;
 }
 
+static void culprit(finding_t *item, const row_t *r, double usage)
+{
+    item->usage = usage;
+    item->pid = le64toh(r->pid);
+    item->start = le64toh(r->start);
+    snprintf(item->name, sizeof item->name, "%s", r->name);
+}
+
 /* Evidence is from the selected sample. Disk I/O is per task across all
  * devices, so the top writer need not be using the busiest disk. */
 static void leader(frame_t *f, int metric, finding_t *item)
@@ -51,20 +59,66 @@ static void leader(frame_t *f, int metric, finding_t *item)
     snprintf(item->detail, sizeof item->detail, "Top observed: %s (%llu)  %s%s",
              best->name, (unsigned long long)le64toh(best->pid), amount,
              metric == DISK ? "/s I/O across devices" : metric == RAM ? " RSS" : "");
+    culprit(item, best, metric == CPU ? max / 10. : max);
 }
 
 const char *const diagnosis_name[METRICS] = {
     "CPU busy", "RAM used", "GPU busy", "Disk busy", NULL, NULL,
     "CPU pressure", "Memory pressure", "I/O pressure"
 };
+
+static const char *const names[DIAG_SETTINGS] = {
+    "cpu", "ram", "gpu", "disk", "net_rx", "net_tx",
+    "psi_cpu", "psi_mem", "psi_io", "rss_growth", "seconds"
+};
 /* Percentages in tenths. PSI some avg10 measures time with tasks waiting. */
-const unsigned diagnosis_limit[METRICS] = {900, 900, 900, 900, 0, 0, 200, 100, 100};
+unsigned long long diagnosis_limit[DIAG_SETTINGS] = {
+    900, 900, 900, 900, MIB, MIB, 200, 100, 100, 64 * MIB, 10
+};
+
+int diagnosis_set(const char *name, const char *value, char *err, size_t cap)
+{
+    int i = 0, bytes;
+    char *end;
+    double v, scale = 1;
+
+    while (i < DIAG_SETTINGS && strcmp(name, names[i]))
+        i++;
+    if (i == DIAG_SETTINGS) {
+        snprintf(err, cap, "unknown alert '%s' (expected cpu, ram, gpu, disk, psi_cpu, "
+                 "psi_mem, psi_io, net_rx, net_tx, rss_growth or seconds)", name);
+        return -1;
+    }
+    if (i != DIAG_SECONDS && !strcmp(value, "off")) {
+        diagnosis_limit[i] = 0;
+        return 0;
+    }
+    bytes = i == RX || i == TX || i == DIAG_RSS_GROWTH;
+    v = strtod(value, &end);
+    if (end != value && bytes && *end) {
+        scale = *end == 'K' ? 1024. : *end == 'M' ? 1024. * 1024 :
+                *end == 'G' ? 1024. * 1024 * 1024 : 0;
+        end++;
+    } else if (end != value && !bytes && *end == (i == DIAG_SECONDS ? 's' : '%'))
+        end++;
+    /* written so that NaN fails too */
+    if (end == value || *end ||
+        !(bytes ? v * scale >= 1024 && v * scale <= 1e15 :
+          i == DIAG_SECONDS ? v >= 5 && v <= 60 : v >= 1 && v <= 100)) {
+        snprintf(err, cap, "bad value for alert.%s: '%s' (expected %s)", name, value,
+                 bytes ? "bytes from 1K, with K, M or G, or off" :
+                 i == DIAG_SECONDS ? "5 to 60 seconds" : "1 to 100 percent, or off");
+        return -1;
+    }
+    diagnosis_limit[i] = (unsigned long long)(v * (bytes ? scale : i == DIAG_SECONDS ? 1 : 10) + .5);
+    return 0;
+}
 
 static void sustained(frame_t *f, diagnosis_t *d)
 {
     for (int i = 0; i < METRICS; i++) {
         uint64_t v = f->h.value[i];
-        if (!diagnosis_limit[i] || v == UINT64_MAX || v < diagnosis_limit[i])
+        if (!diagnosis_name[i] || !diagnosis_limit[i] || v == UINT64_MAX || v < diagnosis_limit[i])
             continue;
         frame_t *p = f;
         int samples = 1;
@@ -76,13 +130,19 @@ static void sustained(frame_t *f, diagnosis_t *d)
             samples++;
         }
         uint64_t span = f->h.elapsed_ms - p->h.elapsed_ms;
-        if (samples < 3 || span < 10000)
+        if (samples < 3 || span < diagnosis_limit[DIAG_SECONDS] * 1000)
             continue;
         finding_t *item = &d->items[d->count++];
         snprintf(item->text, sizeof item->text,
-                 "%s %.1f%%  (>= %u%% for %llu%s s)%s", diagnosis_name[i], v / 10.,
-                 diagnosis_limit[i] / 10, (unsigned long long)(span / 1000),
+                 "%s %.1f%%  (>= %g%% for %llu%s s)%s", diagnosis_name[i], v / 10.,
+                 diagnosis_limit[i] / 10., (unsigned long long)(span / 1000),
                  span >= 60000 ? "+" : "", i >= PSI_CPU ? "  PSI some avg10" : "");
+        item->rule = names[i];
+        item->unit = "percent";
+        item->metric = i;
+        item->value = v / 10.;
+        item->limit = diagnosis_limit[i] / 10.;
+        item->seconds = (unsigned)(span / 1000);
         if (i == CPU || i == RAM || i == DISK)
             leader(f, i, item);
         else {
@@ -116,8 +176,10 @@ static void traffic(frame_t **points, diagnosis_t *d)
         points = older;
     }
     for (int i = RX; i <= TX; i++) {
-        double base = 0;
+        double base = 0, limit = diagnosis_limit[i];
         int j;
+        if (!diagnosis_limit[i])
+            continue;
         for (j = 1; j < POINTS; j++) {
             uint64_t v = points[j]->h.value[i];
             if (v == UINT64_MAX)
@@ -129,7 +191,7 @@ static void traffic(frame_t **points, diagnosis_t *d)
         frame_t *f = points[0];
         uint64_t now = f->h.value[i], prev = f->prev->h.value[i];
         if (now == UINT64_MAX || prev == UINT64_MAX ||
-            now < base * 4 || prev < base * 4 || now < base + MIB || prev < base + MIB)
+            now < base * 4 || prev < base * 4 || now < base + limit || prev < base + limit)
             continue;
         char rate[32], normal[32];
         fmt_rate(rate, sizeof rate, now);
@@ -137,6 +199,12 @@ static void traffic(frame_t **points, diagnosis_t *d)
         finding_t *item = &d->items[d->count++];
         snprintf(item->text, sizeof item->text, "Network %s surge: %s/s  (baseline %s/s)",
                  i == RX ? "RX" : "TX", rate, normal);
+        item->rule = names[i];
+        item->unit = "bytes_per_second";
+        item->metric = i;
+        item->value = (double)now;
+        item->limit = base * 4 > base + limit ? base * 4 : base + limit;
+        item->seconds = (unsigned)((f->h.elapsed_ms - f->prev->h.elapsed_ms) / 1000);
     }
 }
 
@@ -152,18 +220,23 @@ static int by_pid(const void *a, const void *b)
     return (x->row->pid > y->row->pid) - (x->row->pid < y->row->pid);
 }
 
-/* Only current tasks large enough to have grown by 64 MiB can qualify.
+/* Only current tasks at least as large as the growth limit can qualify.
  * Match (pid, starttime) even when the UI has reordered historical rows. */
 static void growth(frame_t **points, diagnosis_t *d)
 {
     frame_t *f = points[0];
     size_t n = 0;
+    uint64_t limit = diagnosis_limit[DIAG_RSS_GROWTH];
     d->rss_ready = 1;
+    if (!limit)
+        return;
     for (size_t i = 0; i < f->h.count; i++)
-        if (le64toh(f->rows[i].rss) >= 64 * MIB)
+        if (le64toh(f->rows[i].rss) >= limit)
             n++;
     if (!n)
         return;
+    /* every interval must grow; 1 MiB, less only for a tiny limit */
+    uint64_t step = limit / 4 < MIB ? limit / 4 : MIB;
     trend_t *t = calloc(n, sizeof *t);
     if (!t) {
         d->incomplete = 1;
@@ -172,7 +245,7 @@ static void growth(frame_t **points, diagnosis_t *d)
     n = 0;
     for (size_t i = 0; i < f->h.count; i++) {
         uint64_t rss = le64toh(f->rows[i].rss);
-        if (rss >= 64 * MIB && rss != UINT64_MAX)
+        if (rss >= limit && rss != UINT64_MAX)
             t[n++] = (trend_t){f->rows + i, rss, 0};
     }
     qsort(t, n, sizeof *t, by_pid);
@@ -189,7 +262,7 @@ static void growth(frame_t **points, diagnosis_t *d)
             trend_t *match = bsearch(&key, t, n, sizeof *t, by_pid);
             uint64_t rss = le64toh(r->rss);
             if (match && match->row->start == r->start && match->seen == j - 1 &&
-                rss < match->rss && match->rss - rss >= MIB) {
+                rss < match->rss && match->rss - rss >= step) {
                 match->rss = rss;
                 match->seen++;
             }
@@ -200,7 +273,7 @@ static void growth(frame_t **points, diagnosis_t *d)
     const row_t *best = NULL;
     for (size_t i = 0; i < n; i++) {
         uint64_t delta = le64toh(t[i].row->rss) - t[i].rss;
-        if (t[i].seen == POINTS - 1 && delta >= 64 * MIB &&
+        if (t[i].seen == POINTS - 1 && delta >= limit &&
             delta >= t[i].rss / 4 && delta > largest) {
             largest = delta;
             best = t[i].row;
@@ -215,6 +288,13 @@ static void growth(frame_t **points, diagnosis_t *d)
                  best->name, (unsigned long long)le64toh(best->pid), size, d->seconds);
         snprintf(item->detail, sizeof item->detail,
                  "Possible leak or cache growth. Check whether RSS levels off.");
+        item->rule = names[DIAG_RSS_GROWTH];
+        item->unit = "bytes";
+        item->metric = DIAG_RSS_GROWTH;
+        item->value = (double)largest;
+        item->limit = (double)limit;
+        item->seconds = d->seconds;
+        culprit(item, best, (double)le64toh(best->rss));
     }
 }
 

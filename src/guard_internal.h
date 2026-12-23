@@ -11,7 +11,7 @@ enum { GM_CPU, GM_RSS, GM_MEM, GM_THREADS, GM_FDS, GM_IO, GM_NET,
        GM_STALL_IO_FULL };
 #define GM_METRIC_COUNT (GM_STALL_IO_FULL + 1)
 enum { GO_GT, GO_LT, GO_GE, GO_LE };
-enum { GA_NOTIFY, GA_STOP, GA_CONT, GA_TERM, GA_KILL, GA_EXEC };
+enum { GA_NOTIFY, GA_STOP, GA_CONT, GA_TERM, GA_KILL, GA_EXEC, GA_SNAPSHOT };
 
 /* Samples kept per stall rule for the "total=" fallback window. 10 s at the
  * minimum interval (0.05 s) needs 200; the extra covers kicked ticks. */

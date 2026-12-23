@@ -15,7 +15,9 @@
 #include <unistd.h>
 
 #include "cmdline.h"
+#include "compare.h"
 #include "config.h"
+#include "container.h"
 #include "snapshot.h"
 #include "term.h"
 #include "setup.h"
@@ -27,10 +29,12 @@
 #include "sysstats.h"
 #include "util.h"
 #include "view.h"
+#include "capture.h"
+#include "diagnosis.h"
 #include "timeline.h"
 #include "watch.h"
 
-#define VERSION "1.3"
+#define VERSION "1.4"
 
 /*
  * Resize coalescing: redraw once no SIGWINCH has arrived for RESIZE_QUIET
@@ -49,9 +53,12 @@ static void usage(FILE *out)
         "  -d   refresh delay in seconds (0.1 to 3600, default 2.0)\n"
         "  -n   stop after N frames (default: run until quit)\n"
         "  --diagnose       report anomalies per sample (batch, also with --replay)\n"
+        "                   (--json: one JSON object per sample)\n"
+        "  --exit-code      with --diagnose, exit with status 3 if anything was reported\n"
         "  --history MIN    F7 history in minutes (0 disables, default 5, max 60)\n"
         "  --record FILE    write samples to a new private recording\n"
         "  --replay FILE    browse a recording (batch: print summaries)\n"
+        "  --compare A B    compare two recordings, A baseline to B (with --json)\n"
         "  --config FILE    read settings from FILE\n"
         "                   (default $XDG_CONFIG_HOME/mtop/mtoprc, else\n"
         "                    $HOME/.config/mtop/mtoprc)\n"
@@ -406,6 +413,7 @@ static int run_bench_draw(long frames)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();
@@ -413,6 +421,45 @@ static int run_bench_draw(long frames)
     return 0;
 }
 
+
+/* The guard's "snapshot" action. */
+static int save_snapshot(char *buf, size_t n)
+{
+    return capture_save(1, mono(), buf, n);
+}
+
+/*
+ * History for the guards without a UI (--guard and D). A detached guard is
+ * a fork, so it starts with the history of the UI it left.
+ */
+static double guard_delay;
+static pid_t main_pid;
+
+static double guard_sampler(double now)
+{
+    static snapshot_t snap;
+    static double next;
+    static int ready, off;
+
+    if (!ready) {
+        ready = 1;
+        if (getpid() != main_pid)
+            timeline_after_fork();
+        else
+            sysstats_init(&g_sysstats);
+        snapshot_init(&snap);
+    }
+    if (off || !guard_wants_snapshot())
+        return 0;
+    if (now < next)
+        return next;
+    snapshot_refresh_ex(&snap, 'N', timeline_needs() & ~SYS_NEED_MASK);
+    sysstats_refresh(&g_sysstats, &snap, timeline_needs() & SYS_NEED_MASK, mono());
+    snap.sys = &g_sysstats;
+    if (timeline_push(&snap, mono()) < 0)
+        off = 1;                /* the rules must go on without history */
+    return next = mono() + guard_delay;
+}
 
 static int finish_timeline(void)
 {
@@ -431,10 +478,13 @@ int main(int argc, char **argv)
         OPT_HIDE_KTHREADS, OPT_TREE, OPT_WATCH_NAME, OPT_RULE, OPT_DRY_RUN,
         OPT_SYS_ROOT, OPT_JSON, OPT_CSV, OPT_GUARD_LOG,
         OPT_GUARD, OPT_GUARD_INTERVAL, OPT_TTL, OPT_GUARD_LIST, OPT_GUARD_STOP,
-        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY, OPT_DIAGNOSE
+        OPT_PROFILE, OPT_LIST_PROFILES, OPT_HISTORY, OPT_RECORD, OPT_REPLAY, OPT_DIAGNOSE,
+        OPT_EXIT_CODE, OPT_COMPARE
     };
     static const struct option long_opts[] = {
         { "diagnose", no_argument, NULL, OPT_DIAGNOSE },
+        { "exit-code", no_argument, NULL, OPT_EXIT_CODE },
+        { "compare", required_argument, NULL, OPT_COMPARE },
         { "history", required_argument, NULL, OPT_HISTORY },
         { "record", required_argument, NULL, OPT_RECORD },
         { "replay", required_argument, NULL, OPT_REPLAY },
@@ -473,8 +523,9 @@ int main(int argc, char **argv)
     };
     const char *proc_root_arg = NULL, *sys_root_arg = NULL;
     const char *guard_log_path = NULL;
-    const char *record = NULL, *replay = NULL;
-    int minutes = 5, diagnostic = 0;
+    const char *record = NULL, *replay = NULL, *compare_a = NULL;
+    int minutes = 5, diagnostic = 0, exit_code = 0;
+    unsigned long alerts = 0;
     int out_fmt = 0;            /* 0 text, 'j' JSON, 'c' CSV */
     FILE *guard_log = NULL;
     const char *opt_config = NULL, *opt_colors = NULL, *opt_layout = NULL;
@@ -490,6 +541,7 @@ int main(int argc, char **argv)
     long opt_guard_stop = 0;
     char **child_argv = NULL;
     int opt_ascii = 0, opt_no_mouse = 0, opt_cmdline = 0, opt_hide_kthreads = 0;
+    int seen_csv = 0;
     long bench_frames = 0, bench_draw = 0;
     int bench_given = 0;
     char err[2048];
@@ -502,6 +554,7 @@ int main(int argc, char **argv)
     while ((opt = getopt_long(argc, argv, "bd:n:u:p:HhV", long_opts, NULL)) != -1) {
         switch (opt) {
         case OPT_DIAGNOSE: diagnostic = batch = 1; break;
+        case OPT_EXIT_CODE: exit_code = 1; break;
         case OPT_HISTORY: {
             char *end;
             long value = strtol(optarg, &end, 10);
@@ -514,6 +567,7 @@ int main(int argc, char **argv)
         }
         case OPT_RECORD: record = optarg; break;
         case OPT_REPLAY: replay = optarg; break;
+        case OPT_COMPARE: compare_a = optarg; break;
         case 'b': batch = 1; break;
         case 'd': opt_delay = optarg; break;
         case 'n': max_iter = atol(optarg); break;
@@ -552,7 +606,7 @@ int main(int argc, char **argv)
         case OPT_PROC_ROOT: proc_root_arg = optarg; break;
         case OPT_SYS_ROOT: sys_root_arg = optarg; break;
         case OPT_JSON: out_fmt = 'j'; break;
-        case OPT_CSV: out_fmt = 'c'; break;
+        case OPT_CSV: out_fmt = 'c'; seen_csv = 1; break;
         case OPT_GUARD_LOG: guard_log_path = optarg; break;
         case OPT_BENCH: bench_frames = atol(optarg); bench_given = 1; break;
         case OPT_BENCH_DRAW: bench_draw = atol(optarg); break;
@@ -570,16 +624,49 @@ int main(int argc, char **argv)
         default: usage(stderr); return 1;
         }
     }
+    /* Compare runs before any configuration is loaded, so mtoprc cannot
+     * break or change it. B is the only remaining positional argument. */
+    if (compare_a) {
+        int bad = record || replay || diagnostic || exit_code || seen_csv ||
+            opt_guard || opt_guard_list || opt_guard_stop || guard_log_path ||
+            n_opt_rules || opt_dry_run || opt_guard_interval || opt_ttl ||
+            bench_given || bench_draw || opt_list_profiles ||
+            max_iter != -1 || opt_delay || opt_user || opt_pids[0] ||
+            opt_watch_name || opt_tree || opt_threads || opt_cmdline ||
+            opt_hide_kthreads || opt_profile || opt_layout || opt_columns ||
+            opt_sort || proc_root_arg || sys_root_arg;
+
+        if (bad) {
+            fprintf(stderr,
+                    "mtop: --compare cannot be combined with recording, replay, "
+                    "guard, CSV, benchmark, sampling or watch options\n");
+            return 1;
+        }
+        if (optind >= argc) {
+            fprintf(stderr, "mtop: --compare needs a second recording (B)\n");
+            return 1;
+        }
+        if (argc - optind > 1) {
+            fprintf(stderr, "mtop: --compare takes exactly two recordings\n");
+            return 1;
+        }
+        return compare_recordings(compare_a, argv[optind], out_fmt == 'j');
+    }
     /* anything left is the command of a watched test (mtop ... -- CMD) */
     if (optind < argc)
         child_argv = &argv[optind];
-    if (diagnostic && (out_fmt || (!replay && !minutes) || opt_guard || child_argv ||
+    if (exit_code && !diagnostic) {
+        fprintf(stderr, "mtop: --exit-code only works with --diagnose\n");
+        return 1;
+    }
+    if (diagnostic && (out_fmt == 'c' || (!replay && !minutes) || opt_guard || child_argv ||
                        opt_guard_list || opt_guard_stop || bench_given || bench_draw ||
                        opt_list_profiles || n_opt_rules || guard_log_path)) {
         fprintf(stderr, "mtop: --diagnose needs history and cannot run with other output or guard modes\n");
         return 1;
     }
-    if ((replay && (record || child_argv || n_opt_rules || guard_log_path || out_fmt)) ||
+    if ((replay && (record || child_argv || n_opt_rules || guard_log_path ||
+                    (out_fmt && !diagnostic))) ||
         ((record || replay) && (opt_guard || opt_guard_list || opt_guard_stop ||
                                 bench_given || bench_draw || opt_list_profiles))) {
         fprintf(stderr, "mtop: incompatible recording or replay options\n");
@@ -655,7 +742,14 @@ int main(int argc, char **argv)
         (opt_no_mouse && apply_opt(&cfg, "--no-mouse", "mouse", "off") != 0))
         return 1;
 
-    delay = cfg.delay;
+    for (int i = 0; i < cfg.nalerts; i++)
+        if (diagnosis_set(cfg.alerts[i].name, cfg.alerts[i].value, err, sizeof err)) {
+            fprintf(stderr, "mtop: %s\n", err);
+            return 1;
+        }
+
+    delay = guard_delay = cfg.delay;
+    main_pid = getpid();
     if (!isatty(STDOUT_FILENO) && bench_draw <= 0)
         batch = 1;
     if (out_fmt)
@@ -697,6 +791,8 @@ int main(int argc, char **argv)
 
     /* guard: management commands, rules, launched test, headless mode */
     guard_init();
+    guard_set_snapshot_fn(save_snapshot);
+    guard_set_sampler(guard_sampler);
     if (opt_guard_list || opt_guard_stop)
         return guard_cli(opt_guard_list, (int)opt_guard_stop);
     {
@@ -736,14 +832,17 @@ int main(int argc, char **argv)
         }
         guard_set_json_log(guard_log);
     }
-    if (timeline_init(batch && !diagnostic ? 0 : minutes, record, replay))
+    if (timeline_init(batch && !diagnostic && !guard_wants_snapshot() ? 0 : minutes, record, replay))
         return 2;
     if (batch && replay) {
+        int rc;
+
         if (diagnostic)
-            timeline_diagnose();
+            alerts = timeline_diagnose(out_fmt == 'j');
         else
             timeline_print();
-        return timeline_free();
+        rc = timeline_free();
+        return rc ? rc : exit_code && alerts ? 3 : 0;
     }
     if (child_argv) {
         int cpid = guard_spawn(child_argv, err, sizeof err);
@@ -762,6 +861,7 @@ int main(int argc, char **argv)
             return 1;
         }
         rc = guard_run_headless(cfg.guard_ttl);
+        timeline_free();
         guard_free();
         watch_free();
         return rc;
@@ -786,7 +886,7 @@ int main(int argc, char **argv)
                     fprintf(stderr, "mtop: guard: %s\n", line);
             }
             if (diagnostic) {
-                timeline_diagnose();
+                alerts += timeline_diagnose(out_fmt == 'j');
             } else if (out_fmt == 'j') {
                 output_json(stdout, &snap);
                 fflush(stdout);
@@ -804,11 +904,13 @@ int main(int argc, char **argv)
         snapshot_free(&snap);
         watch_free();
         cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();
         user_cache_free();
-        return finish_timeline();
+        i = finish_timeline();
+        return i ? (int)i : exit_code && alerts ? 3 : 0;
     }
 
     term_install_signals();
@@ -1008,6 +1110,7 @@ int main(int argc, char **argv)
     ui_free();
     snapshot_free(&snap);
     cmdline_free();
+    container_free();
     cgroup_free();
     sysstats_free(&g_sysstats);
     hist_free();

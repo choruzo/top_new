@@ -32,6 +32,11 @@ or press F8 in history to inspect a selected sample. F7 shows processes.
 Sustained load requires at least three samples covering ten seconds.
 Network and resident memory trends need at least forty seconds of history.
 A gap over ten seconds resets the observation window.
+With \-\-json, print one JSON object per sample instead of text.
+Limits are set with alert.NAME keys, see CONFIGURATION.
+.TP
+.B \-\-exit\-code
+With \-\-diagnose, exit with status 3 if any alert was reported.
 .TP
 .BI "\-\-history " MIN
 Keep up to MIN minutes of interactive history (default 5, maximum 60,
@@ -49,6 +54,15 @@ names, not command lines. Use \-b \-n 150 \-d 2 for a bounded capture.
 .BI "\-\-replay " FILE
 Browse a recording without activating guard rules. Escape exits.
 In batch mode print one summary per sample, marking peaks with !.
+.TP
+.BI "\-\-compare " A
+Compare recording A (baseline) with recording B, which must be the only
+remaining argument. Print system metric means, 95th percentiles and
+maxima, then the largest process CPU mean and RSS changes. Processes are
+grouped by name; those only in A are marked gone and those only in B new.
+Use \-\-json for one JSON object. Runs before mtoprc is loaded and cannot
+be combined with capture, replay, guard, CSV, benchmark or sampling
+options.
 .TP
 .B \-b
 Batch output without the alternate screen.
@@ -351,10 +365,12 @@ Durations use s, ms or m; the default is 0s (first matching sample).
 The condition must hold on every sample for the whole duration; a sample
 that fails it resets the timer.
 .PP
-Actions: notify, stop, cont, term, kill, term, kill after Ns, or
-exec "command". Exec runs /bin/sh \-c with MTOP_PID, MTOP_RULE and
+Actions: notify, stop, cont, term, kill, term, kill after Ns, snapshot, or
+exec "command". Snapshot saves the history in memory and the next 30 seconds
+as a private recording for \-\-replay, see FILES. Exec runs /bin/sh \-c with MTOP_PID, MTOP_RULE and
 MTOP_VALUE in its environment.
-With system, actions other than notify/exec require a target, for example
+With system, actions other than notify, exec
+and snapshot require a target, for example
 kill largest rss of user:alice or term largest cpu.
 A rule fires once per (PID, starttime). System rules rearm after the
 condition has remained false for one full duration.
@@ -432,6 +448,12 @@ for automatic watches. Defaults are empty.
 .B rule
 A guard rule. May occur repeatedly.
 .TP
+.B alert.NAME
+Diagnosis limits, or off. Percent for cpu, ram, gpu, disk, psi_cpu, psi_mem
+and psi_io; bytes with K, M or G for net_rx, net_tx (increase per second) and
+rss_growth (total increase); alert.seconds is how long a load must last (5 to
+60).
+.TP
 .B guard_interval; guard_ttl
 Sampling seconds (0.25, range 0.05 to 60); headless/detached lifetime seconds
 (3600, range 1 to 604800). An optional trailing s is accepted.
@@ -501,6 +523,10 @@ User configuration.
 .B $XDG_CONFIG_HOME/mtop/profiles; $HOME/.config/mtop/profiles
 Saved profiles, one NAME.rc file per profile.
 .TP
+.B $XDG_STATE_HOME/mtop/incidents; $HOME/.local/state/mtop/incidents
+Incident captures. The 20 newest automatic ones (auto\-*.mtop) are kept,
+within 256 MiB. Captures saved by hand (snap\-*.mtop) are never deleted.
+.TP
 .B /proc; /sys
 Linux process and system data. Missing optional kernel facilities are
 shown as unavailable; access is subject to normal user permissions.
@@ -518,6 +544,9 @@ management failure.
 .TP
 .B 2
 Invalid UI settings, watched PID or rule; guard log or child launch failure.
+.TP
+.B 3
+\-\-diagnose \-\-exit\-code reported at least one alert.
 .PP
 In headless mode with a launched child, return the child's exit code
 (or 128 plus its terminating signal number). Without a child, normal guard

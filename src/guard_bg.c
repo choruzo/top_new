@@ -207,6 +207,8 @@ static int write_state(void)
     if (rc) unlinkat(dir, tmp, 0);
     close(dir); return rc;
 }
+static guard_sampler_fn sampler;
+void guard_set_sampler(guard_sampler_fn fn) { sampler = fn; }
 int guard_run_headless(double ttl)
 {
     struct sigaction sa, oldint, oldterm;
@@ -221,6 +223,7 @@ int guard_run_headless(double ttl)
         double now = mono();
         if (caught) { result = 128 + caught; break; }
         if (now - start >= ttl) { guard_log("guard TTL expired after %.1fs", ttl); break; }
+        double sample = sampler ? sampler(now) : 0;
         double next = guard_tick(now);
         while (guard_take_event(line, sizeof line)) fprintf(stderr, "%s\n", line);
         if (guard_child_reaped(line, sizeof line)) {
@@ -230,6 +233,7 @@ int guard_run_headless(double ttl)
         if (detached_file[0] && write_state()) { result = 1; break; }
         now = mono();
         double delay = next > 0 ? next - now : guard_interval();
+        if (sample > 0 && delay > sample - now) delay = sample - now;
         if (delay > start + ttl - now) delay = start + ttl - now;
         int ms = delay > 0 ? (int)(delay * 1000) + 1 : 0;
         {

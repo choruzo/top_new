@@ -12,6 +12,7 @@
  */
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <stdio.h>
@@ -20,10 +21,12 @@
 #include <unistd.h>
 
 #include "canvas.h"
+#include "capture.h"
 #include "columns.h"
 #include "glyphs.h"
 #include "term.h"
 #include "timeline.h"
+#include "timeline_internal.h"
 #include "view.h"
 #include "config.h"
 #include "layout.h"
@@ -577,6 +580,13 @@ static void profile_switch(void)
     unsetenv("XDG_CONFIG_HOME");
 }
 
+static int press(int key)
+{
+    static timeline_request_t req;
+
+    return timeline_key(key, &req);
+}
+
 static void expect_frame(const char *text)
 {
     term_buf_t out = {0};
@@ -613,37 +623,152 @@ static void time_machine(void)
     s.cpu_pct[0] = 10;
     CHECK(timeline_push(&s, 8) == 0, "empty sample");
     CHECK(timeline_open(), "history opens");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("departed");
-    timeline_key(']');
+    press(']');
     expect_frame("replacement");
     expect_frame("96.0%");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     CHECK(timeline_push(&s, 61) == 0, "expiry");
     expect_frame("replacement");
-    timeline_key(KEY_ESC);
+    press(KEY_ESC);
     CHECK(!timeline_active(), "back to live");
     CHECK(!timeline_free(), "recording closed");
     CHECK(!stat(path, &st) && (st.st_mode & 0777) == 0600, "private file");
     CHECK(!timeline_init(0, NULL, path), "read recording");
     CHECK(!timeline_needs(), "replay requests no live data");
     expect_frame("departed");
-    timeline_key(' ');
+    press(' ');
     double due = timeline_due();
     CHECK(due > 0 && !timeline_tick(due - 1) && timeline_tick(due), "playback deadline");
     expect_frame("replacement");
-    timeline_key(' ');
+    press(' ');
     CHECK(!timeline_due(), "playback paused");
-    timeline_key(KEY_END);
+    press(KEY_END);
     expect_frame("0 tasks");
-    timeline_key('[');
+    press('[');
     expect_frame("replacement");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("departed");
     timeline_free();
     unlink(path);
     rmdir(dir);
     cv_free();
+}
+
+static int timeline_count(void)
+{
+    int n = 0;
+
+    for (frame_t *f = timeline_first(); f; f = f->next)
+        n++;
+    return n;
+}
+
+static int count_captures(const char *dir, const char *prefix)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int n = 0;
+
+    while (d && (e = readdir(d)))
+        n += !strncmp(e->d_name, prefix, strlen(prefix));
+    if (d)
+        closedir(d);
+    return n;
+}
+
+static void captures(void)
+{
+    sysstats_t sys = {0};
+    proc_t p = {.pid = 123, .starttime = 10, .comm = "victim"};
+    snapshot_t s = {.sys = &sys, .procs = &p, .nprocs = 1};
+    char root[] = "/tmp/mtop-capture-XXXXXX", dir[128], path[4096], again[4096], name[4400];
+    struct stat st;
+    size_t cut;
+    int i;
+
+    if (!mkdtemp(root)) {
+        CHECK(0, "cannot create capture directory");
+        return;
+    }
+    setenv("XDG_STATE_HOME", root, 1);
+    snprintf(dir, sizeof dir, "%s/mtop/incidents", root);
+    CHECK(!timeline_init(1, NULL, NULL), "init capture history");
+    CHECK(capture_save(1, 0, path, sizeof path) < 0, "nothing to capture yet");
+    for (i = 10; i < 13; i++)
+        CHECK(!timeline_push(&s, i), "history sample");
+    CHECK(!capture_save(0, 12, path, sizeof path) && !capture_active(), "manual capture");
+    CHECK(!stat(path, &st) && (st.st_mode & 0777) == 0600 && st.st_size == 8 + 3 * 176,
+          "manual capture has the three samples");
+    /* old automatic captures are rotated; similar names are not ours */
+    for (i = 0; i < CAPTURE_KEEP + 5; i++) {
+        struct timespec old[2] = {{1000 + i, 0}, {1000 + i, 0}};
+        int fd;
+
+        snprintf(name, sizeof name, "%s/auto-20000101-0000%02d.mtop", dir, i);
+        fd = open(name, O_CREAT | O_WRONLY, 0600);
+        CHECK(fd >= 0 && !futimens(fd, old), "old capture");
+        close(fd);
+    }
+    snprintf(name, sizeof name, "%s/auto-notes.mtop", dir);
+    close(open(name, O_CREAT | O_WRONLY, 0600));
+    CHECK(!capture_save(1, 12, path, sizeof path) && capture_active(), "automatic capture");
+    CHECK(count_captures(dir, "auto-2") == CAPTURE_KEEP, "rotation keeps the newest");
+    CHECK(count_captures(dir, "snap-") == 1 && !stat(name, &st), "other files are kept");
+    snprintf(name, sizeof name, "%s/auto-20000101-000005.mtop", dir);
+    CHECK(stat(name, &st), "the oldest went first");
+    CHECK(!timeline_push(&s, 20), "tail sample");
+    CHECK(!capture_save(1, 21, again, sizeof again) && !strcmp(path, again),
+          "a second trigger extends the same file");
+    CHECK(!timeline_push(&s, 50) && capture_active(), "still in the extended tail");
+    CHECK(!timeline_push(&s, 52) && !capture_active(), "tail ends");
+    CHECK(!stat(path, &st) && st.st_size == 8 + 5 * 176, "history plus tail");
+    /* the byte limit also holds while the tail grows: an old capture that
+     * filled the rest of it has to go, the open one stays */
+    for (i = 0; i < CAPTURE_KEEP + 5; i++) {
+        snprintf(name, sizeof name, "%s/auto-20000101-0000%02d.mtop", dir, i);
+        unlink(name);
+    }
+    snprintf(name, sizeof name, "%s/auto-20010101-000000.mtop", dir);
+    {
+        int fd = open(name, O_CREAT | O_WRONLY, 0600);
+        /* the new file and the previous capture, which is newer */
+        long long used = 8 + 176LL * timeline_count() + st.st_size;
+        struct timespec old[2] = {{900, 0}, {900, 0}};
+
+        CHECK(fd >= 0 && !ftruncate(fd, CAPTURE_KEEP_BYTES - used) &&
+              !futimens(fd, old), "big old capture");
+        close(fd);
+    }
+    CHECK(!capture_save(1, 53, again, sizeof again) && !stat(name, &st), "it just fits");
+    CHECK(!timeline_push(&s, 54) && capture_active() && stat(name, &st) &&
+          !stat(again, &st), "tail growth frees the oldest");
+    timeline_free();
+    CHECK(!timeline_init(0, NULL, path), "capture can be replayed");
+    CHECK(timeline_first()->h.elapsed_ms == 0, "time starts at the first sample");
+    timeline_free();
+    /* a parent directory that cannot be created is an error, not a crash */
+    CHECK(!timeline_init(1, NULL, NULL) && !timeline_push(&s, 1), "new history");
+    setenv("XDG_STATE_HOME", path, 1);
+    CHECK(capture_save(0, 1, again, sizeof again) < 0 && *again, "bad directory");
+    timeline_free();
+    unsetenv("XDG_STATE_HOME");
+    cut = strlen(dir);
+    {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+
+        while (d && (e = readdir(d)))
+            if (e->d_name[0] != '.')
+                unlinkat(dirfd(d), e->d_name, 0);
+        if (d)
+            closedir(d);
+    }
+    rmdir(dir);
+    dir[cut - strlen("/incidents")] = 0;
+    rmdir(dir);
+    rmdir(root);
 }
 
 static void traffic_ten_seconds(void)
@@ -708,10 +833,46 @@ static void diagnostics(void)
     expect_frame("Top observed: worker");
     expect_frame("Network RX surge");
     expect_frame("Steady RSS growth: worker (42)");
-    timeline_key(KEY_HOME);
+    press(KEY_HOME);
     expect_frame("0 alerts");
-    timeline_key(KEY_END);
+    press(KEY_END);
     expect_frame("5 alerts");
+    {
+        /* alerts: CPU, disk, memory pressure, RX, RSS growth */
+        static const struct { const char *rule; int pid; } want[] = {
+            {"pid:42 cpu > 74% for 10s -> snapshot", 42},
+            {"pid:42 io > 1M/s for 10s -> snapshot", 42},
+            {"system psi.mem > 10 for 10s -> snapshot", 0},
+            {NULL, 0},
+            {"pid:42 rss > 225M for 5s -> snapshot", 42},
+        };
+        timeline_request_t req;
+        char err[256];
+
+        for (int i = 0; i < 5; i++) {
+            memset(&req, 0, sizeof req);
+            int got = timeline_key('R', &req);
+            CHECK(got == (want[i].rule ? TIMELINE_RULE : TIMELINE_NONE), "rule for alert %d", i);
+            if (want[i].rule)
+                CHECK(!strcmp(req.rule, want[i].rule) && !guard_check(req.rule, err, sizeof err),
+                      "alert %d rule: %s", i, req.rule);
+            else
+                expect_frame("No rule can watch this alert");
+            if (want[i].pid)
+                CHECK(timeline_key('\r', &req) == TIMELINE_PROCESS && req.pid == want[i].pid &&
+                      req.start == 10, "alert %d process", i);
+            press(KEY_DOWN);
+        }
+        press(KEY_DOWN);
+        expect_frame("5 alerts");
+        CHECK(cv_resize(100, 7) == 0, "short canvas");
+        expect_frame("Steady RSS growth");      /* the selection stays visible */
+        CHECK(cv_resize(100, 25) == 0, "canvas");
+        timeline_locate(42, 10);
+        expect_frame("COMMAND");
+        CHECK(timeline_health(), "health again");
+        press(KEY_PGUP);
+    }
     s.cpu_pct[0] = 3;
     sys.psi_mem.have = 0;
     disk.util = 3;
@@ -724,15 +885,19 @@ static void diagnostics(void)
     CHECK(!timeline_alerts(), "gap resets evidence");
     timeline_free();
     CHECK(!timeline_init(0, NULL, path), "replay diagnostics");
-    timeline_key(KEY_F(8));
+    press(KEY_F(8));
     expect_frame("0 alerts");
-    timeline_key(KEY_END);
-    timeline_key(KEY_LEFT);
-    timeline_key(KEY_LEFT);
+    press(KEY_END);
+    press(KEY_LEFT);
+    press(KEY_LEFT);
     expect_frame("5 alerts");
     expect_frame("Memory pressure 12.0%");
     expect_frame("Steady RSS growth: worker");
-    timeline_key(KEY_F(7));
+    CHECK(press('R') == TIMELINE_NONE, "no rules in a replay");
+    expect_frame("need a live session");
+    press('w');
+    expect_frame("already a recording");
+    CHECK(press('\r') == TIMELINE_NONE, "replay goes to the list");
     expect_frame("COMMAND");
     timeline_free();
     unlink(path);
@@ -825,6 +990,7 @@ int main(void)
     gpu_panel();
     profile_switch();
     time_machine();
+    captures();
     diagnostics();
     traffic_ten_seconds();
 
